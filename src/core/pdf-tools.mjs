@@ -86,8 +86,8 @@ export async function mergePdfs(files, opts = {}) {
   const outDir = ensureDir(String(opts.outDir || ''));
   const base = safeName((String(opts.filename || '').replace(/\.pdf$/i, '')) || '合并文档', '合并文档');
   const merged = await PDFDocument.create();
-  merged.setProducer('Zhijian (纸间)');
-  merged.setCreator('Zhijian (纸间)');
+  merged.setProducer('Zhijian Qingzhuan (指间轻转)');
+  merged.setCreator('Zhijian Qingzhuan (指间轻转)');
   merged.setTitle(base);
   const items = [];
   let totalOriginal = 0;
@@ -133,8 +133,8 @@ export async function splitPdf(file, opts = {}) {
     const [a, b] = groups[i];
     if (opts.onProgress) opts.onProgress({ current: i + 1, total: groups.length, file: `${a}-${b}`, stage: 'pdf-split' });
     const outDoc = await PDFDocument.create();
-    outDoc.setProducer('Zhijian (纸间)');
-    outDoc.setCreator('Zhijian (纸间)');
+    outDoc.setProducer('Zhijian Qingzhuan (指间轻转)');
+    outDoc.setCreator('Zhijian Qingzhuan (指间轻转)');
     const idx = [];
     for (let p = a; p <= b; p += 1) idx.push(p - 1);
     const copied = await outDoc.copyPages(doc, idx);
@@ -222,8 +222,8 @@ export async function compressPdf(file, opts = {}) {
   try {
     pages = pdf.numPages;
     const outPdf = await PDFDocument.create();
-    outPdf.setProducer('Zhijian (纸间)');
-    outPdf.setCreator('Zhijian (纸间)');
+    outPdf.setProducer('Zhijian Qingzhuan (指间轻转)');
+    outPdf.setCreator('Zhijian Qingzhuan (指间轻转)');
     for (let pn = 1; pn <= pages; pn += 1) {
       if (opts.onProgress) opts.onProgress({ current: pn, total: pages, file: `p${pn}`, stage: 'pdf-compress' });
       const page = await pdf.getPage(pn);

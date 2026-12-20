@@ -13,6 +13,10 @@ const ICONS = {
   'pdf-split': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="6" cy="17" r="2.4"/><path d="M8 8.6l11 8.4M8 15.4L19 7M12.5 12h7"/></svg>',
   'pdf-to-images': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg>',
   'pdf-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10v7m0 0-2.5-2.5M12 17l2.5-2.5"/></svg>',
+  'pdf-to-word': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M8.5 11h7M8.5 14h7M8.5 17h4"/></svg>',
+  'docx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 11h6M9 14h6"/><path d="M12 19v-3m0 0-1.7 1.7M12 16l1.7 1.7"/></svg>',
+  'pptx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M12 16v4M8 20h8"/><path d="M9 11l3-3 3 3M12 8v5"/></svg>',
+  'xlsx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1.8"/><path d="M4 10h16M4 15h16M9 4v16M15 4v16"/></svg>',
 };
 
 const TOOLS = {
@@ -23,6 +27,10 @@ const TOOLS = {
   'pdf-split': { kind: 'pdfs', multiple: false, order: false, defaults: { mode: 'each', every: '2', ranges: '' } },
   'pdf-to-images': { kind: 'pdfs', multiple: false, order: false, defaults: { format: 'png', dpi: '150', ranges: '' } },
   'pdf-compress': { kind: 'pdfs', multiple: false, order: false, defaults: { preset: 'balanced' } },
+  'pdf-to-word': { kind: 'pdfs', multiple: false, order: false, defaults: {} },
+  'docx-compress': { kind: 'docx', multiple: true, order: false, defaults: {} },
+  'pptx-compress': { kind: 'pptx', multiple: true, order: false, defaults: {} },
+  'xlsx-compress': { kind: 'xlsx', multiple: true, order: false, defaults: {} },
 };
 
 const state = {
@@ -242,6 +250,10 @@ function renderOptions() {
   } else if (state.tool === 'pdf-compress') {
     html += optionField('opt.preset', selectHtml('preset', [['light', 'opt.preset.light'], ['balanced', 'opt.preset.balanced'], ['small', 'opt.preset.small'], ['strong', 'opt.preset.strong']]), true);
     html += `<p class="opt-note">${esc(t('opt.pdfNote'))}</p>`;
+  } else if (state.tool === 'pdf-to-word') {
+    html += `<p class="opt-note">${esc(t('opt.wordNote'))}</p>`;
+  } else if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(state.tool)) {
+    html += `<p class="opt-note">${esc(t('opt.officeNote'))}</p>`;
   }
   html += '</div>';
   $('#optionsPanel').innerHTML = html;
@@ -320,6 +332,8 @@ function collectRunOptions() {
   if (tool === 'pdf-split') return { mode: o.mode, every: Number(o.every), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
   if (tool === 'pdf-to-images') return { format: o.format, dpi: Number(o.dpi), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
   if (tool === 'pdf-compress') return { preset: o.preset, outDir: state.settings.outputDir || '' };
+  if (tool === 'pdf-to-word') return { outDir: state.settings.outputDir || '' };
+  if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(tool)) return { outDir: state.settings.outputDir || '' };
   return {};
 }
 
@@ -403,6 +417,7 @@ function outputRowsOf(data) {
           if (pct) meta.push(pct);
         }
         if (it.note === 'kept') meta.push(state.t('run.note.kept'));
+        if (it.note === 'officeAlreadyTight') meta.push(state.t('run.note.tight'));
         if (it.width && it.height) meta.push(`${it.width}×${it.height}`);
         out.push({ path: it.output, meta: meta.join(' · ') });
       } else if (it) {
@@ -418,6 +433,11 @@ function outputRowsOf(data) {
     const meta = [fmtBytes(r.newBytes)];
     if (Number.isFinite(r.savedBytes)) meta.push(`${state.t('run.saved')} ${fmtBytes(r.savedBytes)}`);
     if (r.method) meta.push(state.t(`run.method.${r.method}`) || r.method);
+    out.push({ path: r.output, meta: meta.join(' · ') });
+  } else if (key === 'pdf-to-word' && r.output) {
+    const meta = [];
+    if (r.size) meta.push(fmtBytes(r.size));
+    if (Number.isFinite(r.pages)) meta.push(pagesLabel(r.pages));
     out.push({ path: r.output, meta: meta.join(' · ') });
   } else if (r.output) {
     out.push({ path: r.output, meta: r.size ? fmtBytes(r.size) : '' });
@@ -442,6 +462,12 @@ function renderResult(data) {
       </div>
     </div>`).join('');
   const failHtml = fails.length ? `<div class="result-fail">${esc(t('run.failureItem'))}：${esc(fails.join('；'))}</div>` : '';
+  const notesHtml = (Array.isArray(data.notes) ? data.notes : []).map((w) => {
+    if (!w || typeof w !== 'object') return '';
+    const key = 'run.warn.' + w.code;
+    const msg = t(key, { page: w.page, count: w.count });
+    return msg === key ? '' : `<div class="result-note">${esc(msg)}</div>`;
+  }).join('');
   $('#resultBox').innerHTML = `
     <div class="result-head">
       <h3>${esc(t('run.done'))}</h3>
@@ -450,6 +476,7 @@ function renderResult(data) {
     <div class="result-section-title">${esc(t('run.outputTitle'))}</div>
     <div class="result-list">${rows}</div>
     ${failHtml}
+    ${notesHtml}
     <div class="result-foot">
       <button class="btn small" data-reveal="${esc(data.outDir)}">${esc(t('run.openFolder'))}</button>
     </div>`;
@@ -468,6 +495,8 @@ function renderHistory() {
     const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
     let histTitle = h.title || '';
     if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
+    if (h.tool === 'pdf-to-word') histTitle = state.lang === 'en-US' ? `${h.base || h.title || ''} → Word` : `${h.base || h.title || ''} 转 Word`;
+    if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(h.tool)) histTitle = toolName;
     if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) {
       histTitle = state.lang === 'en-US'
         ? `${h.inputCount} ${h.inputCount === 1 ? 'image' : 'images'} to PDF`

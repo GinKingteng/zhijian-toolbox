@@ -83,7 +83,7 @@ try {
   await waitFor(`!document.querySelector('#resultBox').hidden || !document.querySelector('#errorBox').hidden`, 60000);
   const err2 = await evalJS(`document.querySelector('#errorBox').hidden ? '' : document.querySelector('#errorBox').textContent`);
   if (err2) throw new Error('merge error: ' + err2);
-  const candidates = [pick.outDir, path.join(dir, '纸间输出'), path.join(dir, 'Zhijian Output')];
+  const candidates = [pick.outDir, path.join(dir, '指间轻转输出'), path.join(dir, 'Zhijian Qingzhuan Output')];
   let filesOut = [];
   for (const d of candidates) if (fs.existsSync(d)) filesOut = filesOut.concat(fs.readdirSync(d));
   console.log('outputs:', filesOut.join(', '));

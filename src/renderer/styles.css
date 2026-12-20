@@ -198,6 +198,7 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
 .result-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .result-actions { display: flex; gap: 6px; flex: 0 0 auto; }
 .result-fail { margin-top: 8px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-text); padding: 9px 12px; font-size: 12.5px; line-height: 1.6; }
+.result-note { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .result-foot { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
 
 .modal-backdrop {

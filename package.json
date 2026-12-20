@@ -1,8 +1,8 @@
 {
   "name": "zhijian-toolbox",
-  "productName": "纸间",
-  "version": "0.1.0-beta.2",
-  "description": "纸间 · 本地 PDF 图片工具箱",
+  "productName": "指间轻转",
+  "version": "0.1.0-beta.3",
+  "description": "指间轻转 · 本地文档与图片工具箱",
   "main": "electron/main.mjs",
   "private": true,
   "author": {
@@ -20,6 +20,8 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",
+    "docx": "^9.18.0",
+    "jszip": "^3.10.2",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
     "sharp": "^0.34.5"
@@ -30,7 +32,7 @@
   },
   "build": {
     "appId": "com.qingtengfang.zhijian",
-    "productName": "纸间",
+    "productName": "指间轻转",
     "directories": {
       "output": "dist",
       "buildResources": "build"

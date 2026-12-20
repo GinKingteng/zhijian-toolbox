@@ -70,7 +70,7 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           $ver = $tag.TrimStart('v')
-          $notes = "纸间 $ver`n`n- 本地 PDF / 图片工具箱：图片压缩到指定大小、格式转换、图片转 PDF；PDF 合并、拆分、转图片、压缩。`n- 全程本地处理；支持拖放、批量处理、历史记录、中英文界面。"
+          $notes = "指间轻转 $ver`n`n- 本地文档 / 图片工具箱：图片压缩到指定大小、格式转换、图片转 PDF；PDF 合并、拆分、转图片、压缩、PDF 转 Word；Word / PPT / Excel 无损压缩。`n- 全程本地处理；支持拖放、批量处理、历史记录、中英文界面。"
           $asset = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
           if (-not $asset) { throw '找不到 Windows 安装包' }
-          gh release create $tag $asset.FullName --title "纸间 $ver" --notes $notes --repo "${{ github.repository }}"
+          gh release create $tag $asset.FullName --title "指间轻转 $ver" --notes $notes --repo "${{ github.repository }}"

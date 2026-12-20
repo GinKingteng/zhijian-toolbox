@@ -1,4 +1,4 @@
-// 纸间 · 输入展开、批量上限与通用参数归一（从 electron/main.mjs 抽出，便于单元测试）。
+// 指间轻转 · 输入展开、批量上限与通用参数归一（从 electron/main.mjs 抽出，便于单元测试）。
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { ensureDir, isImage, isPdf, naturalCompare } from './files.mjs';
@@ -6,16 +6,17 @@ import { UserError } from './errors.mjs';
 
 export const MAX_FILES = 300;
 export const MAX_DEPTH = 6;
-export const OUTPUT_FOLDERS = { zh: '纸间输出', en: 'Zhijian Output' };
-const SKIP_DIRS = new Set(['node_modules', OUTPUT_FOLDERS.zh, OUTPUT_FOLDERS.en]);
+export const OUTPUT_FOLDERS = { zh: '指间轻转输出', en: 'Zhijian Qingzhuan Output' };
+const SKIP_DIRS = new Set(['node_modules', OUTPUT_FOLDERS.zh, OUTPUT_FOLDERS.en, '纸间输出', 'Zhijian Output']);
 
 /**
- * 递归收集文件夹里符合条件的文件（按名称自然排序，跳过隐藏项、node_modules 与纸间的输出文件夹）。
+ * 递归收集文件夹里符合条件的文件（按名称自然排序，跳过隐藏项、node_modules 与输出文件夹）。
  * 不静默截断：超过 maxFiles 时 truncated=true，由调用方报 TOO_MANY_FILES。
  */
 export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
   const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth >= 0 ? opts.maxDepth : MAX_DEPTH;
+  const officeExts = Array.isArray(opts.officeExts) ? opts.officeExts.map((x) => String(x).toLowerCase()) : [];
   const out = [];
   let truncated = false;
 
@@ -32,7 +33,7 @@ export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
         await walk(p, depth + 1);
         if (truncated) return;
       } else if (ent.isFile()) {
-        if ((wantImages && isImage(p)) || (wantPdfs && isPdf(p))) {
+        if ((wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (officeExts.length && officeExts.includes(path.extname(p).toLowerCase()))) {
           if (out.length >= maxFiles) { truncated = true; return; }
           out.push(p);
         }
@@ -46,6 +47,8 @@ export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
 
 export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
+  const officeExts = Array.isArray(opts.officeExts) ? opts.officeExts.map((x) => String(x).toLowerCase()) : [];
+  const wantOffice = officeExts.length > 0;
   const list = Array.isArray(files) ? files.filter((x) => typeof x === 'string' && x.trim()) : [];
   if (!list.length) throw new UserError('NO_FILES', '请先选择或拖入文件');
   const out = [];
@@ -60,13 +63,14 @@ export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
     let st;
     try { st = await fsp.stat(p); } catch { throw new UserError('FILE_NOT_FOUND', `文件不存在：${path.basename(p)}`); }
     if (st.isDirectory()) {
-      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles });
+      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles, officeExts });
       if (truncated) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${maxFiles} 个文件，请分批`);
       for (const f of found) add(f);
     } else if (st.isFile()) {
-      const ok = (wantImages && isImage(p)) || (wantPdfs && isPdf(p));
+      const ok = (wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (wantOffice && officeExts.includes(path.extname(p).toLowerCase()));
       if (!ok) {
-        throw new UserError('UNSUPPORTED_FILE', wantImages ? `不支持的文件：${path.basename(p)}（仅支持常见图片）` : `不支持的文件：${path.basename(p)}（仅支持 PDF）`);
+        const hint = wantImages ? '仅支持常见图片' : wantOffice ? `仅支持 ${officeExts.join(' / ')}` : '仅支持 PDF';
+        throw new UserError('UNSUPPORTED_FILE', `不支持的文件：${path.basename(p)}（${hint}）`);
       }
       add(p);
     }
@@ -76,7 +80,7 @@ export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
   return out;
 }
 
-/** 输出目录：用户指定的优先；否则放在第一个源文件同级的「纸间输出」/「Zhijian Output」。 */
+/** 输出目录：用户指定的优先；否则放在第一个源文件同级的「指间轻转输出」/「Zhijian Qingzhuan Output」。 */
 export function baseOutDir(options, files, lang) {
   const chosen = options && typeof options.outDir === 'string' ? options.outDir.trim() : '';
   if (chosen) return ensureDir(chosen);

@@ -12,7 +12,7 @@ const builder = path.join(root, 'node_modules', 'electron-builder', 'out', 'cli'
 const r = spawnSync(process.execPath, [builder, '--mac', 'dir', '--arm64'], { cwd: root, stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
 if (r.status !== 0) process.exit(r.status || 1);
 
-const app = path.join(dist, 'mac-arm64', '纸间.app');
+const app = path.join(dist, 'mac-arm64', '指间轻转.app');
 const sign = spawnSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
 if (sign.status !== 0) process.exit(sign.status || 1);
 

@@ -1,4 +1,4 @@
-// 纸间 · 边界/错误处理回归测试（文件命名、页码范围、输入展开、设置、错误分类）
+// 指间轻转 · 边界/错误处理回归测试（文件命名、页码范围、输入展开、设置、错误分类）
 // 运行：node --test tests/qa-core.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +52,7 @@ test('safeName：非法字符、保留名、空名、超长中文名', () => {
 
 test('uniquePath：重名时追加 -2、-3，不覆盖已有文件', () => {
   const d = fresh('unique');
-  const out = path.join(d, '纸间输出');
+  const out = path.join(d, '指间轻转输出');
   fs.mkdirSync(out);
   assert.equal(uniquePath(out, '报告', '.pdf'), path.join(out, '报告.pdf'));
   touch(path.join(out, '报告.pdf'), 'existing');
@@ -125,7 +125,8 @@ test('scanDir/expandInputs：混合文件夹、跳过隐藏项/输出目录/node
   touch(path.join(src, 'sub', 'deep', 'd.jpeg'));
   touch(path.join(src, 'node_modules', 'x.png'));
   touch(path.join(src, '纸间输出', 'out.png'));
-  touch(path.join(src, 'Zhijian Output', 'out2.png'));
+  touch(path.join(src, 'Zhijian Qingzhuan Output', 'out2.png'));
+  touch(path.join(src, '纸间输出', 'out3.png'));
   touch(path.join(root, '单独.pdf'));
 
   const img = await scanDir(src, true, false);
@@ -193,10 +194,10 @@ test('baseOutDir：默认目录按语言、显式目录优先、自动创建', a
   const f = path.join(root, 'src', 'a.png');
   touch(f);
   const zh = await baseOutDir({}, [f], 'zh-CN');
-  assert.equal(zh, path.join(root, 'src', '纸间输出'));
+  assert.equal(zh, path.join(root, 'src', '指间轻转输出'));
   assert.ok(fs.statSync(zh).isDirectory());
   const en = await baseOutDir({}, [f], 'en-US');
-  assert.equal(en, path.join(root, 'src', 'Zhijian Output'));
+  assert.equal(en, path.join(root, 'src', 'Zhijian Qingzhuan Output'));
   const explicit = path.join(root, 'my output', '中文 目录');
   const got = await baseOutDir({ outDir: explicit }, [f], 'zh-CN');
   assert.equal(got, explicit);

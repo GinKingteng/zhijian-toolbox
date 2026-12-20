@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>纸间</title>
+  <title>指间轻转</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -13,8 +13,8 @@
       <div class="brand">
         <img class="logo" src="icon.png" alt="">
         <div class="brand-text">
-          <h1 data-i18n="app.name">纸间</h1>
-          <p data-i18n="app.tagline">本地 PDF · 图片工具箱</p>
+          <h1 data-i18n="app.name">指间轻转</h1>
+          <p data-i18n="app.tagline">本地文档 · 图片工具箱</p>
         </div>
       </div>
       <nav class="tools-nav" id="toolsNav">
@@ -30,6 +30,13 @@
           <button class="tool-btn" data-tool="pdf-split"><span class="ticon"></span><span data-i18n="tool.pdf-split.name"></span></button>
           <button class="tool-btn" data-tool="pdf-to-images"><span class="ticon"></span><span data-i18n="tool.pdf-to-images.name"></span></button>
           <button class="tool-btn" data-tool="pdf-compress"><span class="ticon"></span><span data-i18n="tool.pdf-compress.name"></span></button>
+          <button class="tool-btn" data-tool="pdf-to-word"><span class="ticon"></span><span data-i18n="tool.pdf-to-word.name"></span></button>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label" data-i18n="nav.office">Office 工具</span>
+          <button class="tool-btn" data-tool="docx-compress"><span class="ticon"></span><span data-i18n="tool.docx-compress.name"></span></button>
+          <button class="tool-btn" data-tool="pptx-compress"><span class="ticon"></span><span data-i18n="tool.pptx-compress.name"></span></button>
+          <button class="tool-btn" data-tool="xlsx-compress"><span class="ticon"></span><span data-i18n="tool.xlsx-compress.name"></span></button>
         </div>
       </nav>
       <div class="side-bottom">
@@ -143,7 +150,7 @@
           <div class="about-head">
             <img src="icon.png" alt="" class="about-logo">
             <div>
-              <h4 id="aboutName">纸间</h4>
+              <h4 id="aboutName">指间轻转</h4>
               <p class="muted"><span data-i18n="about.version">版本</span> · <span id="aboutVersion"></span></p>
             </div>
           </div>

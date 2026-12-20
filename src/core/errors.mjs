@@ -1,4 +1,4 @@
-// 纸间 · 面向用户的错误类型。渲染层按 code 本地化，message 仅作兜底。
+// 指间轻转 · 面向用户的错误类型。渲染层按 code 本地化，message 仅作兜底。
 export class UserError extends Error {
   constructor(code, message, detail) {
     super(message || code);

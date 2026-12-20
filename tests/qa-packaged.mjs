@@ -1,13 +1,15 @@
-// 纸间 · 打包版真实界面自动化测试（macOS / Windows 通用，通过 CDP 驱动 Electron 窗口）
+// 指间轻转 · 打包版真实界面自动化测试（macOS / Windows 通用，通过 CDP 驱动 Electron 窗口）
 // 用法：ZHIJIAN_APP_BIN=<app 可执行文件> node tests/qa-packaged.mjs
-//   macOS: ZHIJIAN_APP_BIN="$PWD/dist/mac-arm64/纸间.app/Contents/MacOS/纸间" npm run qa:packaged
-//   Windows: ZHIJIAN_APP_BIN=<dist\win-unpacked\纸间.exe> npm run qa:packaged
+//   macOS: ZHIJIAN_APP_BIN="$PWD/dist/mac-arm64/指间轻转.app/Contents/MacOS/指间轻转" npm run qa:packaged
+//   Windows: ZHIJIAN_APP_BIN=<dist\win-unpacked\指间轻转.exe> npm run qa:packaged
 // 隔离：所有数据写入临时目录（ZHIJIAN_DATA_DIR），统计上报关闭，打开结果/文件夹/官网被记录到日志而不真的拉起窗口。
 // 截图：默认写入 test-output/qa-shots/；可用 ZHIJIAN_QA_SHOTS 指定目录；ZHIJIAN_QA_KEEP=1 保留临时夹具目录。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const PKG_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -17,8 +19,8 @@ import { makeEncryptedPdf } from './helpers.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let appBin = process.env.ZHIJIAN_APP_BIN || '';
 if (!appBin) {
-  const mac = path.join(root, 'dist', 'mac-arm64', '纸间.app', 'Contents', 'MacOS', '纸间');
-  const win = path.join(root, 'dist', 'win-unpacked', '纸间.exe');
+  const mac = path.join(root, 'dist', 'mac-arm64', '指间轻转.app', 'Contents', 'MacOS', '指间轻转');
+  const win = path.join(root, 'dist', 'win-unpacked', '指间轻转.exe');
   if (fs.existsSync(mac)) appBin = mac;
   else if (fs.existsSync(win)) appBin = win;
 }
@@ -252,16 +254,16 @@ async function main() {
   await launch();
 
   // ===== A. 启动与中文首屏 =====
-  await check('启动', '中文首屏、7 个工具按钮、独立 userData', async () => {
+  await check('启动', '中文首屏、11 个工具按钮、独立 userData', async () => {
     const info = await evalJS(`({ title: document.querySelector('#dropTitle').textContent.trim(), tools: [...document.querySelectorAll('.tool-btn')].map((b) => b.dataset.tool), nav: document.querySelector('#btnHistory').innerText.trim() })`);
-    assert.deepEqual(info.tools, ['image-compress', 'image-convert', 'image-to-pdf', 'pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress']);
+    assert.deepEqual(info.tools, ['image-compress', 'image-convert', 'image-to-pdf', 'pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress', 'pdf-to-word', 'docx-compress', 'pptx-compress', 'xlsx-compress']);
     assert.ok(/[\u4e00-\u9fff]/.test(info.nav), '默认界面应为中文: ' + info.nav);
     const st = await stateInfo();
     assert.equal(st.ok, true);
     assert.equal(st.data.userData, dataDir, 'userData 必须指向测试临时目录');
     assert.equal(st.data.platform, process.platform);
     appVersion = st.data.version;
-    assert.equal(appVersion, '0.1.0-beta.2', '打包版版本号应与 package.json 一致');
+    assert.equal(appVersion, PKG_VERSION, '打包版版本号应与 package.json 一致');
     await shot('zh-01-首屏.png');
     return `v${appVersion} nav=${info.nav} drop=${info.title}`;
   });

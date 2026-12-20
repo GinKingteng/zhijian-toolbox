@@ -180,8 +180,8 @@ export async function imagesToPdf(files, opts = {}) {
   const out = uniquePath(outDir, base, '.pdf');
   const pdf = await PDFDocument.create();
   pdf.setTitle(base);
-  pdf.setProducer('Zhijian (纸间)');
-  pdf.setCreator('Zhijian (纸间)');
+  pdf.setProducer('Zhijian Qingzhuan (指间轻转)');
+  pdf.setCreator('Zhijian Qingzhuan (指间轻转)');
   let totalInput = 0;
   for (let i = 0; i < files.length; i += 1) {
     const input = files[i];

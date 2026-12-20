@@ -9,6 +9,7 @@ import {
 import {
   mergePdfs, splitPdf, pdfToImages, compressPdf,
 } from '../src/core/pdf-tools.mjs';
+import { pdfToWord, compressOffice } from '../src/core/doc-tools.mjs';
 import { baseOf } from '../src/core/files.mjs';
 import { toUserError, UserError } from '../src/core/errors.mjs';
 import { expandInputs, baseOutDir, numOr } from '../src/core/inputs.mjs';
@@ -21,14 +22,28 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const __ROOT = path.resolve(__dirname, '..');
 const IMAGE_TOOLS = new Set(['image-compress', 'image-convert', 'image-to-pdf']);
-const PDF_TOOLS = new Set(['pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress']);
-const ALL_TOOLS = new Set([...IMAGE_TOOLS, ...PDF_TOOLS]);
+const PDF_TOOLS = new Set(['pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress', 'pdf-to-word']);
+const OFFICE_TOOLS = new Map([
+  ['docx-compress', { kind: 'docx', exts: ['.docx'] }],
+  ['pptx-compress', { kind: 'pptx', exts: ['.pptx'] }],
+  ['xlsx-compress', { kind: 'xlsx', exts: ['.xlsx'] }],
+]);
+const ALL_TOOLS = new Set([...IMAGE_TOOLS, ...PDF_TOOLS, ...OFFICE_TOOLS.keys()]);
 const WEBSITE_BASE = 'https://www.jianqingteng.com/qingtengfang';
 
 if (process.env.ZHIJIAN_DATA_DIR) {
   app.setPath('userData', path.resolve(process.env.ZHIJIAN_DATA_DIR));
 }
-app.setName('纸间');
+app.setName('指间轻转');
+// 改名后延续旧版的设置与历史（旧数据目录为「纸间」）；不改 slug / appId / 网站链接。
+try {
+  if (!process.env.ZHIJIAN_DATA_DIR) {
+    const base = app.getPath('appData');
+    const next = path.join(base, '指间轻转');
+    const old = path.join(base, '纸间');
+    if (!fs.existsSync(next) && fs.existsSync(old)) fs.cpSync(old, next, { recursive: true });
+  }
+} catch {}
 
 let mainWindow = null;
 let usage = null;
@@ -54,7 +69,8 @@ async function runTool(payload, event) {
   const rawFiles = Array.isArray(payload.files) ? payload.files : [];
   const wantImages = IMAGE_TOOLS.has(tool);
   const wantPdfs = PDF_TOOLS.has(tool);
-  const files = await expandInputs(rawFiles, wantImages, wantPdfs);
+  const officeSpec = OFFICE_TOOLS.get(tool);
+  const files = await expandInputs(rawFiles, wantImages, wantPdfs, officeSpec ? { officeExts: officeSpec.exts } : undefined);
   const total = files.length;
   let done = 0;
   const emit = (extra) => {
@@ -108,6 +124,10 @@ async function runTool(payload, event) {
   } else if (tool === 'pdf-compress') {
     const preset = ['light', 'balanced', 'small', 'strong'].includes(options.preset) ? options.preset : 'balanced';
     result = await compressPdf(files[0], { ...ctx, preset });
+  } else if (tool === 'pdf-to-word') {
+    result = await pdfToWord(files[0], { ...ctx });
+  } else if (officeSpec) {
+    result = await compressOffice(files, { ...ctx, kind: officeSpec.kind });
   }
 
   emit({ current: total, total, stage: 'done' });
@@ -120,19 +140,24 @@ async function runTool(payload, event) {
   if (result.output && !outputs.includes(result.output)) outputs.unshift(result.output);
   const failed = Array.isArray(result.items) ? result.items.filter((x) => x && !x.ok).length : 0;
   const firstBase = baseOf(files[0]);
-  const title = tool === 'pdf-merge' ? `${files.length} 个 PDF 合并` : tool === 'image-to-pdf' ? `${files.length} 张图片转 PDF` : firstBase;
+  const title = tool === 'pdf-merge' ? `${files.length} 个 PDF 合并`
+    : tool === 'pdf-to-word' ? `${firstBase} 转 Word`
+    : tool === 'image-to-pdf' ? `${files.length} 张图片转 PDF`
+    : officeSpec ? `${files.length} 个 ${officeSpec.kind.toUpperCase()} 无损压缩`
+    : firstBase;
+  const notes = Array.isArray(result.warnings) ? result.warnings : [];
   const summary = `${files.length} 个文件 · 输出 ${outputs.length} 个${failed ? ` · 失败 ${failed}` : ''}`;
   let hist = null;
   if (history) {
     try {
       hist = history.add({
-        tool, title, summary, outputs, outDir,
+        tool, title, base: firstBase, summary, outputs, outDir,
         inputs: total, failed,
         inputCount: total, outputCount: outputs.length,
       });
     } catch {}
   }
-  return { ok: true, tool, outDir, files, total, failed, outputs, result, historyItem: hist };
+  return { ok: true, tool, outDir, files, total, failed, outputs, result, historyItem: hist, notes };
 }
 
 function buildMenu() {
@@ -144,13 +169,13 @@ function buildMenu() {
     ...(isMac ? [{
       label: app.name,
       submenu: [
-        { role: 'about', label: zh ? '关于纸间' : 'About Zhijian' },
+        { role: 'about', label: zh ? '关于指间轻转' : 'About Zhijian Qingzhuan' },
         { type: 'separator' },
-        { role: 'hide', label: zh ? '隐藏纸间' : 'Hide Zhijian' },
+        { role: 'hide', label: zh ? '隐藏指间轻转' : 'Hide Zhijian Qingzhuan' },
         { role: 'hideOthers', label: zh ? '隐藏其他' : 'Hide Others' },
         { role: 'unhide', label: zh ? '全部显示' : 'Show All' },
         { type: 'separator' },
-        { role: 'quit', label: zh ? '退出纸间' : 'Quit Zhijian' },
+        { role: 'quit', label: zh ? '退出指间轻转' : 'Quit Zhijian Qingzhuan' },
       ],
     }] : []),
     {
@@ -210,6 +235,9 @@ function createWindow() {
 function filtersFor(kind) {
   if (kind === 'images') return [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'tif', 'tiff', 'avif'] }];
   if (kind === 'pdfs') return [{ name: 'PDF', extensions: ['pdf'] }];
+  if (kind === 'docx') return [{ name: 'Word 文档', extensions: ['docx'] }];
+  if (kind === 'pptx') return [{ name: 'PowerPoint 演示文稿', extensions: ['pptx'] }];
+  if (kind === 'xlsx') return [{ name: 'Excel 工作簿', extensions: ['xlsx'] }];
   return [];
 }
 
@@ -228,12 +256,12 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return {
         ok: true, data: {
           version: app.getVersion(), platform: process.platform, isMac: process.platform === 'darwin',
-          settings, userData: app.getPath('userData'), defaultOutHint: path.join(app.getPath('documents') || app.getPath('home'), resolvedLang() === 'en-US' ? 'Zhijian Output' : '纸间输出'),
+          settings, userData: app.getPath('userData'), defaultOutHint: path.join(app.getPath('documents') || app.getPath('home'), resolvedLang() === 'en-US' ? 'Zhijian Qingzhuan Output' : '指间轻转输出'),
         },
       };
     }
     if (action === 'choose-files') {
-      const kind = p.kind === 'pdfs' ? 'pdfs' : 'images';
+      const kind = ['pdfs', 'docx', 'pptx', 'xlsx'].includes(p.kind) ? p.kind : 'images';
       if (process.env.ZHIJIAN_TEST_PICK) {
         try {
           const pick = JSON.parse(fs.readFileSync(process.env.ZHIJIAN_TEST_PICK, 'utf8'));
@@ -243,7 +271,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       }
       const multiple = p.multiple !== false;
       const r = await dialog.showOpenDialog(mainWindow || undefined, {
-        title: kind === 'pdfs' ? '选择 PDF 文件' : '选择图片',
+        title: kind === 'pdfs' ? '选择 PDF 文件' : kind === 'docx' ? '选择 Word 文档' : kind === 'pptx' ? '选择 PPT 文件' : kind === 'xlsx' ? '选择 Excel 文件' : '选择图片',
         buttonLabel: '选择',
         properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
         filters: filtersFor(kind),
@@ -251,9 +279,10 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return { ok: true, data: r.canceled ? [] : r.filePaths };
     }
     if (action === 'expand') {
-      const kind = p.kind === 'pdfs' ? 'pdfs' : 'images';
+      const kind = ['pdfs', 'docx', 'pptx', 'xlsx'].includes(p.kind) ? p.kind : 'images';
       const paths = Array.isArray(p.paths) ? p.paths : [];
-      const files = await expandInputs(paths, kind === 'images', kind === 'pdfs');
+      const officeExts = kind === 'docx' ? ['.docx'] : kind === 'pptx' ? ['.pptx'] : kind === 'xlsx' ? ['.xlsx'] : undefined;
+      const files = await expandInputs(paths, kind === 'images', kind === 'pdfs', officeExts ? { officeExts } : undefined);
       return { ok: true, data: files };
     }
     if (action === 'choose-folder') {

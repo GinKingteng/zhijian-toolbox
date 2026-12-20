@@ -1,4 +1,4 @@
-// 纸间 · 匿名使用统计（仅 open / exit 两个事件，白名单字段，绝不上传文件名或路径）。
+// 指间轻转 · 匿名使用统计（仅 open / exit 两个事件，白名单字段，绝不上传文件名或路径）。
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

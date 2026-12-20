@@ -1,4 +1,4 @@
-// 纸间 · 设置（config.json）读写。从 electron/main.mjs 抽出，便于在 Node 下直接测试。
+// 指间轻转 · 设置（config.json）读写。从 electron/main.mjs 抽出，便于在 Node 下直接测试。
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
