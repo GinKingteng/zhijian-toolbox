@@ -1,0 +1,75 @@
+{
+  "name": "zhijian-toolbox",
+  "productName": "纸间",
+  "version": "0.1.0-beta.1",
+  "description": "纸间 · 本地 PDF 图片工具箱",
+  "main": "electron/main.mjs",
+  "private": true,
+  "author": {
+    "name": "青藤坊",
+    "email": "GinKingteng@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist:mac": "node scripts/build-mac.mjs",
+    "dist:win": "electron-builder --win zip --x64",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "sharp": "^0.34.5"
+  },
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.liuliang.zhijian",
+    "productName": "纸间",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/sharp/**/*",
+      "node_modules/@img/**/*",
+      "node_modules/@napi-rs/**/*",
+      "node_modules/@napi-rs/canvas/**/*"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "artifactName": "zhijian-${version}-macos-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "zhijian-${version}-win-${arch}.${ext}"
+    }
+  }
+}

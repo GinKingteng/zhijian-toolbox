@@ -1,0 +1,782 @@
+import { makeT, resolveLang } from './i18n.js';
+
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+const api = window.zhijian;
+const MAX_FILES = 300;
+
+const ICONS = {
+  'image-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M9 12h6M12 9l-3 3 3 3"/></svg>',
+  'image-convert': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13l-3-3M20 17H7l3 3"/><rect x="7" y="9" width="10" height="7" rx="1.6"/></svg>',
+  'image-to-pdf': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M8.5 16l2.2-2.7 1.8 1.8 1.5-2.2 1.7 2.6"/><circle cx="9.3" cy="10.5" r="1"/></svg>',
+  'pdf-merge': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h7l4 4v12H8z"/><path d="M15 4v4h4M5 7v13h11"/><path d="M11.5 14v4m-2-2h4"/></svg>',
+  'pdf-split': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="6" cy="17" r="2.4"/><path d="M8 8.6l11 8.4M8 15.4L19 7M12.5 12h7"/></svg>',
+  'pdf-to-images': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg>',
+  'pdf-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10v7m0 0-2.5-2.5M12 17l2.5-2.5"/></svg>',
+};
+
+const TOOLS = {
+  'image-compress': { kind: 'images', multiple: true, order: false, defaults: { targetValue: '500', targetUnit: 'KB', outFormat: 'keep', allowResize: true } },
+  'image-convert': { kind: 'images', multiple: true, order: false, defaults: { format: 'webp', quality: '82' } },
+  'image-to-pdf': { kind: 'images', multiple: true, order: true, defaults: { filename: '', pageSize: 'auto', orientation: 'auto', marginMm: '0', quality: '86' } },
+  'pdf-merge': { kind: 'pdfs', multiple: true, order: true, defaults: { filename: '' } },
+  'pdf-split': { kind: 'pdfs', multiple: false, order: false, defaults: { mode: 'each', every: '2', ranges: '' } },
+  'pdf-to-images': { kind: 'pdfs', multiple: false, order: false, defaults: { format: 'png', dpi: '150', ranges: '' } },
+  'pdf-compress': { kind: 'pdfs', multiple: false, order: false, defaults: { preset: 'balanced' } },
+};
+
+const state = {
+  version: '',
+  platform: '',
+  isMac: false,
+  settings: { lang: 'system', theme: 'system', outputDir: '' },
+  lang: 'zh-CN',
+  t: makeT('zh-CN'),
+  tool: 'image-compress',
+  files: [],
+  optMap: Object.fromEntries(Object.entries(TOOLS).map(([k, v]) => [k, { ...v.defaults }])),
+  running: false,
+  lastResult: null,
+  lastUpdate: null,
+  history: [],
+};
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function baseName(p) {
+  const s = String(p || '');
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+function dirName(p) {
+  const s = String(p || '');
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  return i > 0 ? s.slice(0, i) : s;
+}
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
+  return `${(v / 1024 / 1024).toFixed(2)} MB`;
+}
+function fmtPct(before, after) {
+  if (!before || !after) return '';
+  const d = Math.round((1 - after / before) * 100);
+  if (d > 0) return `-${d}%`;
+  if (d < 0) return `+${Math.abs(d)}%`;
+  return '0%';
+}
+function formatError(err) {
+  const code = (err && err.code) || 'ERROR';
+  const key = 'error.' + code;
+  let s = state.t(key);
+  if (s === key) s = (state.lang === 'en-US' ? state.t('error.ERROR') : (err && err.message) || state.t('error.ERROR'));
+  if (err && err.detail) s += `（${err.detail}）`;
+  return s;
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+}
+
+function applyTheme() {
+  const pref = state.settings.theme || 'system';
+  const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+
+function applyStaticI18n() {
+  const t = state.t;
+  document.title = t('app.name');
+  for (const el of $$('[data-i18n]')) el.textContent = t(el.getAttribute('data-i18n'));
+  const outInput = $('#setOutDir');
+  outInput.placeholder = t('out.auto');
+}
+function applyLang() {
+  state.lang = resolveLang(state.settings.lang);
+  state.t = makeT(state.lang);
+  document.documentElement.lang = state.lang === 'en-US' ? 'en' : 'zh-CN';
+  applyStaticI18n();
+  $('#aboutName').textContent = state.t('app.name');
+  $('#aboutVersion').textContent = state.version || '—';
+  renderTool({ keepFiles: true });
+  renderSettingsState();
+  if (state.lastResult) renderResult(state.lastResult);
+  else if (state.lastError) showError(state.lastError);
+  if (!$('#historyModal').hidden) renderHistory();
+  renderUpdateBox();
+}
+
+function curMeta() { return TOOLS[state.tool]; }
+function curOpts() { return state.optMap[state.tool]; }
+
+function updateOutbox() {
+  const t = state.t;
+  const chosen = state.settings.outputDir;
+  $('#outPath').textContent = chosen || t('out.auto');
+  $('#outPath').title = chosen || '';
+  $('#btnOutReset').hidden = !chosen;
+}
+
+function clearOutputsUI() {
+  state.lastResult = null;
+  state.lastError = null;
+  $('#errorBox').hidden = true;
+  $('#resultBox').hidden = true;
+  $('#resultBox').innerHTML = '';
+  $('#progressBox').hidden = true;
+  $('#progressBar').style.width = '0%';
+}
+
+function renderFiles() {
+  const meta = curMeta();
+  const t = state.t;
+  const list = $('#fileList');
+  const showDrop = state.files.length === 0;
+  $('#drop').hidden = !showDrop;
+  $('#filePanel').hidden = showDrop;
+  $('#btnPickFolder').hidden = !meta.multiple;
+  $('#fileCount').textContent = t('files.count', { n: state.files.length });
+  $('#orderHint').hidden = !meta.order;
+  $('#orderHint').textContent = t('files.order');
+  if (!showDrop) {
+    list.innerHTML = state.files.map((p, i) => `
+      <li class="file-item" data-idx="${i}">
+        <span class="file-idx">${i + 1}</span>
+        <div class="file-body">
+          <div class="file-name" title="${esc(p)}">${esc(baseName(p))}</div>
+          <div class="file-path" title="${esc(p)}">${esc(dirName(p))}</div>
+        </div>
+        <div class="file-actions">
+          ${meta.order ? `<button class="icon-btn" data-act="up" title="${esc(t('pick.up'))}" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="icon-btn" data-act="down" title="${esc(t('pick.down'))}" ${i === state.files.length - 1 ? 'disabled' : ''}>↓</button>` : ''}
+          <button class="icon-btn" data-act="remove" title="${esc(t('pick.remove'))}">✕</button>
+        </div>
+      </li>`).join('');
+  } else {
+    list.innerHTML = '';
+  }
+  updateRunButton();
+}
+
+function updateRunButton() {
+  const meta = curMeta();
+  const need = state.tool === 'pdf-merge' ? 2 : 1;
+  $('#btnRun').textContent = state.running ? state.t('run.working') : state.t('run.start');
+  $('#btnRun').disabled = state.running || state.files.length < need;
+  $('#btnPick').disabled = state.running;
+  $('#btnAdd').disabled = state.running;
+  $('#btnClearFiles').disabled = state.running;
+  $('#btnRun').classList.toggle('loading', state.running);
+}
+
+function renderTool({ keepFiles = false } = {}) {
+  const t = state.t;
+  const meta = curMeta();
+  for (const b of $$('.tool-btn')) {
+    b.classList.toggle('on', b.dataset.tool === state.tool);
+    const ic = $('.ticon', b);
+    if (ic) ic.innerHTML = ICONS[b.dataset.tool] || '';
+  }
+  $('#toolTitle').textContent = t(`tool.${state.tool}.name`);
+  $('#toolDesc').textContent = t(`tool.${state.tool}.desc`);
+  $('#dropTitle').textContent = t(`drop.title.${meta.kind}`);
+  $('#dropHint').textContent = t(`drop.hint.${meta.kind}`) + (meta.kind === 'pdfs' && !meta.multiple ? ` · ${t('drop.hint.one')}` : '');
+  if (!keepFiles) {
+    state.files = [];
+    clearOutputsUI();
+  }
+  renderOptions();
+  renderFiles();
+  updateOutbox();
+}
+
+function optionField(labelKey, controlHtml, full = false) {
+  return `<div class="opt-field${full ? ' full' : ''}"><label>${esc(state.t(labelKey))}</label>${controlHtml}</div>`;
+}
+function selectHtml(opt, opts) {
+  const ctx = state.t;
+  return `<select data-opt="${opt}">${opts.map(([v, key]) => `<option value="${esc(v)}" ${String(curOpts()[opt]) === v ? 'selected' : ''}>${esc(ctx(key))}</option>`).join('')}</select>`;
+}
+function inputHtml(opt, type, attrs = '') {
+  return `<input type="${type}" data-opt="${opt}" value="${esc(curOpts()[opt] ?? '')}" ${attrs}>`;
+}
+function renderOptions() {
+  const t = state.t;
+  const o = curOpts();
+  let html = '<div class="opt-grid">';
+  if (state.tool === 'image-compress') {
+    html += optionField('opt.target', `<div class="opt-control">${inputHtml('targetValue', 'number', 'min="1" step="any"')}
+      ${selectHtml('targetUnit', [['KB', 'opt.unit.kb'], ['MB', 'opt.unit.mb']])}</div>`);
+    html += optionField('opt.outFormat', selectHtml('outFormat', [['keep', 'opt.keep'], ['jpeg', 'opt.jpeg'], ['png', 'opt.png'], ['webp', 'opt.webp']]));
+    html += `<div class="opt-field full">
+      <label class="check-line"><input type="checkbox" data-opt="allowResize" ${o.allowResize ? 'checked' : ''}><span>${esc(t('opt.allowResize'))}</span></label>
+      <p class="hint">${esc(t('opt.allowResize.hint'))}</p>
+    </div>`;
+  } else if (state.tool === 'image-convert') {
+    html += optionField('opt.format', selectHtml('format', [['jpeg', 'opt.jpeg'], ['png', 'opt.png'], ['webp', 'opt.webp']]));
+    html += optionField('opt.quality', inputHtml('quality', 'number', 'min="40" max="100" step="1"'));
+  } else if (state.tool === 'image-to-pdf') {
+    html += optionField('opt.filename', inputHtml('filename', 'text', `placeholder="${esc(t('default.imagePdfName'))}"`));
+    html += optionField('opt.pageSize', selectHtml('pageSize', [['auto', 'opt.auto'], ['a4', 'opt.a4']]));
+    html += optionField('opt.orientation', selectHtml('orientation', [['auto', 'opt.autoOrient'], ['portrait', 'opt.portrait'], ['landscape', 'opt.landscape']]));
+    html += optionField('opt.margin', inputHtml('marginMm', 'number', 'min="0" max="40" step="1"'));
+    html += optionField('opt.quality', inputHtml('quality', 'number', 'min="40" max="100" step="1"'));
+  } else if (state.tool === 'pdf-merge') {
+    html += optionField('opt.filename', inputHtml('filename', 'text', `placeholder="${esc(t('default.pdfMergeName'))}"`), true);
+  } else if (state.tool === 'pdf-split') {
+    html += optionField('opt.splitMode', selectHtml('mode', [['each', 'opt.mode.each'], ['every', 'opt.mode.every'], ['ranges', 'opt.mode.ranges']]), true);
+    html += `<div class="opt-field" data-show-if="mode=every"><label>${esc(t('opt.every'))}</label>${inputHtml('every', 'number', 'min="1" step="1"')}</div>`;
+    html += `<div class="opt-field full" data-show-if="mode=ranges"><label>${esc(t('opt.ranges'))}</label>${inputHtml('ranges', 'text', `placeholder="${esc(t('opt.ranges.ph'))}"`)}</div>`;
+    html += `<p class="opt-note">${esc(t('opt.rangeNote'))}</p>`;
+  } else if (state.tool === 'pdf-to-images') {
+    html += optionField('opt.format', selectHtml('format', [['png', 'opt.png'], ['jpeg', 'opt.jpeg']]));
+    html += optionField('opt.dpi', selectHtml('dpi', [['72', '72 DPI'], ['96', '96 DPI'], ['150', '150 DPI'], ['200', '200 DPI'], ['300', '300 DPI']]));
+    html += `<div class="opt-field full"><label>${esc(t('opt.ranges'))}</label>${inputHtml('ranges', 'text', `placeholder="${esc(t('opt.ranges.ph'))}"`)}<p class="hint">${esc(t('opt.rangeNote'))}</p></div>`;
+  } else if (state.tool === 'pdf-compress') {
+    html += optionField('opt.preset', selectHtml('preset', [['light', 'opt.preset.light'], ['balanced', 'opt.preset.balanced'], ['small', 'opt.preset.small'], ['strong', 'opt.preset.strong']]), true);
+    html += `<p class="opt-note">${esc(t('opt.pdfNote'))}</p>`;
+  }
+  html += '</div>';
+  $('#optionsPanel').innerHTML = html;
+  syncOptionVisibility();
+}
+function syncOptionVisibility() {
+  const mode = curOpts().mode;
+  for (const el of $$('[data-show-if]', $('#optionsPanel'))) {
+    const [k, v] = el.getAttribute('data-show-if').split('=');
+    el.hidden = !(k === 'mode' && mode === v);
+  }
+}
+
+async function addPaths(paths) {
+  const meta = curMeta();
+  const kind = meta.kind;
+  const clean = paths.filter((p) => typeof p === 'string' && p);
+  if (!clean.length) return;
+  const r = await api.invoke('expand', { kind, paths: clean });
+  if (!r.ok) { showError(r.error); return; }
+  let incoming = r.data || [];
+  if (!meta.multiple) incoming = incoming.slice(0, 1);
+  if (meta.multiple) {
+    let next = [...state.files];
+    for (const p of incoming) if (!next.includes(p)) next.push(p);
+    if (next.length > MAX_FILES) { showError({ code: 'TOO_MANY_FILES' }); return; }
+    state.files = next;
+  } else {
+    state.files = incoming;
+  }
+  clearOutputsUI();
+  renderFiles();
+}
+async function pickFiles() {
+  const meta = curMeta();
+  const r = await api.invoke('choose-files', { kind: meta.kind, multiple: meta.multiple });
+  if (!r.ok) { showError(r.error); return; }
+  const paths = r.data || [];
+  if (!paths.length) return;
+  await addPaths(paths);
+}
+async function pickFolder() {
+  const meta = curMeta();
+  if (!meta.multiple) return;
+  const r = await api.invoke('choose-folder', { title: state.t('pick.folder') });
+  if (!r.ok) { showError(r.error); return; }
+  if (!r.data) return;
+  await addPaths([r.data]);
+}
+
+function showError(err) {
+  state.lastError = err || { code: 'ERROR' };
+  const box = $('#errorBox');
+  const sep = state.lang === 'en-US' ? ': ' : '：';
+  box.textContent = `${state.t('run.error')}${sep}${formatError(state.lastError)}`;
+  box.hidden = false;
+  $('#resultBox').hidden = true;
+}
+
+function collectRunOptions() {
+  const t = state.t;
+  const o = curOpts();
+  const tool = state.tool;
+  if (tool === 'image-compress') {
+    const val = Number(o.targetValue);
+    if (!Number.isFinite(val) || val <= 0) throw { code: 'BAD_TARGET' };
+    const unit = o.targetUnit === 'MB' ? 1024 * 1024 : 1024;
+    return { targetBytes: Math.round(val * unit), outFormat: o.outFormat, allowResize: !!o.allowResize, outDir: state.settings.outputDir || '' };
+  }
+  if (tool === 'image-convert') return { format: o.format, quality: Number(o.quality), outDir: state.settings.outputDir || '' };
+  if (tool === 'image-to-pdf') return {
+    filename: String(o.filename || '').trim() || t('default.imagePdfName'),
+    pageSize: o.pageSize, orientation: o.orientation, marginMm: Number(o.marginMm), quality: Number(o.quality), outDir: state.settings.outputDir || '',
+  };
+  if (tool === 'pdf-merge') return { filename: String(o.filename || '').trim() || t('default.pdfMergeName'), outDir: state.settings.outputDir || '' };
+  if (tool === 'pdf-split') return { mode: o.mode, every: Number(o.every), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
+  if (tool === 'pdf-to-images') return { format: o.format, dpi: Number(o.dpi), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
+  if (tool === 'pdf-compress') return { preset: o.preset, outDir: state.settings.outputDir || '' };
+  return {};
+}
+
+function handleProgress(info) {
+  if (!state.running || !info) return;
+  const box = $('#progressBox');
+  box.hidden = false;
+  const cur = Number(info.current) || 0;
+  const total = Number(info.total) || state.files.length || 1;
+  const pct = Math.max(0, Math.min(100, Math.round((cur / total) * 100)));
+  $('#progressBar').style.width = pct + '%';
+  $('#progressText').textContent = state.t('run.progress', { current: cur, total, file: info.file || '' });
+}
+
+async function runTool() {
+  if (state.running) return;
+  if (!state.files.length) { toast(state.t('run.empty')); return; }
+  const meta = curMeta();
+  if (state.tool === 'pdf-merge' && state.files.length < 2) { showError({ code: 'NEED_TWO' }); return; }
+  let options;
+  try {
+    options = collectRunOptions();
+  } catch (e) {
+    showError(e && e.code ? e : { code: 'ERROR', message: String(e) });
+    return;
+  }
+  state.running = true;
+  clearOutputsUI();
+  $('#errorBox').hidden = true;
+  $('#resultBox').hidden = true;
+  $('#progressBox').hidden = false;
+  $('#progressBar').style.width = '0%';
+  $('#progressText').textContent = state.t('run.progress', { current: 0, total: state.files.length, file: '' });
+  updateRunButton();
+  try {
+    const r = await api.invoke('run', { tool: state.tool, files: state.files, options });
+    state.running = false;
+    updateRunButton();
+    if (!r.ok) {
+      $('#progressBox').hidden = true;
+      showError(r.error || { code: 'ERROR' });
+      $('#errorBox').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    $('#progressBox').hidden = true;
+    state.lastResult = r.data;
+    state.lastError = null;
+    renderResult(r.data);
+    $('#resultBox').scrollIntoView({ block: 'nearest' });
+  } catch (e) {
+    state.running = false;
+    updateRunButton();
+    $('#progressBox').hidden = true;
+    showError({ code: 'ERROR', detail: String(e && e.message || e) });
+  }
+}
+
+function pagesLabel(n) {
+  if (state.lang === 'en-US') return `${n} ${Number(n) === 1 ? 'page' : 'pages'}`;
+  return `${n} ${state.t('run.pages')}`;
+}
+
+function outputRowsOf(data) {
+  const r = data.result || {};
+  const out = [];
+  const fails = [];
+  const key = data.tool;
+  if (key === 'pdf-merge' || key === 'image-to-pdf') {
+    if (r.output) {
+      const parts = [pagesLabel(r.pageCount)];
+      if (r.pageCount) parts.unshift(fmtBytes(r.size));
+      out.push({ path: r.output, meta: parts.join(' · ') });
+    }
+  } else if (Array.isArray(r.items)) {
+    for (const it of r.items) {
+      if (it && it.ok) {
+        const meta = [];
+        if (Number.isFinite(it.newBytes)) meta.push(fmtBytes(it.newBytes));
+        if (Number.isFinite(it.originalBytes) && Number.isFinite(it.newBytes)) {
+          const pct = fmtPct(it.originalBytes, it.newBytes);
+          if (pct) meta.push(pct);
+        }
+        if (it.note === 'kept') meta.push(state.t('run.note.kept'));
+        if (it.width && it.height) meta.push(`${it.width}×${it.height}`);
+        out.push({ path: it.output, meta: meta.join(' · ') });
+      } else if (it) {
+        fails.push(`${baseName(it.input || '')}${state.lang === 'en-US' ? ': ' : '：'}${state.t('error.' + (it.code || 'ERROR')) === 'error.' + (it.code || 'ERROR') ? (it.error || it.message || '') : state.t('error.' + (it.code || 'ERROR'))}`);
+      }
+    }
+  } else if (Array.isArray(r.files)) {
+    for (const f of r.files) out.push({ path: f.output, meta: `${f.from}-${f.to} · ${fmtBytes(f.size)} · ${pagesLabel(f.pages)}` });
+  } else if (Array.isArray(r.images)) {
+    for (const im of r.images) out.push({ path: im.output, meta: `p${im.page} · ${fmtBytes(im.size)}` });
+    if (r.folder) out.push({ path: r.folder, meta: state.t('run.folder') });
+  } else if (key === 'pdf-compress' && r.output) {
+    const meta = [fmtBytes(r.newBytes)];
+    if (Number.isFinite(r.savedBytes)) meta.push(`${state.t('run.saved')} ${fmtBytes(r.savedBytes)}`);
+    if (r.method) meta.push(state.t(`run.method.${r.method}`) || r.method);
+    out.push({ path: r.output, meta: meta.join(' · ') });
+  } else if (r.output) {
+    out.push({ path: r.output, meta: r.size ? fmtBytes(r.size) : '' });
+  }
+  return { out, fails };
+}
+
+function renderResult(data) {
+  const t = state.t;
+  const { out, fails } = outputRowsOf(data);
+  const extra = data.failed ? t('run.failedPart', { n: data.failed }) : '';
+  const summary = state.lang === 'en-US'
+    ? `${data.total} ${data.total === 1 ? 'file' : 'files'}, ${data.outputs.length} ${data.outputs.length === 1 ? 'output' : 'outputs'}${extra}`
+    : t('run.summary', { n: data.total, out: data.outputs.length, extra });
+  const rows = out.map((it, i) => `
+    <div class="result-item" data-idx="${i}">
+      <div class="result-name" title="${esc(it.path)}">${esc(baseName(it.path))}</div>
+      <div class="result-meta">${esc(it.meta || '')}</div>
+      <div class="result-actions">
+        <button class="btn tiny" data-open="${esc(it.path)}">${esc(t('run.open'))}</button>
+        <button class="btn tiny ghost" data-reveal="${esc(it.path)}">${esc(t('run.reveal'))}</button>
+      </div>
+    </div>`).join('');
+  const failHtml = fails.length ? `<div class="result-fail">${esc(t('run.failureItem'))}：${esc(fails.join('；'))}</div>` : '';
+  $('#resultBox').innerHTML = `
+    <div class="result-head">
+      <h3>${esc(t('run.done'))}</h3>
+      <span class="sum">${esc(summary)}</span>
+    </div>
+    <div class="result-section-title">${esc(t('run.outputTitle'))}</div>
+    <div class="result-list">${rows}</div>
+    ${failHtml}
+    <div class="result-foot">
+      <button class="btn small" data-reveal="${esc(data.outDir)}">${esc(t('run.openFolder'))}</button>
+    </div>`;
+  $('#resultBox').hidden = false;
+}
+
+function renderHistory() {
+  const t = state.t;
+  const body = $('#historyBody');
+  if (!state.history.length) {
+    body.innerHTML = `<div class="history-empty">${esc(t('history.empty'))}</div>`;
+    return;
+  }
+  body.innerHTML = state.history.map((h) => {
+    const toolName = t(`tool.${h.tool}.name`) === `tool.${h.tool}.name` ? (h.tool || '') : t(`tool.${h.tool}.name`);
+    const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
+    let histTitle = h.title || '';
+    if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
+    if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) histTitle = t('history.img2pdfTitle', { n: h.inputCount });
+    let histSummary = h.summary || '';
+    if (Number.isFinite(h.inputCount) && Number.isFinite(h.outputCount)) {
+      if (state.lang === 'en-US') {
+        histSummary = `${h.inputCount} ${h.inputCount === 1 ? 'file' : 'files'} · ${h.outputCount} ${h.outputCount === 1 ? 'output' : 'outputs'}`;
+        if (h.failed) histSummary += ` · ${h.failed} failed`;
+      } else {
+        histSummary = t('history.summary', { files: h.inputCount, out: h.outputCount });
+        if (h.failed) histSummary += t('history.failed', { n: h.failed });
+      }
+    }
+    const outs = (Array.isArray(h.outputs) ? h.outputs : []).slice(0, 12).map((p) => `
+      <div class="hist-out">
+        <span class="name" title="${esc(p)}">${esc(baseName(p))}</span>
+        <button class="btn tiny" data-hist-open="${esc(p)}">${esc(t('run.open'))}</button>
+        <button class="btn tiny ghost" data-hist-reveal="${esc(p)}">${esc(t('run.reveal'))}</button>
+      </div>`).join('');
+    return `<div class="hist-item">
+      <div class="hist-head"><span class="hist-tool">${esc(toolName)}</span><span class="hist-time">${esc(time)}</span></div>
+      <div class="hist-sum">${esc(histTitle)} · ${esc(histSummary)}</div>
+      <div class="hist-outs">${outs}</div>
+      <div class="hist-actions">
+        ${h.outDir ? `<button class="btn tiny" data-hist-folder="${esc(h.outDir)}">${esc(t('history.openFolder'))}</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function openHistory() {
+  const r = await api.invoke('history-list');
+  if (!r.ok) { toast(formatError(r.error)); return; }
+  state.history = r.data || [];
+  renderHistory();
+  $('#historyModal').hidden = false;
+}
+
+async function openPath(target, mode) {
+  if (!target) return;
+  const r = await api.invoke('open-path', { target, mode });
+  if (!r.ok) toast(formatError(r.error));
+}
+
+function renderSettingsState() {
+  const s = state.settings;
+  $('#selLang').value = ['system', 'zh-CN', 'en-US'].includes(s.lang) ? s.lang : 'system';
+  $('#selTheme').value = ['system', 'light', 'dark'].includes(s.theme) ? s.theme : 'system';
+  $('#setOutDir').value = s.outputDir || '';
+  $('#setOutDir').title = s.outputDir || '';
+  $('#aboutVersion').textContent = state.version || '—';
+  $('#aboutName').textContent = state.t('app.name');
+  $('#btnSetOutClear').hidden = !s.outputDir;
+  updateOutbox();
+}
+
+function renderUpdateBox() {
+  const box = $('#updateBox');
+  const r = state.lastUpdate;
+  if (!r) { box.hidden = true; box.innerHTML = ''; return; }
+  const t = state.t;
+  box.hidden = false;
+  if (!r.ok) {
+    box.innerHTML = `<div>${esc(t('about.failed'))}</div>`;
+    return;
+  }
+  if (!r.newer) {
+    box.innerHTML = `<div>${esc(t('about.latestWith', { v: r.latest }))}</div>`;
+    return;
+  }
+  const notes = state.lang === 'en-US' ? (r.notesEn || r.notes || '') : (r.notes || '');
+  box.innerHTML = `<div><strong>${esc(t('about.available', { v: r.latest }))}</strong></div>
+    ${notes ? `<pre>${esc(notes)}</pre>` : ''}
+    <div class="update-actions">
+      <button class="btn primary small" data-open-url="${esc(r.pageUrl)}">${esc(t('about.download'))}</button>
+    </div>`;
+}
+
+async function saveSettings(patch) {
+  const r = await api.invoke('save-settings', { patch });
+  if (!r.ok) { toast(formatError(r.error)); return false; }
+  state.settings = { ...state.settings, ...r.data };
+  renderSettingsState();
+  return true;
+}
+
+function bindEvents() {
+  // Tool list
+  $('#toolsNav').addEventListener('click', (e) => {
+    const b = e.target.closest('.tool-btn');
+    if (!b || state.running) return;
+    if (b.dataset.tool === state.tool) return;
+    state.tool = b.dataset.tool;
+    renderTool();
+  });
+  // Drop zone
+  $('#btnPick').addEventListener('click', pickFiles);
+  $('#btnPickFolder').addEventListener('click', pickFolder);
+  $('#btnAdd').addEventListener('click', pickFiles);
+  $('#btnClearFiles').addEventListener('click', () => {
+    if (state.running) return;
+    state.files = [];
+    clearOutputsUI();
+    renderFiles();
+  });
+  $('#fileList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || state.running) return;
+    const li = btn.closest('.file-item');
+    const idx = Number(li && li.dataset.idx);
+    if (!Number.isInteger(idx)) return;
+    const act = btn.dataset.act;
+    if (act === 'remove') state.files.splice(idx, 1);
+    if (act === 'up' && idx > 0) [state.files[idx - 1], state.files[idx]] = [state.files[idx], state.files[idx - 1]];
+    if (act === 'down' && idx < state.files.length - 1) [state.files[idx + 1], state.files[idx]] = [state.files[idx], state.files[idx + 1]];
+    clearOutputsUI();
+    renderFiles();
+  });
+
+  // Global drag and drop
+  let dragDepth = 0;
+  document.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragDepth += 1;
+    document.body.classList.add('dragging');
+  });
+  document.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+    document.body.classList.add('dragging');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.dataTransfer) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.body.classList.remove('dragging');
+  });
+  document.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dragging');
+    if (state.running) return;
+    const paths = [];
+    for (const f of Array.from(e.dataTransfer.files)) {
+      try {
+        const p = api.pathForFile(f);
+        if (p) paths.push(p);
+      } catch {}
+    }
+    if (paths.length) await addPaths(paths);
+  });
+
+  // Options changes
+  $('#optionsPanel').addEventListener('input', (e) => {
+    const el = e.target.closest('[data-opt]');
+    if (!el) return;
+    const k = el.dataset.opt;
+    curOpts()[k] = el.type === 'checkbox' ? el.checked : el.value;
+  });
+  $('#optionsPanel').addEventListener('change', (e) => {
+    const el = e.target.closest('[data-opt]');
+    if (!el) return;
+    const k = el.dataset.opt;
+    curOpts()[k] = el.type === 'checkbox' ? el.checked : el.value;
+    if (k === 'mode') syncOptionVisibility();
+  });
+
+  // Output dir
+  $('#btnOutChange').addEventListener('click', async () => {
+    const r = await api.invoke('choose-out-dir', { current: state.settings.outputDir || '' });
+    if (!r.ok) { toast(formatError(r.error)); return; }
+    if (!r.data) return;
+    await saveSettings({ outputDir: r.data });
+  });
+  $('#btnOutReset').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
+
+  // Run
+  $('#btnRun').addEventListener('click', runTool);
+
+  // Result actions
+  $('#resultBox').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-open], [data-reveal]');
+    if (!b) return;
+    if (b.dataset.open) openPath(b.dataset.open, 'open');
+    else openPath(b.dataset.reveal, 'reveal');
+  });
+
+  // Settings modal
+  const openSettings = () => {
+    renderSettingsState();
+    state.lastUpdate = null;
+    renderUpdateBox();
+    $('#settingsModal').hidden = false;
+    $$('.modal-tab').forEach((b) => b.classList.toggle('on', b.dataset.stab === 'general'));
+    $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== 'general'; });
+  };
+  const closeSettings = () => { $('#settingsModal').hidden = true; };
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnCloseSettings').addEventListener('click', closeSettings);
+  $('#btnSettingsDone').addEventListener('click', closeSettings);
+  $('#settingsModal').addEventListener('click', (e) => { if (e.target === $('#settingsModal')) closeSettings(); });
+  $$('.modal-tab').forEach((b) => b.addEventListener('click', () => {
+    const tab = b.dataset.stab;
+    $$('.modal-tab').forEach((x) => x.classList.toggle('on', x === b));
+    $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== tab; });
+  }));
+
+  $('#selLang').addEventListener('change', async (e) => {
+    const lang = e.target.value;
+    if (await saveSettings({ lang })) applyLang();
+  });
+  $('#selTheme').addEventListener('change', async (e) => {
+    const theme = e.target.value;
+    if (await saveSettings({ theme })) applyTheme();
+  });
+  $('#btnSetOutDir').addEventListener('click', async () => {
+    const r = await api.invoke('choose-out-dir', { current: state.settings.outputDir || '' });
+    if (!r.ok) { toast(formatError(r.error)); return; }
+    if (!r.data) return;
+    await saveSettings({ outputDir: r.data });
+    const box = $('#updateBox');
+    if (box) box.hidden = box.hidden;
+  });
+  $('#btnSetOutClear').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
+
+  // Check update
+  $('#btnCheckUpdate').addEventListener('click', async () => {
+    const btn = $('#btnCheckUpdate');
+    btn.disabled = true;
+    btn.textContent = state.t('about.checking');
+    try {
+      const r = await api.invoke('check-update');
+      if (!r.ok) state.lastUpdate = { ok: false };
+      else state.lastUpdate = r.data;
+      renderUpdateBox();
+    } catch {
+      state.lastUpdate = { ok: false };
+      renderUpdateBox();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = state.t('about.check');
+    }
+  });
+  $('#updateBox').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-open-url]');
+    if (!b) return;
+    const r = await api.invoke('open-url', { url: b.dataset.openUrl });
+    if (!r.ok) toast(formatError(r.error));
+  });
+  $('#btnOfficial').addEventListener('click', async () => {
+    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/app/zhijian?c=zhijian' });
+    if (!r.ok) toast(formatError(r.error));
+  });
+  $('#btnFeedback').addEventListener('click', async () => {
+    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/feedback.php?c=zhijian' });
+    if (!r.ok) toast(formatError(r.error));
+  });
+
+  // History modal
+  const closeHistory = () => { $('#historyModal').hidden = true; };
+  $('#btnHistory').addEventListener('click', openHistory);
+  $('#btnCloseHistory').addEventListener('click', closeHistory);
+  $('#historyModal').addEventListener('click', (e) => { if (e.target === $('#historyModal')) closeHistory(); });
+  $('#btnClearHistory').addEventListener('click', async () => {
+    if (!state.history.length) return;
+    if (!window.confirm(state.t('history.clearConfirm'))) return;
+    const r = await api.invoke('history-clear');
+    if (!r.ok) { toast(formatError(r.error)); return; }
+    state.history = [];
+    renderHistory();
+  });
+  $('#historyBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-hist-open], [data-hist-reveal], [data-hist-folder]');
+    if (!b) return;
+    if (b.dataset.histOpen) openPath(b.dataset.histOpen, 'open');
+    else if (b.dataset.histReveal) openPath(b.dataset.histReveal, 'reveal');
+    else if (b.dataset.histFolder) openPath(b.dataset.histFolder, 'open');
+  });
+  // Escape closes modals
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!$('#settingsModal').hidden) closeSettings();
+      if (!$('#historyModal').hidden) closeHistory();
+    }
+  });
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if ((state.settings.theme || 'system') === 'system') applyTheme();
+  });
+}
+
+async function boot() {
+  bindEvents();
+  try {
+    const r = await api.invoke('state');
+    if (r.ok) {
+      state.version = r.data.version;
+      state.platform = r.data.platform;
+      state.isMac = !!r.data.isMac;
+      state.settings = { ...state.settings, ...(r.data.settings || {}) };
+      document.body.classList.toggle('is-mac', state.isMac);
+    }
+  } catch {}
+  applyTheme();
+  state.lang = resolveLang(state.settings.lang);
+  state.t = makeT(state.lang);
+  document.documentElement.lang = state.lang === 'en-US' ? 'en' : 'zh-CN';
+  applyStaticI18n();
+  renderTool();
+  renderSettingsState();
+  api.onProgress(handleProgress);
+}
+
+boot();

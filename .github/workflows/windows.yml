@@ -1,0 +1,62 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: node --check electron/main.mjs && node --check src/renderer/app.js && node --check src/renderer/i18n.js
+      - run: npm test
+
+  package:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm run dist:win
+      - name: List dist
+        shell: pwsh
+        run: Get-ChildItem dist | Select-Object Name, Length
+      - name: Smoke test packaged app
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist\win-unpacked\*.exe | Select-Object -First 1
+          if (-not $exe) { throw '找不到 win-unpacked 里的 exe' }
+          $env:ZHIJIAN_APP_BIN = $exe.FullName
+          node scripts/smoke-packaged.mjs
+          if ($LASTEXITCODE -ne 0) { throw "packaged smoke failed ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zhijian-win-x64
+          path: dist/zhijian-*-win-*.zip
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $ver = $tag.TrimStart('v')
+          $notes = "纸间 $ver`n`n- 本地 PDF / 图片工具箱：图片压缩到指定大小、格式转换、图片转 PDF；PDF 合并、拆分、转图片、压缩。`n- 全程本地处理；支持拖放、批量处理、历史记录、中英文界面。"
+          $asset = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
+          if (-not $asset) { throw '找不到 Windows 安装包' }
+          gh release create $tag $asset.FullName --title "纸间 $ver" --notes $notes --repo "${{ github.repository }}"
