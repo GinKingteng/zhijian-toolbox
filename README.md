@@ -37,6 +37,6 @@ Zhijian puts everyday local document and image tasks in one offline tool:
 
 ## Links
 
-- Website: <https://www.jianqingteng.com/qingtengfang/zhijian>
+- Website: <https://www.jianqingteng.com/qingtengfang/app/zhijian>
 - Releases: <https://github.com/GinKingteng/zhijian-toolbox/releases>
 - Feedback: <https://www.jianqingteng.com/qingtengfang/feedback?c=zhijian>

@@ -244,7 +244,7 @@ export const STRINGS = {
     'history.count': '{n} records',
     'opt.rangeNote': 'Leave empty for all pages. Use commas for ranges like 1-3, 5.',
     'out.label': 'Save to',
-    'out.auto': '"Zhijian Output" next to source files',
+    'out.auto': '"Zhijian Output" (same folder as source)',
     'out.change': 'Change',
     'out.reset': 'Use default',
     'run.start': 'Start',

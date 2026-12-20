@@ -468,7 +468,11 @@ function renderHistory() {
     const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
     let histTitle = h.title || '';
     if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
-    if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) histTitle = t('history.img2pdfTitle', { n: h.inputCount });
+    if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) {
+      histTitle = state.lang === 'en-US'
+        ? `${h.inputCount} ${h.inputCount === 1 ? 'image' : 'images'} to PDF`
+        : t('history.img2pdfTitle', { n: h.inputCount });
+    }
     let histSummary = h.summary || '';
     if (Number.isFinite(h.inputCount) && Number.isFinite(h.outputCount)) {
       if (state.lang === 'en-US') {
@@ -721,7 +725,7 @@ function bindEvents() {
     if (!r.ok) toast(formatError(r.error));
   });
   $('#btnFeedback').addEventListener('click', async () => {
-    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/feedback.php?c=zhijian' });
+    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/feedback?c=zhijian' });
     if (!r.ok) toast(formatError(r.error));
   });
 
