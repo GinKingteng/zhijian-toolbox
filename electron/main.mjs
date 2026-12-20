@@ -9,10 +9,10 @@ import {
 import {
   mergePdfs, splitPdf, pdfToImages, compressPdf,
 } from '../src/core/pdf-tools.mjs';
-import {
-  isImage, isPdf, ensureDir, baseOf, naturalCompare, formatBytes, formatPct, IMAGE_EXTS,
-} from '../src/core/files.mjs';
+import { baseOf } from '../src/core/files.mjs';
 import { toUserError, UserError } from '../src/core/errors.mjs';
+import { expandInputs, baseOutDir, numOr } from '../src/core/inputs.mjs';
+import { loadSettingsFrom, saveSettingsTo, DEFAULT_SETTINGS } from '../src/core/settings.mjs';
 import { checkUpdate } from '../src/core/update.mjs';
 import { createUsage } from '../src/core/usage.mjs';
 import { createHistory } from '../src/core/history.mjs';
@@ -23,7 +23,6 @@ const __ROOT = path.resolve(__dirname, '..');
 const IMAGE_TOOLS = new Set(['image-compress', 'image-convert', 'image-to-pdf']);
 const PDF_TOOLS = new Set(['pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress']);
 const ALL_TOOLS = new Set([...IMAGE_TOOLS, ...PDF_TOOLS]);
-const MAX_FILES = 300;
 const WEBSITE_BASE = 'https://www.jianqingteng.com/qingtengfang';
 
 if (process.env.ZHIJIAN_DATA_DIR) {
@@ -33,119 +32,20 @@ app.setName('纸间');
 
 let mainWindow = null;
 let usage = null;
-let settings = { lang: 'system', theme: 'system', outputDir: '' };
+let settings = { ...DEFAULT_SETTINGS };
 let history = null;
 
-function dataPath(...parts) {
-  return path.join(app.getPath('userData'), ...parts);
-}
-const configFile = () => dataPath('config.json');
-
 function loadSettings() {
-  try {
-    const j = JSON.parse(fs.readFileSync(configFile(), 'utf8'));
-    const next = { lang: 'system', theme: 'system', outputDir: '' };
-    if (['system', 'zh-CN', 'en-US'].includes(j && j.lang)) next.lang = j.lang;
-    if (['system', 'light', 'dark'].includes(j && j.theme)) next.theme = j.theme;
-    if (typeof (j && j.outputDir) === 'string') next.outputDir = j.outputDir;
-    return next;
-  } catch {
-    return { lang: 'system', theme: 'system', outputDir: '' };
-  }
+  return loadSettingsFrom(app.getPath('userData'));
 }
 function saveSettings(patch) {
-  const next = { ...settings };
-  if (patch && ['system', 'zh-CN', 'en-US'].includes(patch.lang)) next.lang = patch.lang;
-  if (patch && ['system', 'light', 'dark'].includes(patch.theme)) next.theme = patch.theme;
-  if (patch && typeof patch.outputDir === 'string') {
-    const d = patch.outputDir.trim();
-    if (d) {
-      try {
-        if (!fs.statSync(d).isDirectory()) throw new Error('not dir');
-      } catch {
-        throw new UserError('BAD_OUTPUT_DIR', '输出目录不存在或不可用，请重新选择');
-      }
-    }
-    next.outputDir = d;
-  }
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  const tmp = configFile() + '.tmp-' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
-  fs.renameSync(tmp, configFile());
-  settings = next;
+  settings = saveSettingsTo(app.getPath('userData'), settings, patch);
   return settings;
 }
 
 function resolvedLang() {
   if (settings.lang === 'system') return String(app.getLocale() || 'zh-CN').toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
   return settings.lang;
-}
-
-async function walkDir(dir, wantImages, wantPdfs, acc, depth = 0) {
-  if (depth > 6 || acc.length >= MAX_FILES) return;
-  let entries;
-  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
-  entries.sort((a, b) => naturalCompare(a.name, b.name));
-  for (const ent of entries) {
-    if (acc.length >= MAX_FILES) return;
-    if (ent.name.startsWith('.')) continue;
-    const p = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      if (ent.name === 'node_modules' || ent.name === '纸间输出' || ent.name === 'Zhijian Output') continue;
-      await walkDir(p, wantImages, wantPdfs, acc, depth + 1);
-    } else if (ent.isFile()) {
-      if ((wantImages && isImage(p)) || (wantPdfs && isPdf(p))) acc.push(p);
-    }
-  }
-}
-
-async function expandInputs(files, wantImages, wantPdfs) {
-  const list = Array.isArray(files) ? files.filter((x) => typeof x === 'string' && x.trim()) : [];
-  if (!list.length) throw new UserError('NO_FILES', '请先选择或拖入文件');
-  const out = [];
-  const seen = new Set();
-  const add = (p) => {
-    if (seen.has(p)) return;
-    seen.add(p);
-    out.push(p);
-  };
-  for (const raw of list) {
-    const p = path.resolve(raw);
-    let st;
-    try { st = await fsp.stat(p); } catch { throw new UserError('FILE_NOT_FOUND', `文件不存在：${path.basename(p)}`); }
-    if (st.isDirectory()) {
-      const found = [];
-      await walkDir(p, wantImages, wantPdfs, found, 0);
-      for (const f of found) add(f);
-    } else if (st.isFile()) {
-      const ok = (wantImages && isImage(p)) || (wantPdfs && isPdf(p));
-      if (!ok) {
-        throw new UserError('UNSUPPORTED_FILE', wantImages ? `不支持的文件：${path.basename(p)}（仅支持常见图片）` : `不支持的文件：${path.basename(p)}（仅支持 PDF）`);
-      }
-      add(p);
-    }
-  }
-  if (!out.length) throw new UserError('NO_FILES', '这些文件夹里没有找到符合条件的文件');
-  if (out.length > MAX_FILES) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${MAX_FILES} 个文件，请分批`);
-  return out;
-}
-
-function within(list, all) {
-  return all.includes(list);
-}
-
-function baseOutDir(options, files, lang) {
-  const chosen = options && typeof options.outDir === 'string' ? options.outDir.trim() : '';
-  if (chosen) return ensureDir(chosen);
-  const first = files[0];
-  const folder = lang === 'en-US' ? 'Zhijian Output' : '纸间输出';
-  return ensureDir(path.join(path.dirname(first), folder));
-}
-
-function numOr(v, def, min, max) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return def;
-  return Math.min(max, Math.max(min, n));
 }
 
 async function runTool(payload, event) {
@@ -171,7 +71,7 @@ async function runTool(payload, event) {
     }
   };
   const options = payload.options && typeof payload.options === 'object' ? payload.options : {};
-  const outDir = baseOutDir(options, files, settings.lang);
+  const outDir = baseOutDir(options, files, resolvedLang());
   const ctx = { outDir, onProgress };
   let result;
 
@@ -313,6 +213,14 @@ function filtersFor(kind) {
   return [];
 }
 
+// 测试钩子：ZHIJIAN_TEST_SHELL_LOG 指向文件时，把“打开结果/打开文件夹/打开官网”记录到该文件，不拉起系统窗口。
+function testShellLog(entry) {
+  const logFile = process.env.ZHIJIAN_TEST_SHELL_LOG;
+  if (!logFile) return false;
+  try { fs.appendFileSync(logFile, JSON.stringify({ ...entry, t: Date.now() }) + '\n'); } catch {}
+  return true;
+}
+
 ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
   try {
     const p = payload && typeof payload === 'object' ? payload : {};
@@ -320,7 +228,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return {
         ok: true, data: {
           version: app.getVersion(), platform: process.platform, isMac: process.platform === 'darwin',
-          settings, userData: app.getPath('userData'), defaultOutHint: path.join(app.getPath('documents') || app.getPath('home'), settings.lang === 'en-US' ? 'Zhijian Output' : '纸间输出'),
+          settings, userData: app.getPath('userData'), defaultOutHint: path.join(app.getPath('documents') || app.getPath('home'), resolvedLang() === 'en-US' ? 'Zhijian Output' : '纸间输出'),
         },
       };
     }
@@ -389,24 +297,34 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
     }
     if (action === 'open-path') {
       if (typeof p.target !== 'string' || !p.target) throw new UserError('BAD_PATH', '路径为空');
+      if (!fs.existsSync(p.target)) throw new UserError('OPEN_FAILED', `无法打开：路径不存在（可能已被移动或删除）`);
+      const logged = testShellLog({ action: p.mode === 'reveal' ? 'reveal' : 'open', target: p.target });
       if (p.mode === 'reveal') {
-        shell.showItemInFolder(p.target);
+        if (!logged) shell.showItemInFolder(p.target);
       } else {
-        const err = await shell.openPath(p.target);
-        if (err) throw new UserError('OPEN_FAILED', `无法打开：${err}`);
+        if (!logged) {
+          const err = await shell.openPath(p.target);
+          if (err) throw new UserError('OPEN_FAILED', `无法打开：${err}`);
+        }
       }
       return { ok: true, data: null };
     }
     if (action === 'history-list') return { ok: true, data: history ? history.load() : [] };
     if (action === 'history-clear') { if (history) history.clear(); return { ok: true, data: null }; }
     if (action === 'check-update') {
-      const r = await checkUpdate({ current: app.getVersion(), platform: process.platform });
+      // 测试钩子：ZHIJIAN_TEST_OFFLINE=1 时让更新检查走真实的“网络失败”分支，便于离线环境验证界面不崩。
+      const offline = process.env.ZHIJIAN_TEST_OFFLINE === '1';
+      const r = await checkUpdate({
+        current: app.getVersion(),
+        platform: process.platform,
+        ...(offline ? { fetchImpl: async () => { throw new Error('offline (test hook)'); } } : {}),
+      });
       return { ok: true, data: r };
     }
     if (action === 'open-url') {
       const url = String(p.url || '');
       if (!/^https:\/\/(www\.)?jianqingteng\.com\//.test(url)) throw new UserError('BAD_URL', '只能打开青藤坊官网链接');
-      await shell.openExternal(url);
+      if (!testShellLog({ action: 'open-url', target: url })) await shell.openExternal(url);
       return { ok: true, data: null };
     }
     throw new UserError('BAD_ACTION', '未知操作');

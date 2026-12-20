@@ -45,6 +45,7 @@ export function createUsage(opts) {
   let started = false;
   let exited = false;
   let timers = [];
+  let flushing = false;
 
   function atomicWrite(file, obj) {
     fs.mkdirSync(usageDir, { recursive: true });
@@ -108,18 +109,21 @@ export function createUsage(opts) {
   }
   async function flush() {
     if (disabled || test && opts.noNetwork === true) return;
+    if (flushing) return; // 同一时刻只发一批，避免 open/flush/quit 并发重复上报
     loadQueue();
     loadDaily();
     if (!queue.length || daily.count >= DAILY_MAX) return;
     const batch = queue.slice(0, 100);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    flushing = true;
     try {
-      bumpDaily();
       const res = await fetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload(batch)), signal: ctrl.signal,
       });
+      // 只有真正拿到服务器响应才消耗当日配额；离线/超时保留配额，下次可立即重试。
+      bumpDaily();
       if (res.ok) {
         loadQueue();
         const ids = new Set(batch.map((x) => x.eid));
@@ -134,6 +138,7 @@ export function createUsage(opts) {
     } catch {
       // 失败静默，保留队列下次补报
     } finally {
+      flushing = false;
       clearTimeout(timer);
     }
   }

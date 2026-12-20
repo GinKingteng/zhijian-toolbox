@@ -27,13 +27,36 @@ export function ensureDir(dir) {
   return dir;
 }
 
+// 单个文件名（不含目录、不含后面追加的扩展名和 -2 后缀）保留的最大 UTF-8 字节数。
+// APFS/ext4 限制 255 字节，Windows 限制 255 个 UTF-16 单元且整条路径 260 字符，
+// 留出后缀与扩展名的空间，避免中文长文件名在 writeFile 时才失败。
+const MAX_NAME_BYTES = 150;
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+function truncateBytes(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const n = Buffer.byteLength(ch, 'utf8');
+    if (used + n > maxBytes) break;
+    out += ch;
+    used += n;
+  }
+  return out.replace(/[. ]+$/g, '');
+}
+
 export function safeName(name, fallback = 'file') {
-  const cleaned = String(name || '')
+  let cleaned = String(name || '')
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/g, '');
-  return cleaned || fallback;
+  cleaned = truncateBytes(cleaned, MAX_NAME_BYTES).trim().replace(/[. ]+$/g, '');
+  if (!cleaned) return fallback;
+  // Windows 保留设备名（CON、NUL、COM1…，带扩展名也算）无法作为文件名创建。
+  if (WINDOWS_RESERVED.test(cleaned)) cleaned = '_' + cleaned;
+  return cleaned;
 }
 
 export function uniquePath(dir, base, ext) {
@@ -90,6 +113,9 @@ export async function assertFiles(files, predicate, message) {
 
 /** 解析页码范围，如 "1-3, 5, 8-10"；返回按顺序的范围数组（1 基）。 */
 export function parseRanges(spec, totalPages) {
+  if (!Number.isInteger(totalPages) || totalPages < 1) {
+    throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
+  }
   const text = String(spec || '').trim();
   if (!text) return [[1, totalPages]];
   const parts = text.split(/[,，;；\s]+/).filter(Boolean);

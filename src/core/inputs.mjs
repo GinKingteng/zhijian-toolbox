@@ -1,0 +1,95 @@
+// 纸间 · 输入展开、批量上限与通用参数归一（从 electron/main.mjs 抽出，便于单元测试）。
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { ensureDir, isImage, isPdf, naturalCompare } from './files.mjs';
+import { UserError } from './errors.mjs';
+
+export const MAX_FILES = 300;
+export const MAX_DEPTH = 6;
+export const OUTPUT_FOLDERS = { zh: '纸间输出', en: 'Zhijian Output' };
+const SKIP_DIRS = new Set(['node_modules', OUTPUT_FOLDERS.zh, OUTPUT_FOLDERS.en]);
+
+/**
+ * 递归收集文件夹里符合条件的文件（按名称自然排序，跳过隐藏项、node_modules 与纸间的输出文件夹）。
+ * 不静默截断：超过 maxFiles 时 truncated=true，由调用方报 TOO_MANY_FILES。
+ */
+export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
+  const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
+  const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth >= 0 ? opts.maxDepth : MAX_DEPTH;
+  const out = [];
+  let truncated = false;
+
+  async function walk(d, depth) {
+    if (truncated || depth > maxDepth) return;
+    let entries;
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => naturalCompare(a.name, b.name));
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(ent.name)) continue;
+        await walk(p, depth + 1);
+        if (truncated) return;
+      } else if (ent.isFile()) {
+        if ((wantImages && isImage(p)) || (wantPdfs && isPdf(p))) {
+          if (out.length >= maxFiles) { truncated = true; return; }
+          out.push(p);
+        }
+      }
+    }
+  }
+
+  await walk(dir, 0);
+  return { files: out, truncated };
+}
+
+export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
+  const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
+  const list = Array.isArray(files) ? files.filter((x) => typeof x === 'string' && x.trim()) : [];
+  if (!list.length) throw new UserError('NO_FILES', '请先选择或拖入文件');
+  const out = [];
+  const seen = new Set();
+  const add = (p) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  for (const raw of list) {
+    const p = path.resolve(raw);
+    let st;
+    try { st = await fsp.stat(p); } catch { throw new UserError('FILE_NOT_FOUND', `文件不存在：${path.basename(p)}`); }
+    if (st.isDirectory()) {
+      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles });
+      if (truncated) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${maxFiles} 个文件，请分批`);
+      for (const f of found) add(f);
+    } else if (st.isFile()) {
+      const ok = (wantImages && isImage(p)) || (wantPdfs && isPdf(p));
+      if (!ok) {
+        throw new UserError('UNSUPPORTED_FILE', wantImages ? `不支持的文件：${path.basename(p)}（仅支持常见图片）` : `不支持的文件：${path.basename(p)}（仅支持 PDF）`);
+      }
+      add(p);
+    }
+  }
+  if (!out.length) throw new UserError('NO_FILES', '这些文件夹里没有找到符合条件的文件');
+  if (out.length > maxFiles) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${maxFiles} 个文件，请分批`);
+  return out;
+}
+
+/** 输出目录：用户指定的优先；否则放在第一个源文件同级的「纸间输出」/「Zhijian Output」。 */
+export function baseOutDir(options, files, lang) {
+  const chosen = options && typeof options.outDir === 'string' ? options.outDir.trim() : '';
+  if (chosen) return ensureDir(chosen);
+  const first = files[0];
+  const folder = lang === 'en-US' ? OUTPUT_FOLDERS.en : OUTPUT_FOLDERS.zh;
+  return ensureDir(path.join(path.dirname(first), folder));
+}
+
+/** 数值参数归一：空串/空值/非数字回落到默认值，再夹到 [min, max]。 */
+export function numOr(v, def, min, max) {
+  if (v === '' || v === null || v === undefined) return def;
+  if (typeof v === 'string' && !v.trim()) return def;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}

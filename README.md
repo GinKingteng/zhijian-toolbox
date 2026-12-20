@@ -16,10 +16,10 @@
 | PDF | 合并、拆分（逐页 / 每 N 页 / 页码范围）、PDF 转图片、压缩 PDF |
 
 - 全程本地处理，无需登录、不联网（检查更新和匿名使用统计除外）。
-- 默认输出到源文件同级的「纸间输出」文件夹，不覆盖原文件。
+- 默认输出到第一个源文件同级的「纸间输出」文件夹，不覆盖原文件。
 - 支持拖放文件/文件夹、批量处理、历史记录、中文 / English 界面。
 - 目标大小压缩会二分搜索质量，并在允许时缩小尺寸；达不到会明确提示。
-- 命令行构建与测试：`npm install`、`npm test`、`npm run dist:mac`、`npm run dist:win`。
+- 命令行构建与测试：`npm install`、`npm test`、`npm run dist:mac`、`npm run dist:win`；打包版界面回归：`ZHIJIAN_APP_BIN=<可执行文件> npm run qa:packaged`。
 
 ## English
 
@@ -31,7 +31,7 @@ Zhijian puts everyday local document and image tasks in one offline tool:
 | PDF | Merge, split (every page / every N pages / page ranges), PDF to images, compress PDF |
 
 - Runs locally: no sign-in, no upload. Update checks and anonymous usage counts are the only network calls.
-- Output defaults to a `Zhijian Output` folder next to the source files; originals are never overwritten.
+- Output defaults to a `Zhijian Output` folder next to the first selected file; originals are never overwritten.
 - Drag & drop files/folders, batch processing, history, Chinese / English UI.
 - Build and test: `npm install`, `npm test`, `npm run dist:mac`, `npm run dist:win`.
 

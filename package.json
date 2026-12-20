@@ -1,7 +1,7 @@
 {
   "name": "zhijian-toolbox",
   "productName": "纸间",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "纸间 · 本地 PDF 图片工具箱",
   "main": "electron/main.mjs",
   "private": true,
@@ -15,7 +15,8 @@
     "test": "node --test tests/*.test.mjs",
     "dist:mac": "node scripts/build-mac.mjs",
     "dist:win": "electron-builder --win zip --x64",
-    "smoke:packaged": "node scripts/smoke-packaged.mjs"
+    "smoke:packaged": "node scripts/smoke-packaged.mjs",
+    "qa:packaged": "node tests/qa-packaged.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",
@@ -28,7 +29,7 @@
     "electron-builder": "^26.0.12"
   },
   "build": {
-    "appId": "com.liuliang.zhijian",
+    "appId": "com.qingtengfang.zhijian",
     "productName": "纸间",
     "directories": {
       "output": "dist",

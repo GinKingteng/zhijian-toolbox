@@ -43,7 +43,7 @@ export function platformKey(platform) {
 export async function checkUpdate({ current, platform, fetchImpl = fetch, base = UPDATE_BASE, slug = APP_SLUG }) {
   const p = platformKey(platform);
   const page = `${base}/app/${slug}?c=${slug}`;
-  const changelog = `${base}/${p === 'windows' ? '' : ''}changelog?c=${slug}`;
+  const changelog = `${base}/changelog?c=${slug}`;
   if (!parseSemver(current)) {
     return { ok: false, current, latest: '', newer: false, platform: p, pageUrl: page, changelogUrl: changelog, error: 'INVALID_VERSION' };
   }

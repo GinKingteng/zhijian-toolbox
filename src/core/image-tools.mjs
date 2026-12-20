@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
-import { UserError } from './errors.mjs';
+import { UserError, errorCodeOf, toUserError } from './errors.mjs';
 import {
   assertFiles, baseOf, ensureDir, isImage, safeName, uniquePath,
 } from './files.mjs';
@@ -45,8 +45,9 @@ function renderImage(input, { width, format, quality }) {
 export async function compressImages(files, opts = {}) {
   await assertFiles(files, isImage, '只能处理常见图片格式（JPG / PNG / WebP 等）');
   const outDir = ensureDir(String(opts.outDir || ''));
-  const targetBytes = Math.max(1, Math.floor(Number(opts.targetBytes) || 0));
-  if (!targetBytes) throw new UserError('INVALID_TARGET', '请输入有效的目标大小');
+  const rawTarget = Number(opts.targetBytes);
+  if (!Number.isFinite(rawTarget) || rawTarget < 1) throw new UserError('INVALID_TARGET', '请输入有效的目标大小');
+  const targetBytes = Math.floor(rawTarget);
   const outFormat = ['keep', 'jpeg', 'png', 'webp'].includes(opts.outFormat) ? opts.outFormat : 'keep';
   const allowResize = opts.allowResize !== false;
   const items = [];
@@ -117,7 +118,7 @@ export async function compressImages(files, opts = {}) {
         note: best.scale < 1 ? 'resized' : 'compressed',
       });
     } catch (err) {
-      items.push({ input, ok: false, code: err.code || 'UNKNOWN', error: err.message || String(err) });
+      items.push({ input, ok: false, code: errorCodeOf(err, 'UNKNOWN'), error: err.message || String(err) });
     }
   }
   const okItems = items.filter((x) => x.ok);
@@ -152,7 +153,7 @@ export async function convertImages(files, opts = {}) {
         format, quality: format === 'png' ? null : quality,
       });
     } catch (err) {
-      items.push({ input, ok: false, code: err.code || 'UNKNOWN', error: err.message || String(err) });
+      items.push({ input, ok: false, code: errorCodeOf(err, 'UNKNOWN'), error: err.message || String(err) });
     }
   }
   if (!items.some((x) => x.ok)) {
@@ -186,11 +187,18 @@ export async function imagesToPdf(files, opts = {}) {
     const input = files[i];
     if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: path.basename(input), stage: 'images-to-pdf' });
     totalInput += (await fsp.stat(input)).size;
-    const { data, info } = await sharp(input, { failOn: 'none' })
-      .rotate()
-      .flatten({ background: '#ffffff' })
-      .jpeg({ quality, mozjpeg: true })
-      .toBuffer({ resolveWithObject: true });
+    let data;
+    let info;
+    try {
+      ({ data, info } = await sharp(input, { failOn: 'none' })
+        .rotate()
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality, mozjpeg: true })
+        .toBuffer({ resolveWithObject: true }));
+    } catch (err) {
+      // 损坏/空/伪造图片统一归类为 IMAGE_CORRUPT，与压缩、转换工具一致。
+      throw toUserError(err);
+    }
     const img = await pdf.embedJpg(data);
     const iw = info.width;
     const ih = info.height;

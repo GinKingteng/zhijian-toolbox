@@ -72,7 +72,7 @@ function formatError(err) {
   const key = 'error.' + code;
   let s = state.t(key);
   if (s === key) s = (state.lang === 'en-US' ? state.t('error.ERROR') : (err && err.message) || state.t('error.ERROR'));
-  if (err && err.detail) s += `（${err.detail}）`;
+  if (err && err.detail) s += state.lang === 'en-US' ? ` (${err.detail})` : `（${err.detail}）`;
   return s;
 }
 
@@ -142,7 +142,7 @@ function renderFiles() {
   $('#drop').hidden = !showDrop;
   $('#filePanel').hidden = showDrop;
   $('#btnPickFolder').hidden = !meta.multiple;
-  $('#fileCount').textContent = t('files.count', { n: state.files.length });
+  $('#fileCount').textContent = t(state.lang === 'en-US' && state.files.length === 1 ? 'files.countOne' : 'files.count', { n: state.files.length });
   $('#orderHint').hidden = !meta.order;
   $('#orderHint').textContent = t('files.order');
   if (!showDrop) {

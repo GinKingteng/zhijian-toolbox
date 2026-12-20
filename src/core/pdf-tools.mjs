@@ -24,8 +24,10 @@ async function loadPdfLib(file) {
   const bytes = await fsp.readFile(file);
   try {
     const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    if (doc.getPageCount() === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
     return { doc, bytes };
   } catch (err) {
+    if (err instanceof UserError) throw err;
     const msg = String((err && err.message) || err);
     if (/encrypt/i.test(msg) || (err && err.name === 'EncryptedPDFError')) {
       throw new UserError('ENCRYPTED_PDF', '该 PDF 有密码或加密保护，暂不支持处理');
@@ -47,9 +49,11 @@ async function openPdfjs(file) {
       verbosity: 0,
     });
     const pdf = await task.promise;
+    if (!pdf || pdf.numPages === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
     return { pdf, task };
   } catch (err) {
     try { if (task) await task.destroy(); } catch {}
+    if (err instanceof UserError) throw err;
     const msg = String((err && err.message) || err);
     if (/password|encrypt/i.test(msg)) throw new UserError('ENCRYPTED_PDF', '该 PDF 有密码或加密保护，暂不支持处理');
     throw new UserError('PDF_CORRUPT', `无法读取 PDF：${path.basename(file)}`);
@@ -147,6 +151,9 @@ export async function splitPdf(file, opts = {}) {
 export async function pdfToImages(file, opts = {}) {
   await assertFiles([file], isPdf, 'PDF 转图片只能处理 .pdf 文件');
   const outDir = ensureDir(String(opts.outDir || ''));
+  // 与合并/拆分/压缩保持一致：任何带加密标记的 PDF 都明确拒绝，
+  // 而不是让 pdfjs 用空密码悄悄打开（否则同一份加密文件在不同工具里表现不一致）。
+  await loadPdfLib(file);
   const format = opts.format === 'png' ? 'png' : 'jpeg';
   const ext = format === 'png' ? 'png' : 'jpg';
   const dpi = Math.min(400, Math.max(72, Math.round(Number(opts.dpi) || 150)));
@@ -156,7 +163,15 @@ export async function pdfToImages(file, opts = {}) {
     const pageCount = pdf.numPages;
     const ranges = parseRanges(opts.ranges || '', pageCount);
     const pages = [];
-    for (const [a, b] of ranges) for (let p = a; p <= b; p += 1) pages.push(p);
+    const seen = new Set();
+    for (const [a, b] of ranges) {
+      for (let p = a; p <= b; p += 1) {
+        // 重叠/重复的页码范围只渲染一次，避免同一路径 page-00N 被覆盖和结果重复计数。
+        if (seen.has(p)) continue;
+        seen.add(p);
+        pages.push(p);
+      }
+    }
     const base = safeName(baseOf(file), 'document');
     const folder = uniqueDir(outDir, `${base}-images`);
     const files = [];
