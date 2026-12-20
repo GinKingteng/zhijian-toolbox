@@ -57,6 +57,8 @@ try {
   const waitFor = async (expr, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await evalJS(`!!(${expr})`)) return; } catch {} await sleep(200); } throw new Error('timeout: ' + expr); };
   await send('Runtime.enable');
   await waitFor(`document.querySelector('#btnPick')`);
+  // 等 boot() 完成（renderTool 填好标题）再点，否则页面 DOM 已就绪但事件尚未绑定
+  await waitFor(`document.querySelector('#dropTitle').textContent.trim().length > 0`, 15000);
   await evalJS(`document.querySelector('#btnPick').click()`);
   try {
     await waitFor(`!document.querySelector('#filePanel').hidden || !document.querySelector('#errorBox').hidden`, 15000);
