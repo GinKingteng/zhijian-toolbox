@@ -35,6 +35,8 @@ const dataDir = path.join(tmp, 'data');
 const badDir = path.join(tmp, 'bad');
 const manyDir = path.join(fx, '批量 301');
 for (const d of [fx, outDir, dataDir, badDir, manyDir]) fs.mkdirSync(d, { recursive: true });
+// 测试从中文界面开始（Windows CI 默认 locale 为 en-US，否则首屏是英文）
+fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ lang: 'zh-CN', theme: 'system', outputDir: '' }, null, 2));
 const pickPath = path.join(tmp, 'pick.json');
 const shellLog = path.join(tmp, 'shell.log');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
