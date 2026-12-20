@@ -58,7 +58,15 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  await fsp.rm(tmp, { recursive: true, force: true });
+  // Windows 上 libvips/Sharp 可能短暂仍持有文件句柄，重试后清理；避免把清理失败算成测试失败
+  for (let i = 0; i < 20; i++) {
+    try { await fsp.rm(tmp, { recursive: true, force: true }); return; }
+    catch (e) {
+      if (e.code !== 'EBUSY' && e.code !== 'EPERM') throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  console.warn('cleanup skipped: temp directory still locked:', tmp);
 });
 
 test('parseRanges 解析与越界', () => {
