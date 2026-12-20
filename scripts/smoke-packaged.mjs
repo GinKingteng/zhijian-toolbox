@@ -58,7 +58,14 @@ try {
   await send('Runtime.enable');
   await waitFor(`document.querySelector('#btnPick')`);
   await evalJS(`document.querySelector('#btnPick').click()`);
-  await waitFor(`!document.querySelector('#filePanel').hidden`);
+  try {
+    await waitFor(`!document.querySelector('#filePanel').hidden || !document.querySelector('#errorBox').hidden`, 15000);
+  } catch (e) {
+    const diag = await evalJS(`JSON.stringify({api: typeof window.zhijian, err: document.querySelector('#errorBox')?.textContent || '', body: document.body.innerText.slice(0,300)})`).catch(() => 'diag failed');
+    throw new Error((e && e.message || e) + ' diag=' + diag);
+  }
+  const pickErr = await evalJS(`document.querySelector('#errorBox').hidden ? '' : document.querySelector('#errorBox').textContent`);
+  if (pickErr) throw new Error('pick error: ' + pickErr);
   const files = await evalJS(`document.querySelector('#fileCount').textContent`);
   console.log('picked:', files);
   await evalJS(`(()=>{const el=document.querySelector('[data-opt="targetValue"]'); if(el){el.value='60'; el.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
