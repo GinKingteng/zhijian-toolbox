@@ -359,3 +359,7 @@ body.is-mac .settings-page { padding-top: 42px; }
   .settings-nav { flex-direction: row; position: static; }
   .settings-page { padding-left: 18px; padding-right: 18px; }
 }
+
+.title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tool-switch-btn { height: 28px; padding: 0 10px; border-radius: 999px; font-size: 12px; gap: 4px; display: inline-flex; align-items: center; }
+.tool-switch-btn .chev { font-size: 10px; opacity: .8; line-height: 1; }

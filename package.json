@@ -1,7 +1,7 @@
 {
   "name": "zhijian-toolbox",
   "productName": "指间轻转",
-  "version": "0.1.0-beta.7",
+  "version": "0.1.0-beta.8",
   "description": "指间轻转 · 本地文档与图片工具箱",
   "main": "electron/main.mjs",
   "private": true,

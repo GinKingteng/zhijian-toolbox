@@ -33,7 +33,10 @@
     <main class="main">
       <header class="topbar">
         <div class="heading">
-          <h2 id="toolTitle"></h2>
+          <div class="title-row">
+            <h2 id="toolTitle"></h2>
+            <button class="btn tiny tool-switch-btn" id="btnSwitchTool" type="button" aria-haspopup="dialog"><span data-i18n="tool.switch">切换工具</span><span class="chev" aria-hidden="true">▾</span></button>
+          </div>
           <p id="toolDesc"></p>
         </div>
         <div class="outbox" id="outbox">
@@ -164,8 +167,8 @@
     <div class="modal picker-modal" role="dialog" aria-modal="true">
       <div class="modal-head">
         <div class="picker-head-text">
-          <h3 data-i18n="picker.title">新建任务</h3>
-          <p class="muted" data-i18n="picker.sub">选择要做什么，结果会留在左侧历史任务里</p>
+          <h3 id="pickerTitle" data-i18n="picker.title">新建任务</h3>
+          <p class="muted" id="pickerSub" data-i18n="picker.sub">选择要做什么，结果会留在左侧历史任务里</p>
         </div>
         <button class="icon-close" id="btnClosePicker" style="margin-left:auto">×</button>
       </div>

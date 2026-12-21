@@ -599,7 +599,16 @@ function closePicker() {
   $('#toolPickerModal').hidden = true;
 }
 
-function openPicker() {
+let pickerMode = 'new';
+function syncPickerText() {
+  const tt = $('#pickerTitle'), ss = $('#pickerSub');
+  if (tt) tt.textContent = state.t(pickerMode === 'switch' ? 'picker.switchTitle' : 'picker.title');
+  if (ss) ss.textContent = state.t(pickerMode === 'switch' ? 'picker.switchSub' : 'picker.sub');
+}
+
+function openPicker(mode = 'new') {
+  pickerMode = mode;
+  syncPickerText();
   $('#toolPickerModal').hidden = false;
 }
 
@@ -690,7 +699,8 @@ async function saveSettings(patch) {
 
 function bindEvents() {
   // New task picker / tool list
-  $('#btnNewTask').addEventListener('click', openPicker);
+  $('#btnNewTask').addEventListener('click', () => openPicker('new'));
+  $('#btnSwitchTool').addEventListener('click', () => openPicker('switch'));
   $('#btnClosePicker').addEventListener('click', closePicker);
   $('#toolPickerModal').addEventListener('click', (e) => { if (e.target === $('#toolPickerModal')) closePicker(); });
   $('#toolsNav').addEventListener('click', (e) => {

@@ -757,6 +757,17 @@ async function main() {
     await waitFor(`document.querySelector('#toolPickerModal').hidden && !document.querySelector('#newTaskWorkspace').hidden`, 5000);
     return `tools=${tools.length}`;
   });
+  await check('切换工具', '工具页标题旁「切换工具」可直接换类型，不离开当前页', async () => {
+    await clickSel('#btnSwitchTool');
+    await waitFor(`!document.querySelector('#toolPickerModal').hidden`, 5000);
+    const ptitle = await textOf('#pickerTitle');
+    assert.ok(/切换工具|Switch tool/.test(ptitle), ptitle);
+    await evalJS(`document.querySelector('#toolPickerModal .tool-btn[data-tool="pdf-merge"]').click()`);
+    await waitFor(`document.querySelector('#toolPickerModal').hidden`, 5000);
+    const title = await textOf('#toolTitle');
+    assert.ok(/合并 PDF|Merge PDF/.test(title), title);
+    return `picker=${ptitle} -> ${title}`;
+  });
   await check('历史任务', '左侧常驻历史：列出刚才的处理记录并截图', async () => {
     await sleep(300);
     const count = await evalJS(`document.querySelectorAll('#historyBody .hist-item').length`);
