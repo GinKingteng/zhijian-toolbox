@@ -17,30 +17,16 @@
           <p data-i18n="app.tagline">本地文档 · 图片工具箱</p>
         </div>
       </div>
-      <nav class="tools-nav" id="toolsNav">
-        <div class="nav-group">
-          <span class="nav-label" data-i18n="nav.images">图片工具</span>
-          <button class="tool-btn" data-tool="image-compress"><span class="ticon"></span><span data-i18n="tool.image-compress.name"></span></button>
-          <button class="tool-btn" data-tool="image-convert"><span class="ticon"></span><span data-i18n="tool.image-convert.name"></span></button>
-          <button class="tool-btn" data-tool="image-to-pdf"><span class="ticon"></span><span data-i18n="tool.image-to-pdf.name"></span></button>
+      <button class="btn primary new-task-btn" id="btnNewTask"><span class="new-plus">＋</span><span data-i18n="nav.newTask">新建任务</span></button>
+      <div class="history-pane">
+        <div class="history-pane-head">
+          <h3 id="btnHistory"><span data-i18n="nav.history">历史任务</span><span class="hist-count" id="historyCount">0</span></h3>
         </div>
-        <div class="nav-group">
-          <span class="nav-label" data-i18n="nav.pdfs">PDF 工具</span>
-          <button class="tool-btn" data-tool="pdf-merge"><span class="ticon"></span><span data-i18n="tool.pdf-merge.name"></span></button>
-          <button class="tool-btn" data-tool="pdf-split"><span class="ticon"></span><span data-i18n="tool.pdf-split.name"></span></button>
-          <button class="tool-btn" data-tool="pdf-to-images"><span class="ticon"></span><span data-i18n="tool.pdf-to-images.name"></span></button>
-          <button class="tool-btn" data-tool="pdf-compress"><span class="ticon"></span><span data-i18n="tool.pdf-compress.name"></span></button>
-          <button class="tool-btn" data-tool="pdf-to-word"><span class="ticon"></span><span data-i18n="tool.pdf-to-word.name"></span></button>
-        </div>
-        <div class="nav-group">
-          <span class="nav-label" data-i18n="nav.office">Office 工具</span>
-          <button class="tool-btn" data-tool="docx-compress"><span class="ticon"></span><span data-i18n="tool.docx-compress.name"></span></button>
-          <button class="tool-btn" data-tool="pptx-compress"><span class="ticon"></span><span data-i18n="tool.pptx-compress.name"></span></button>
-          <button class="tool-btn" data-tool="xlsx-compress"><span class="ticon"></span><span data-i18n="tool.xlsx-compress.name"></span></button>
-        </div>
-      </nav>
+        <input class="history-search" id="historySearch" type="search" autocomplete="off" data-i18n-ph="history.search" placeholder="搜索历史任务">
+        <div class="history-list" id="historyBody"></div>
+      </div>
       <div class="side-bottom">
-        <button class="side-link" id="btnHistory"><span class="sicon">↺</span><span data-i18n="nav.history">历史记录</span></button>
+        <button class="side-link" id="btnClearHistory"><span class="sicon">⌫</span><span data-i18n="history.clear">清空历史</span></button>
         <button class="side-link" id="btnSettings"><span class="sicon">⚙</span><span data-i18n="nav.settings">设置</span></button>
       </div>
     </aside>
@@ -51,7 +37,7 @@
           <h2 id="toolTitle"></h2>
           <p id="toolDesc"></p>
         </div>
-        <div class="outbox">
+        <div class="outbox" id="outbox">
           <span class="out-label" data-i18n="out.label">输出到</span>
           <span class="out-path" id="outPath"></span>
           <button class="btn tiny" id="btnOutChange" data-i18n="out.change">更改</button>
@@ -59,7 +45,7 @@
         </div>
       </header>
 
-      <section class="workspace">
+      <section class="workspace" id="newTaskWorkspace">
         <div class="drop" id="drop" tabindex="0">
           <div class="drop-art">
             <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -106,6 +92,7 @@
         <div class="alert error" id="errorBox" hidden></div>
         <div class="result" id="resultBox" hidden></div>
       </section>
+      <section class="history-detail" id="historyDetail" hidden></section>
     </main>
   </div>
 
@@ -174,16 +161,39 @@
     </div>
   </div>
 
-  <div class="modal-backdrop" id="historyModal" hidden>
-    <div class="modal modal-wide" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" id="toolPickerModal" hidden>
+    <div class="modal picker-modal" role="dialog" aria-modal="true">
       <div class="modal-head">
-        <h3 data-i18n="history.title">历史记录</h3>
-        <div class="modal-head-actions">
-          <button class="btn tiny ghost" id="btnClearHistory" data-i18n="history.clear">清空历史</button>
-          <button class="icon-close" id="btnCloseHistory">×</button>
+        <div class="picker-head-text">
+          <h3 data-i18n="picker.title">新建任务</h3>
+          <p class="muted" data-i18n="picker.sub">选择要做什么，结果会留在左侧历史任务里</p>
         </div>
+        <button class="icon-close" id="btnClosePicker" style="margin-left:auto">×</button>
       </div>
-      <div class="modal-body" id="historyBody"></div>
+      <div class="modal-body">
+                <nav class="tools-nav picker-nav" id="toolsNav">
+          <div class="nav-group">
+            <span class="nav-label" data-i18n="nav.images">图片工具</span>
+            <button class="tool-btn" data-tool="image-compress"><span class="ticon"></span><span data-i18n="tool.image-compress.name"></span></button>
+            <button class="tool-btn" data-tool="image-convert"><span class="ticon"></span><span data-i18n="tool.image-convert.name"></span></button>
+            <button class="tool-btn" data-tool="image-to-pdf"><span class="ticon"></span><span data-i18n="tool.image-to-pdf.name"></span></button>
+          </div>
+          <div class="nav-group">
+            <span class="nav-label" data-i18n="nav.pdfs">PDF 工具</span>
+            <button class="tool-btn" data-tool="pdf-merge"><span class="ticon"></span><span data-i18n="tool.pdf-merge.name"></span></button>
+            <button class="tool-btn" data-tool="pdf-split"><span class="ticon"></span><span data-i18n="tool.pdf-split.name"></span></button>
+            <button class="tool-btn" data-tool="pdf-to-images"><span class="ticon"></span><span data-i18n="tool.pdf-to-images.name"></span></button>
+            <button class="tool-btn" data-tool="pdf-compress"><span class="ticon"></span><span data-i18n="tool.pdf-compress.name"></span></button>
+            <button class="tool-btn" data-tool="pdf-to-word"><span class="ticon"></span><span data-i18n="tool.pdf-to-word.name"></span></button>
+          </div>
+          <div class="nav-group">
+            <span class="nav-label" data-i18n="nav.office">Office 工具</span>
+            <button class="tool-btn" data-tool="docx-compress"><span class="ticon"></span><span data-i18n="tool.docx-compress.name"></span></button>
+            <button class="tool-btn" data-tool="pptx-compress"><span class="ticon"></span><span data-i18n="tool.pptx-compress.name"></span></button>
+            <button class="tool-btn" data-tool="xlsx-compress"><span class="ticon"></span><span data-i18n="tool.xlsx-compress.name"></span></button>
+          </div>
+        </nav>
+      </div>
     </div>
   </div>
 

@@ -65,8 +65,8 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   padding: 22px 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  overflow-y: auto;
+  gap: 14px;
+  overflow: hidden;
   border-right: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   background: color-mix(in srgb, var(--panel) 55%, transparent);
   backdrop-filter: blur(18px);
@@ -256,13 +256,72 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
   .opt-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-  .sidebar { width: 74px; flex-basis: 74px; padding-left: 10px; padding-right: 10px; }
-  .brand-text, .tool-btn > span:last-child, .side-link > span:last-child, .nav-label { display: none; }
-  .brand { justify-content: center; }
-  .tool-btn, .side-link { justify-content: center; padding: 10px 6px; }
-  .topbar, .workspace { padding-left: 18px; padding-right: 18px; }
+  .sidebar { width: 200px; flex-basis: 200px; padding-left: 12px; padding-right: 12px; }
+  .brand-text p, .new-task-btn span:last-child { display: none; }
+  .topbar, .workspace, .history-detail { padding-left: 18px; padding-right: 18px; }
   .result-item { flex-wrap: wrap; }
+  .picker-nav { grid-template-columns: 1fr; }
+  .picker-nav .nav-group { grid-template-columns: 1fr; }
 }
 
 body.dragging .workspace { outline: 2px dashed var(--accent); outline-offset: -10px; border-radius: 16px; }
 body.dragging .drop { border-color: var(--accent); background: var(--panel); }
+
+
+/* ===== Left history sidebar ===== */
+.new-task-btn {
+  width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 10px 14px; border-radius: 12px; font-size: 13.5px;
+}
+.new-task-btn .new-plus { font-size: 17px; line-height: 1; font-weight: 500; }
+.history-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.history-pane-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 0; }
+.history-pane-head h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .4px; display: flex; align-items: center; gap: 7px; }
+.hist-count {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px;
+  padding: 0 6px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-ink);
+  font-size: 11px; font-weight: 600; letter-spacing: 0;
+}
+.history-search {
+  width: 100%; padding: 8px 10px !important; border-radius: 10px !important; font-size: 12.5px !important;
+  background: var(--panel) !important; border: 1px solid var(--line) !important; outline: none;
+}
+.history-search:focus { border-color: var(--accent) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-soft) 70%, transparent); }
+.history-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 2px 8px; display: flex; flex-direction: column; gap: 3px; }
+#historyBody .hist-item {
+  display: block; width: 100%; text-align: left; border: 1px solid transparent; background: transparent;
+  border-radius: 12px; padding: 9px 10px; margin: 0; cursor: pointer; color: var(--text);
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+#historyBody .hist-item:hover { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+#historyBody .hist-item.on { background: var(--panel); border-color: var(--line); box-shadow: 0 4px 14px rgba(16, 69, 62, .08); }
+#historyBody .hist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#historyBody .hist-tool { font-size: 11.5px; font-weight: 600; color: var(--accent-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#historyBody .hist-time { font-size: 10.5px; color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
+#historyBody .hist-title { margin-top: 3px; font-size: 12.8px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#historyBody .hist-sum { margin-top: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#historyBody .history-empty { padding: 24px 8px; font-size: 12px; line-height: 1.7; }
+
+/* ===== History detail view ===== */
+.history-detail { flex: 1; overflow-y: auto; padding: 4px 34px 38px; }
+.history-detail > * { max-width: 1060px; margin: 0 auto; }
+.detail-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; box-shadow: var(--shadow); }
+.detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.detail-head .hist-tool { font-size: 12px; color: var(--accent-ink); font-weight: 600; background: var(--accent-soft); padding: 3px 9px; border-radius: 99px; display: inline-block; }
+.detail-head h2 { margin: 9px 0 5px; font-size: 21px; line-height: 1.35; }
+.detail-meta { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.detail-note { margin-top: 14px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+
+/* ===== Tool picker modal ===== */
+.picker-modal { width: 720px; }
+.picker-head-text h3 { margin: 0; }
+.picker-head-text p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.picker-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.picker-nav .nav-group { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; align-content: start; }
+.picker-nav .nav-label { grid-column: 1 / -1; padding: 0 2px 3px; }
+.picker-nav .tool-btn { border: 1px solid var(--line); background: var(--panel-2); padding: 11px 12px; border-radius: 12px; }
+.picker-nav .tool-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--panel); }
+.picker-nav .tool-btn.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.picker-nav .tool-btn .ticon { width: 19px; height: 19px; flex-basis: 19px; }
+.picker-nav .tool-btn span:last-child { font-size: 13px; line-height: 1.35; }

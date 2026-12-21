@@ -745,32 +745,44 @@ async function main() {
     return `count=${count} out=${res.items[0]}`;
   });
 
-  // ===== N. 历史记录（中文） =====
-  await check('历史记录', '打开历史：列出刚才的处理记录并截图', async () => {
-    await clickSel('#btnHistory');
-    await waitFor(`!document.querySelector('#historyModal').hidden`, 5000);
+  // ===== N. 历史任务（左侧常驻） =====
+  await check('新建任务', '新建按钮打开工具选择器，选中后进入新任务页，左侧历史常驻', async () => {
+    await clickSel('#btnNewTask');
+    await waitFor(`!document.querySelector('#toolPickerModal').hidden`, 5000);
+    const tools = await evalJS(`[...document.querySelectorAll('#toolPickerModal .tool-btn')].map(b => b.dataset.tool)`);
+    assert.equal(tools.length, 11, '工具选择器应有 11 个工具: ' + JSON.stringify(tools));
+    assert.ok(await visible('#historyBody .hist-item'), '左侧历史任务应同时可见');
+    await shot('zh-15b-新建任务选择器.png');
+    await evalJS(`document.querySelector('#toolPickerModal .tool-btn[data-tool="image-compress"]').click()`);
+    await waitFor(`document.querySelector('#toolPickerModal').hidden && !document.querySelector('#newTaskWorkspace').hidden`, 5000);
+    return `tools=${tools.length}`;
+  });
+  await check('历史任务', '左侧常驻历史：列出刚才的处理记录并截图', async () => {
     await sleep(300);
     const count = await evalJS(`document.querySelectorAll('#historyBody .hist-item').length`);
     assert.ok(count >= 10, '历史条数过少: ' + count);
     const first = await textOf('#historyBody .hist-item');
-    await shot('zh-16-历史记录.png');
+    await shot('zh-16-历史任务左侧列表.png');
     return `count=${count} first=${first.replace(/\s+/g, ' ').slice(0, 80)}`;
   });
-  await check('历史记录', '历史项：打开结果 / 文件夹 / 输出目录按钮', async () => {
+  await check('历史任务', '点击历史项进入详情：打开结果 / 文件夹 / 输出目录按钮', async () => {
     const before = readShell().length;
-    await evalJS(`(() => { const el = document.querySelector('#historyBody .hist-item [data-hist-open]'); el.click(); })()`);
+    await evalJS(`document.querySelector('#historyBody .hist-item').click()`);
+    await waitFor(`!document.querySelector('#historyDetail').hidden && !!document.querySelector('#historyDetail [data-hist-open]')`, 5000);
+    await evalJS(`(() => { const el = document.querySelector('#historyDetail [data-hist-open]'); el.click(); })()`);
     const e1 = await waitShell((e) => e.action === 'open');
-    await evalJS(`(() => { const el = document.querySelector('#historyBody .hist-item [data-hist-reveal]'); el.click(); })()`);
+    await evalJS(`(() => { const el = document.querySelector('#historyDetail [data-hist-reveal]'); el.click(); })()`);
     await waitShell((e) => e.action === 'reveal' && e.target === e1.target);
     assert.ok(readShell().length > before);
-    const hasFolder = await evalJS(`!!document.querySelector('#historyBody .hist-item [data-hist-folder]')`);
+    const hasFolder = await evalJS(`!!document.querySelector('#historyDetail [data-hist-folder]')`);
     if (hasFolder) {
-      await evalJS(`(() => { const el = document.querySelector('#historyBody .hist-item [data-hist-folder]'); el.click(); })()`);
-      await waitShell((e) => e.action === 'reveal' && e.target === outDir);
+      await evalJS(`(() => { const el = document.querySelector('#historyDetail [data-hist-folder]'); el.click(); })()`);
+      await waitShell((e) => e.action === 'open' && e.target === outDir);
     }
+    await shot('zh-16b-历史任务详情.png');
     return `open=${path.basename(e1.target)} reveal=ok histFolder=${hasFolder}`;
   });
-  await check('历史记录', '清空历史（确认后清空并持久化）', async () => {
+  await check('历史任务', '清空历史（确认后清空并持久化）', async () => {
     await evalJS(`window.confirm = () => true`);
     await clickSel('#btnClearHistory');
     await waitFor(`document.querySelectorAll('#historyBody .hist-item').length === 0`, 5000);
@@ -778,22 +790,17 @@ async function main() {
     const hist = JSON.parse(fs.readFileSync(path.join(dataDir, 'history.json'), 'utf8'));
     const arr = Array.isArray(hist) ? hist : (hist.items || hist.history || []);
     assert.equal(arr.length, 0, 'history.json 应为空');
+    assert.equal(await visible('#historyDetail'), false, '清空后回到新任务页');
     await shot('zh-17-历史已清空.png');
-    await clickSel('#btnCloseHistory');
-    await waitFor(`document.querySelector('#historyModal').hidden`, 5000);
     return 'cleared';
   });
-  await check('历史记录', '清空后重启仍为空（持久化）', async () => {
+  await check('历史任务', '清空后重启仍为空（持久化）', async () => {
     await closeApp();
     await launch();
-    await clickSel('#btnHistory');
-    await waitFor(`!document.querySelector('#historyModal').hidden`, 5000);
     await sleep(300);
     const count = await evalJS(`document.querySelectorAll('#historyBody .hist-item').length`);
     assert.equal(count, 0);
     await shot('zh-18-重启后历史为空.png');
-    await clickSel('#btnCloseHistory');
-    await waitFor(`document.querySelector('#historyModal').hidden`, 5000);
     return 'count=0';
   });
 

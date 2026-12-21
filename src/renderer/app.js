@@ -47,6 +47,9 @@ const state = {
   lastResult: null,
   lastUpdate: null,
   history: [],
+  view: 'new',
+  historyItem: null,
+  historyQuery: '',
 };
 
 function esc(v) {
@@ -103,6 +106,7 @@ function applyStaticI18n() {
   const t = state.t;
   document.title = t('app.name');
   for (const el of $$('[data-i18n]')) el.textContent = t(el.getAttribute('data-i18n'));
+  for (const el of $$('[data-i18n-ph]')) el.placeholder = t(el.getAttribute('data-i18n-ph'));
   const outInput = $('#setOutDir');
   outInput.placeholder = t('out.auto');
 }
@@ -117,7 +121,8 @@ function applyLang() {
   renderSettingsState();
   if (state.lastResult) renderResult(state.lastResult);
   else if (state.lastError) showError(state.lastError);
-  if (!$('#historyModal').hidden) renderHistory();
+  renderHistory();
+  if (state.view === 'history' && state.historyItem) renderHistoryDetail(state.historyItem);
   renderUpdateBox();
 }
 
@@ -382,6 +387,7 @@ async function runTool() {
     state.lastResult = r.data;
     state.lastError = null;
     renderResult(r.data);
+    loadHistory();
     $('#resultBox').scrollIntoView({ block: 'nearest' });
   } catch (e) {
     state.running = false;
@@ -483,58 +489,147 @@ function renderResult(data) {
   $('#resultBox').hidden = false;
 }
 
+function historyView(h) {
+  const t = state.t;
+  const toolName = t(`tool.${h.tool}.name`) === `tool.${h.tool}.name` ? (h.tool || '') : t(`tool.${h.tool}.name`);
+  const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
+  let histTitle = h.title || '';
+  if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
+  if (h.tool === 'pdf-to-word') histTitle = state.lang === 'en-US' ? `${h.base || h.title || ''} → Word` : `${h.base || h.title || ''} 转 Word`;
+  if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(h.tool)) histTitle = toolName;
+  if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) {
+    histTitle = state.lang === 'en-US'
+      ? `${h.inputCount} ${h.inputCount === 1 ? 'image' : 'images'} to PDF`
+      : t('history.img2pdfTitle', { n: h.inputCount });
+  }
+  let histSummary = h.summary || '';
+  if (Number.isFinite(h.inputCount) && Number.isFinite(h.outputCount)) {
+    if (state.lang === 'en-US') {
+      histSummary = `${h.inputCount} ${h.inputCount === 1 ? 'file' : 'files'} · ${h.outputCount} ${h.outputCount === 1 ? 'output' : 'outputs'}`;
+      if (h.failed) histSummary += ` · ${h.failed} failed`;
+    } else {
+      histSummary = t('history.summary', { files: h.inputCount, out: h.outputCount });
+      if (h.failed) histSummary += t('history.failed', { n: h.failed });
+    }
+  }
+  return { toolName, time, title: histTitle, summary: histSummary };
+}
+
 function renderHistory() {
   const t = state.t;
   const body = $('#historyBody');
+  const count = $('#historyCount');
+  if (count) count.textContent = String(state.history.length);
   if (!state.history.length) {
     body.innerHTML = `<div class="history-empty">${esc(t('history.empty'))}</div>`;
     return;
   }
-  body.innerHTML = state.history.map((h) => {
-    const toolName = t(`tool.${h.tool}.name`) === `tool.${h.tool}.name` ? (h.tool || '') : t(`tool.${h.tool}.name`);
-    const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
-    let histTitle = h.title || '';
-    if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
-    if (h.tool === 'pdf-to-word') histTitle = state.lang === 'en-US' ? `${h.base || h.title || ''} → Word` : `${h.base || h.title || ''} 转 Word`;
-    if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(h.tool)) histTitle = toolName;
-    if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) {
-      histTitle = state.lang === 'en-US'
-        ? `${h.inputCount} ${h.inputCount === 1 ? 'image' : 'images'} to PDF`
-        : t('history.img2pdfTitle', { n: h.inputCount });
-    }
-    let histSummary = h.summary || '';
-    if (Number.isFinite(h.inputCount) && Number.isFinite(h.outputCount)) {
-      if (state.lang === 'en-US') {
-        histSummary = `${h.inputCount} ${h.inputCount === 1 ? 'file' : 'files'} · ${h.outputCount} ${h.outputCount === 1 ? 'output' : 'outputs'}`;
-        if (h.failed) histSummary += ` · ${h.failed} failed`;
-      } else {
-        histSummary = t('history.summary', { files: h.inputCount, out: h.outputCount });
-        if (h.failed) histSummary += t('history.failed', { n: h.failed });
-      }
-    }
-    const outs = (Array.isArray(h.outputs) ? h.outputs : []).slice(0, 12).map((p) => `
-      <div class="hist-out">
-        <span class="name" title="${esc(p)}">${esc(baseName(p))}</span>
-        <button class="btn tiny" data-hist-open="${esc(p)}">${esc(t('run.open'))}</button>
-        <button class="btn tiny ghost" data-hist-reveal="${esc(p)}">${esc(t('run.reveal'))}</button>
-      </div>`).join('');
-    return `<div class="hist-item">
-      <div class="hist-head"><span class="hist-tool">${esc(toolName)}</span><span class="hist-time">${esc(time)}</span></div>
-      <div class="hist-sum">${esc(histTitle)} · ${esc(histSummary)}</div>
-      <div class="hist-outs">${outs}</div>
-      <div class="hist-actions">
-        ${h.outDir ? `<button class="btn tiny" data-hist-folder="${esc(h.outDir)}">${esc(t('history.openFolder'))}</button>` : ''}
-      </div>
-    </div>`;
+  const q = String(state.historyQuery || '').trim().toLowerCase();
+  const list = state.history.filter((h) => {
+    if (!q) return true;
+    const v = historyView(h);
+    return `${v.toolName} ${v.title} ${v.summary}`.toLowerCase().includes(q);
+  });
+  if (!list.length) {
+    body.innerHTML = `<div class="history-empty">${esc(t('history.emptySearch'))}</div>`;
+    return;
+  }
+  body.innerHTML = list.map((h) => {
+    const v = historyView(h);
+    const on = state.view === 'history' && state.historyItem && state.historyItem.id === h.id;
+    return `<button type="button" class="hist-item${on ? ' on' : ''}" data-hist-id="${esc(h.id)}">
+      <div class="hist-head"><span class="hist-tool">${esc(v.toolName)}</span><span class="hist-time">${esc(v.time)}</span></div>
+      <div class="hist-title" title="${esc(v.title)}">${esc(v.title)}</div>
+      <div class="hist-sum">${esc(v.summary)}</div>
+    </button>`;
   }).join('');
 }
 
-async function openHistory() {
+function renderHistoryDetail(h) {
+  if (!h) return;
+  const t = state.t;
+  const v = historyView(h);
+  const outs = (Array.isArray(h.outputs) ? h.outputs : []).map((p, i) => `
+    <div class="result-item" data-idx="${i}">
+      <div class="result-name" title="${esc(p)}">${esc(baseName(p))}</div>
+      <div class="result-actions">
+        <button class="btn tiny" data-hist-open="${esc(p)}">${esc(t('run.open'))}</button>
+        <button class="btn tiny ghost" data-hist-reveal="${esc(p)}">${esc(t('run.reveal'))}</button>
+      </div>
+    </div>`).join('');
+  $('#historyDetail').innerHTML = `<div class="detail-card">
+    <div class="detail-head">
+      <div>
+        <span class="hist-tool">${esc(v.toolName)}</span>
+        <h2>${esc(v.title)}</h2>
+        <p class="detail-meta">${esc(v.summary)} · ${esc(v.time)}</p>
+      </div>
+      <div class="detail-actions">
+        <button class="btn primary small" id="btnHistoryNew">${esc(t('history.useTool'))}</button>
+      </div>
+    </div>
+    <div class="result-section-title">${esc(t('run.outputTitle'))}</div>
+    <div class="result-list">${outs || `<div class="muted">${esc(t('history.detailTitle'))}</div>`}</div>
+    ${h.outDir ? `<div class="result-foot"><button class="btn small" data-hist-folder="${esc(h.outDir)}">${esc(t('history.openFolder'))}</button></div>` : ''}
+  </div>`;
+}
+
+async function loadHistory() {
   const r = await api.invoke('history-list');
-  if (!r.ok) { toast(formatError(r.error)); return; }
+  if (!r.ok) return;
   state.history = r.data || [];
+  if (state.historyItem) {
+    const found = state.history.find((x) => x.id === state.historyItem.id);
+    if (found) {
+      state.historyItem = found;
+      if (state.view === 'history') renderHistoryDetail(found);
+    } else if (state.view === 'history') {
+      newTask(state.tool);
+      return;
+    }
+  }
   renderHistory();
-  $('#historyModal').hidden = false;
+}
+
+function closePicker() {
+  $('#toolPickerModal').hidden = true;
+}
+
+function openPicker() {
+  $('#toolPickerModal').hidden = false;
+}
+
+function newTask(tool) {
+  if (state.running) { toast(state.t('run.working')); return; }
+  if (!TOOLS[tool]) return;
+  closePicker();
+  state.view = 'new';
+  state.historyItem = null;
+  state.tool = tool;
+  $('#newTaskWorkspace').hidden = false;
+  $('#historyDetail').hidden = true;
+  $('#outbox').hidden = false;
+  renderTool();
+  $('#newTaskWorkspace').scrollTop = 0;
+  renderHistory();
+}
+
+function openHistoryItem(id) {
+  const h = state.history.find((x) => x.id === id);
+  if (!h) return;
+  if (state.running) { toast(state.t('run.working')); return; }
+  state.view = 'history';
+  state.historyItem = h;
+  state.tool = TOOLS[h.tool] ? h.tool : state.tool;
+  state.files = [];
+  clearOutputsUI();
+  renderTool({ keepFiles: true });
+  $('#newTaskWorkspace').hidden = true;
+  $('#outbox').hidden = true;
+  $('#historyDetail').hidden = false;
+  renderHistoryDetail(h);
+  renderHistory();
+  $('#historyDetail').scrollTop = 0;
 }
 
 async function openPath(target, mode) {
@@ -586,13 +681,14 @@ async function saveSettings(patch) {
 }
 
 function bindEvents() {
-  // Tool list
+  // New task picker / tool list
+  $('#btnNewTask').addEventListener('click', openPicker);
+  $('#btnClosePicker').addEventListener('click', closePicker);
+  $('#toolPickerModal').addEventListener('click', (e) => { if (e.target === $('#toolPickerModal')) closePicker(); });
   $('#toolsNav').addEventListener('click', (e) => {
     const b = e.target.closest('.tool-btn');
     if (!b || state.running) return;
-    if (b.dataset.tool === state.tool) return;
-    state.tool = b.dataset.tool;
-    renderTool();
+    newTask(b.dataset.tool);
   });
   // Drop zone
   $('#btnPick').addEventListener('click', pickFiles);
@@ -782,22 +878,29 @@ function bindEvents() {
     if (!r.ok) toast(formatError(r.error));
   });
 
-  // History modal
-  const closeHistory = () => { $('#historyModal').hidden = true; };
-  $('#btnHistory').addEventListener('click', openHistory);
-  $('#btnCloseHistory').addEventListener('click', closeHistory);
-  $('#historyModal').addEventListener('click', (e) => { if (e.target === $('#historyModal')) closeHistory(); });
+  // History (always visible left sidebar)
+  $('#historySearch').addEventListener('input', (e) => {
+    state.historyQuery = e.target.value || '';
+    renderHistory();
+  });
   $('#btnClearHistory').addEventListener('click', async () => {
     if (!state.history.length) return;
     if (!window.confirm(state.t('history.clearConfirm'))) return;
     const r = await api.invoke('history-clear');
     if (!r.ok) { toast(formatError(r.error)); return; }
     state.history = [];
-    renderHistory();
+    state.historyItem = null;
+    if (state.view === 'history') newTask(state.tool);
+    else renderHistory();
   });
   $('#historyBody').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-hist-open], [data-hist-reveal], [data-hist-folder]');
+    const b = e.target.closest('[data-hist-id]');
+    if (b) openHistoryItem(b.dataset.histId);
+  });
+  $('#historyDetail').addEventListener('click', (e) => {
+    const b = e.target.closest('#btnHistoryNew, [data-hist-open], [data-hist-reveal], [data-hist-folder]');
     if (!b) return;
+    if (b.id === 'btnHistoryNew') { newTask(state.historyItem ? state.historyItem.tool : state.tool); return; }
     if (b.dataset.histOpen) openPath(b.dataset.histOpen, 'open');
     else if (b.dataset.histReveal) openPath(b.dataset.histReveal, 'reveal');
     else if (b.dataset.histFolder) openPath(b.dataset.histFolder, 'open');
@@ -806,7 +909,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!$('#settingsModal').hidden) closeSettings();
-      if (!$('#historyModal').hidden) closeHistory();
+      if (!$('#toolPickerModal').hidden) closePicker();
     }
   });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -833,6 +936,7 @@ async function boot() {
   applyStaticI18n();
   renderTool();
   renderSettingsState();
+  await loadHistory();
   api.onProgress(handleProgress);
 }
 
