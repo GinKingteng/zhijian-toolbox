@@ -205,7 +205,7 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { border-colo
   position: fixed; inset: 0; z-index: 40; background: color-mix(in srgb, #071b18 42%, transparent);
   backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 24px;
 }
-.modal { width: 560px; max-width: 100%; max-height: 82vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 24px 70px rgba(0, 0, 0, .28); overflow: hidden; }
+.modal { width: 560px; max-width: 100%; max-height: min(640px, 82vh); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 24px 70px rgba(0, 0, 0, .28); overflow: hidden; }
 .modal-wide { width: 700px; }
 .modal-head { display: flex; align-items: center; gap: 14px; padding: 17px 20px; border-bottom: 1px solid var(--line); }
 .modal-head h3 { margin: 0; font-size: 16px; }
@@ -314,7 +314,7 @@ body.dragging .drop { border-color: var(--accent); background: var(--panel); }
 .detail-note { margin-top: 14px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
 
 /* ===== Tool picker modal ===== */
-.picker-modal { width: 720px; }
+.picker-modal { width: 760px; }
 .picker-head-text h3 { margin: 0; }
 .picker-head-text p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
 .picker-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -325,3 +325,37 @@ body.dragging .drop { border-color: var(--accent); background: var(--panel); }
 .picker-nav .tool-btn.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .picker-nav .tool-btn .ticon { width: 19px; height: 19px; flex-basis: 19px; }
 .picker-nav .tool-btn span:last-child { font-size: 13px; line-height: 1.35; }
+
+/* v1 统一交互：设置页（主区域页面，非弹窗） */
+.iconbtn.btn.tiny { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; line-height: 1; border-radius: 10px; }
+.topbar .iconbtn { flex: 0 0 36px; margin-top: 2px; }
+.topbar .outbox { margin-left: auto; }
+.settings-page { flex: 1; overflow-y: auto; padding: 26px 34px 42px; }
+body.is-mac .settings-page { padding-top: 42px; }
+.settings-head { max-width: 1000px; margin: 0 auto 18px; display: flex; align-items: flex-start; gap: 14px; }
+.settings-head .iconbtn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+.settings-head .iconbtn:hover { color: var(--text); border-color: var(--accent); }
+.settings-heading h2 { margin: 0; font-size: 23px; letter-spacing: .2px; }
+.settings-heading p { margin: 5px 0 0; font-size: 12.5px; }
+.settings-shell { max-width: 1000px; margin: 0 auto; display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 22px; align-items: start; }
+.settings-nav { display: flex; flex-direction: column; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 8px; position: sticky; top: 0; }
+.settings-tab { border: 0; background: transparent; text-align: left; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: var(--muted); }
+.settings-tab:hover { color: var(--text); background: var(--panel-2); }
+.settings-tab.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.settings-content { min-width: 0; }
+.settings-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 20px 16px; }
+.settings-card[data-spane="about"] { padding: 20px; }
+.settings-card .form-row { padding: 14px 0; gap: 18px; }
+.settings-card .form-row label { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.settings-card .form-row select { width: 210px; flex: 0 0 210px; height: 34px; border-radius: 9px; }
+.settings-card .form-row.column { gap: 8px; }
+.settings-card .inline-field input { height: 34px; border-radius: 9px; }
+.settings-card .hint { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.65; }
+.settings-card .about-head { margin-bottom: 16px; }
+.settings-card .about-actions { display: flex; gap: 9px; flex-wrap: wrap; }
+.settings-card .about-privacy { margin-top: 18px; padding-top: 14px; }
+@media (max-width: 900px) {
+  .settings-shell { grid-template-columns: 1fr; }
+  .settings-nav { flex-direction: row; position: static; }
+  .settings-page { padding-left: 18px; padding-right: 18px; }
+}

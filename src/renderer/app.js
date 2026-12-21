@@ -109,6 +109,10 @@ function applyStaticI18n() {
   for (const el of $$('[data-i18n-ph]')) el.placeholder = t(el.getAttribute('data-i18n-ph'));
   const outInput = $('#setOutDir');
   outInput.placeholder = t('out.auto');
+  const gear = $('#btnSettings');
+  if (gear) { gear.title = t('nav.settings'); gear.setAttribute('aria-label', t('nav.settings')); }
+  const back = $('#btnSettingsBack');
+  if (back) { back.title = t('settings.back'); back.setAttribute('aria-label', t('settings.back')); }
 }
 function applyLang() {
   state.lang = resolveLang(state.settings.lang);
@@ -603,6 +607,8 @@ function newTask(tool) {
   if (state.running) { toast(state.t('run.working')); return; }
   if (!TOOLS[tool]) return;
   closePicker();
+  $('#settingsPage').hidden = true;
+  $('.topbar').hidden = false;
   state.view = 'new';
   state.historyItem = null;
   state.tool = tool;
@@ -620,6 +626,8 @@ function openHistoryItem(id) {
   if (state.running) { toast(state.t('run.working')); return; }
   state.view = 'history';
   state.historyItem = h;
+  $('#settingsPage').hidden = true;
+  $('.topbar').hidden = false;
   state.tool = TOOLS[h.tool] ? h.tool : state.tool;
   state.files = [];
   clearOutputsUI();
@@ -807,23 +815,37 @@ function bindEvents() {
     else openPath(b.dataset.reveal, 'reveal');
   });
 
-  // Settings modal
+  // Settings page (main-area page, not a modal)
   const openSettings = () => {
+    if (!$('#toolPickerModal').hidden) closePicker();
     renderSettingsState();
     state.lastUpdate = null;
     renderUpdateBox();
-    $('#settingsModal').hidden = false;
-    $$('.modal-tab').forEach((b) => b.classList.toggle('on', b.dataset.stab === 'general'));
+    $('#settingsPage').hidden = false;
+    $('.topbar').hidden = true;
+    $('#newTaskWorkspace').hidden = true;
+    $('#historyDetail').hidden = true;
+    $$('.settings-tab').forEach((b) => b.classList.toggle('on', b.dataset.stab === 'general'));
     $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== 'general'; });
   };
-  const closeSettings = () => { $('#settingsModal').hidden = true; };
+  const closeSettings = () => {
+    $('#settingsPage').hidden = true;
+    $('.topbar').hidden = false;
+    if (state.view === 'history' && state.historyItem) {
+      $('#newTaskWorkspace').hidden = true;
+      $('#historyDetail').hidden = false;
+      $('#outbox').hidden = true;
+    } else {
+      $('#newTaskWorkspace').hidden = false;
+      $('#historyDetail').hidden = true;
+      $('#outbox').hidden = false;
+    }
+  };
   $('#btnSettings').addEventListener('click', openSettings);
-  $('#btnCloseSettings').addEventListener('click', closeSettings);
-  $('#btnSettingsDone').addEventListener('click', closeSettings);
-  $('#settingsModal').addEventListener('click', (e) => { if (e.target === $('#settingsModal')) closeSettings(); });
-  $$('.modal-tab').forEach((b) => b.addEventListener('click', () => {
+  $('#btnSettingsBack').addEventListener('click', closeSettings);
+  $$('.settings-tab').forEach((b) => b.addEventListener('click', () => {
     const tab = b.dataset.stab;
-    $$('.modal-tab').forEach((x) => x.classList.toggle('on', x === b));
+    $$('.settings-tab').forEach((x) => x.classList.toggle('on', x === b));
     $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== tab; });
   }));
 
@@ -908,7 +930,7 @@ function bindEvents() {
   // Escape closes modals
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!$('#settingsModal').hidden) closeSettings();
+      if (!$('#settingsPage').hidden) closeSettings();
       if (!$('#toolPickerModal').hidden) closePicker();
     }
   });

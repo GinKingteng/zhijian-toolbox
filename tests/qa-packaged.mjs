@@ -271,11 +271,11 @@ async function main() {
   // ===== B. 设置：输出目录 / 英文界面 / 深色主题 =====
   await check('设置', '设置面板打开并截图', async () => {
     await clickSel('#btnSettings');
-    await waitFor(`!document.querySelector('#settingsModal').hidden`, 5000);
+    await waitFor(`!document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(250);
     assert.equal(await textOf('#aboutVersion'), appVersion);
     await shot('zh-02-设置面板.png');
-    return 'settingsModal 可见';
+    return 'settingsPage 可见';
   });
   await check('设置', '选择默认输出目录（中文+空格路径）', async () => {
     setPick({});
@@ -310,8 +310,8 @@ async function main() {
     return JSON.stringify({ lang: cfg.lang, theme: cfg.theme, outputDir: cfg.outputDir });
   });
   await check('设置', '关闭设置回到英文深色主界面', async () => {
-    await clickSel('#btnSettingsDone');
-    await waitFor(`document.querySelector('#settingsModal').hidden`, 5000);
+    await clickSel('#btnSettingsBack');
+    await waitFor(`document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(250);
     await shot('en-03-英文深色首屏.png');
     return await textOf('#toolTitle');
@@ -352,7 +352,7 @@ async function main() {
   // ===== E. 切回中文（设置）=====
   await check('设置', '切回中文界面与浅色主题', async () => {
     await clickSel('#btnSettings');
-    await waitFor(`!document.querySelector('#settingsModal').hidden`, 5000);
+    await waitFor(`!document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(150);
     await evalJS(`(() => { const el = document.querySelector('#selLang'); el.value = 'zh-CN'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await waitFor(`document.querySelector('#btnHistory').innerText.includes('历史')`, 5000);
@@ -360,8 +360,8 @@ async function main() {
     await waitFor(`document.documentElement.dataset.theme === 'light'`, 5000);
     await sleep(200);
     await shot('zh-03-设置面板恢复中文浅色.png');
-    await clickSel('#btnSettingsDone');
-    await waitFor(`document.querySelector('#settingsModal').hidden`, 5000);
+    await clickSel('#btnSettingsBack');
+    await waitFor(`document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(200);
     const cfg = readConfig();
     assert.equal(cfg.lang, 'zh-CN');
@@ -807,9 +807,9 @@ async function main() {
   // ===== O. 关于页 / 更新检查离线 / 官网链接 =====
   await check('更新检查', '关于页：版本号正确、离线检查更新给出失败提示且界面不崩', async () => {
     await clickSel('#btnSettings');
-    await waitFor(`!document.querySelector('#settingsModal').hidden`, 5000);
+    await waitFor(`!document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(150);
-    await evalJS(`document.querySelector('.modal-tab[data-stab="about"]').click()`);
+    await evalJS(`document.querySelector('.settings-tab[data-stab="about"]').click()`);
     await waitFor(`!document.querySelector('[data-spane="about"]').hidden`, 5000);
     assert.equal(await textOf('#aboutVersion'), appVersion);
     await clickSel('#btnCheckUpdate');
@@ -819,25 +819,25 @@ async function main() {
     await shot('zh-19-检查更新离线失败提示.png');
     assert.ok(/失败|网络|无法/.test(text), '应提示失败: ' + text);
     // 失败之后仍可关闭设置并继续操作
-    await clickSel('#btnSettingsDone');
-    await waitFor(`document.querySelector('#settingsModal').hidden`, 5000);
+    await clickSel('#btnSettingsBack');
+    await waitFor(`document.querySelector('#settingsPage').hidden`, 5000);
     const nav = await textOf('#btnHistory');
     return `${text.replace(/\s+/g, ' ').slice(0, 80)} | nav=${nav}`;
   });
   await check('关于', '官网 / 问题反馈按钮调用 open-url 且带渠道参数 c=zhijian', async () => {
     await clickSel('#btnSettings');
-    await waitFor(`!document.querySelector('#settingsModal').hidden`, 5000);
+    await waitFor(`!document.querySelector('#settingsPage').hidden`, 5000);
     await sleep(150);
     const before = readShell().length;
-    await evalJS(`document.querySelector('.modal-tab[data-stab="about"]').click()`);
+    await evalJS(`document.querySelector('.settings-tab[data-stab="about"]').click()`);
     await sleep(150);
     await clickSel('#btnOfficial');
     const e1 = await waitShell((e) => e.action === 'open-url' && /\/app\/zhijian\?c=zhijian/.test(e.target));
     await clickSel('#btnFeedback');
     const e2 = await waitShell((e) => e.action === 'open-url' && /\/feedback\?c=zhijian/.test(e.target));
     assert.ok(readShell().length >= before + 2);
-    await clickSel('#btnSettingsDone');
-    await waitFor(`document.querySelector('#settingsModal').hidden`, 5000);
+    await clickSel('#btnSettingsBack');
+    await waitFor(`document.querySelector('#settingsPage').hidden`, 5000);
     return `${e1.target} | ${e2.target}`;
   });
 

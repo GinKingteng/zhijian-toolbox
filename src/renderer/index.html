@@ -27,7 +27,6 @@
       </div>
       <div class="side-bottom">
         <button class="side-link" id="btnClearHistory"><span class="sicon">⌫</span><span data-i18n="history.clear">清空历史</span></button>
-        <button class="side-link" id="btnSettings"><span class="sicon">⚙</span><span data-i18n="nav.settings">设置</span></button>
       </div>
     </aside>
 
@@ -43,6 +42,7 @@
           <button class="btn tiny" id="btnOutChange" data-i18n="out.change">更改</button>
           <button class="btn tiny ghost" id="btnOutReset" hidden data-i18n="out.reset">跟随默认</button>
         </div>
+        <button class="btn tiny ghost iconbtn" id="btnSettings" title="设置" aria-label="设置">⚙</button>
       </header>
 
       <section class="workspace" id="newTaskWorkspace">
@@ -93,21 +93,21 @@
         <div class="result" id="resultBox" hidden></div>
       </section>
       <section class="history-detail" id="historyDetail" hidden></section>
-    </main>
-  </div>
-
-  <div class="modal-backdrop" id="settingsModal" hidden>
-    <div class="modal" role="dialog" aria-modal="true">
-      <div class="modal-head">
-        <h3 data-i18n="settings.title">设置</h3>
-        <div class="modal-tabs">
-          <button class="modal-tab on" data-stab="general" data-i18n="settings.tab.general">通用</button>
-          <button class="modal-tab" data-stab="about" data-i18n="settings.tab.about">关于</button>
-        </div>
-        <button class="icon-close" id="btnCloseSettings">×</button>
+  <section class="settings-page" id="settingsPage" hidden>
+    <header class="settings-head">
+      <button class="iconbtn" id="btnSettingsBack" title="返回" aria-label="返回">←</button>
+      <div class="settings-heading">
+        <h2 data-i18n="settings.title">设置</h2>
+        <p class="muted" data-i18n="settings.subtitle">更改会自动保存并立即生效。</p>
       </div>
-      <div class="modal-body">
-        <section data-spane="general">
+    </header>
+    <div class="settings-shell">
+      <nav class="settings-nav" aria-label="Settings sections">
+        <button class="settings-tab on" data-stab="general" data-i18n="settings.tab.general">通用</button>
+        <button class="settings-tab" data-stab="about" data-i18n="settings.tab.about">关于</button>
+      </nav>
+      <div class="settings-content">
+        <section class="settings-card" data-spane="general">
           <div class="form-row">
             <label for="selLang" data-i18n="settings.language">界面语言</label>
             <select id="selLang">
@@ -134,7 +134,7 @@
             <p class="hint" data-i18n="settings.outDir.hint"></p>
           </div>
         </section>
-        <section data-spane="about" hidden>
+        <section class="settings-card" data-spane="about" hidden>
           <div class="about-head">
             <img src="icon.png" alt="" class="about-logo">
             <div>
@@ -154,11 +154,10 @@
           </div>
         </section>
       </div>
-      <div class="modal-foot">
-        <span class="muted" data-i18n="settings.saved">自动保存</span>
-        <button class="btn" id="btnSettingsDone" data-i18n="settings.close">关闭</button>
-      </div>
     </div>
+  </section>
+
+    </main>
   </div>
 
   <div class="modal-backdrop" id="toolPickerModal" hidden>
