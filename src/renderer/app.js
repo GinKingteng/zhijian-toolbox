@@ -830,6 +830,7 @@ function bindEvents() {
   // Settings page (main-area page, not a modal)
   const openSettings = () => {
     if (!$('#toolPickerModal').hidden) closePicker();
+    $('.app').classList.add('settings-open');
     renderSettingsState();
     state.lastUpdate = null;
     renderUpdateBox();
@@ -841,6 +842,7 @@ function bindEvents() {
     $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== 'general'; });
   };
   const closeSettings = () => {
+    $('.app').classList.remove('settings-open');
     $('#settingsPage').hidden = true;
     $('.topbar').hidden = false;
     if (state.view === 'history' && state.historyItem) {
