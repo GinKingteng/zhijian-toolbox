@@ -17,6 +17,7 @@ import { compareVersions, checkUpdate, parseSemver } from '../src/core/update.mj
 import { createUsage } from '../src/core/usage.mjs';
 import { createHistory } from '../src/core/history.mjs';
 import { parseRanges } from '../src/core/files.mjs';
+import { isHtmlFile, decodeHtmlBuffer, defaultEditedPath, detectScriptHeavy, injectBase, MAX_HTML_BYTES } from '../src/core/html-tools.mjs';
 
 let tmp;
 let fixtures;
@@ -279,4 +280,20 @@ test('历史记录读写与清理', async () => {
   assert.ok(list[0].id);
   h.clear();
   assert.equal(h.load().length, 0);
+});
+
+
+test('HTML 编辑核心：文件识别、编码、副本命名与脚本提示', () => {
+  assert.equal(isHtmlFile('/a/b.HTML'), true);
+  assert.equal(isHtmlFile('/a/b.htm'), true);
+  assert.equal(isHtmlFile('/a/b.pdf'), false);
+  assert.equal(decodeHtmlBuffer(Buffer.from('\ufeff<h1>你好</h1>')), '<h1>你好</h1>');
+  assert.equal(decodeHtmlBuffer(Buffer.from('<meta charset="utf-8"><p>编码</p>')), '<meta charset="utf-8"><p>编码</p>');
+  const src = path.join(tmp, 'page.html');
+  assert.equal(defaultEditedPath(src, () => false), path.join(tmp, 'page-已编辑.html'));
+  assert.equal(defaultEditedPath(src, (p) => p.endsWith('page-已编辑.html')), path.join(tmp, 'page-已编辑-2.html'));
+  assert.equal(detectScriptHeavy('<html><body><p>hello static page enough content here</p><script>1</script></body></html>'), false);
+  assert.equal(detectScriptHeavy('<html><body><div id="app"></div><script>render()</script></body></html>'), true);
+  assert.match(injectBase('<html><head></head><body></body></html>', 'file:///tmp/a%20b/'), /<head><base href="file:\/\/\/tmp\/a%20b\/" data-zhijian-base="1"><\/head>/);
+  assert.equal(MAX_HTML_BYTES, 8 * 1024 * 1024);
 });

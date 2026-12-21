@@ -10,13 +10,14 @@ import {
   mergePdfs, splitPdf, pdfToImages, compressPdf,
 } from '../src/core/pdf-tools.mjs';
 import { pdfToWord, compressOffice } from '../src/core/doc-tools.mjs';
-import { baseOf } from '../src/core/files.mjs';
+import { baseOf, extOf } from '../src/core/files.mjs';
 import { toUserError, UserError } from '../src/core/errors.mjs';
 import { expandInputs, baseOutDir, numOr } from '../src/core/inputs.mjs';
 import { loadSettingsFrom, saveSettingsTo, DEFAULT_SETTINGS } from '../src/core/settings.mjs';
 import { checkUpdate } from '../src/core/update.mjs';
 import { createUsage } from '../src/core/usage.mjs';
 import { createHistory } from '../src/core/history.mjs';
+import { MAX_HTML_BYTES, MAX_HTML_SAVE_BYTES, MAX_HTML_IMAGE_BYTES, isHtmlFile, decodeHtmlBuffer, encodeHtml, defaultEditedPath, detectScriptHeavy } from '../src/core/html-tools.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,6 +247,7 @@ function filtersFor(kind) {
   if (kind === 'docx') return [{ name: 'Word 文档', extensions: ['docx'] }];
   if (kind === 'pptx') return [{ name: 'PowerPoint 演示文稿', extensions: ['pptx'] }];
   if (kind === 'xlsx') return [{ name: 'Excel 工作簿', extensions: ['xlsx'] }];
+  if (kind === 'html') return [{ name: 'HTML 网页', extensions: ['html', 'htm'] }];
   return [];
 }
 
@@ -269,7 +271,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       };
     }
     if (action === 'choose-files') {
-      const kind = ['pdfs', 'docx', 'pptx', 'xlsx'].includes(p.kind) ? p.kind : 'images';
+      const kind = ['pdfs', 'docx', 'pptx', 'xlsx', 'html'].includes(p.kind) ? p.kind : 'images';
       if (process.env.ZHIJIAN_TEST_PICK) {
         try {
           const pick = JSON.parse(fs.readFileSync(process.env.ZHIJIAN_TEST_PICK, 'utf8'));
@@ -279,7 +281,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       }
       const multiple = p.multiple !== false;
       const r = await dialog.showOpenDialog(mainWindow || undefined, {
-        title: kind === 'pdfs' ? '选择 PDF 文件' : kind === 'docx' ? '选择 Word 文档' : kind === 'pptx' ? '选择 PPT 文件' : kind === 'xlsx' ? '选择 Excel 文件' : '选择图片',
+        title: kind === 'pdfs' ? '选择 PDF 文件' : kind === 'docx' ? '选择 Word 文档' : kind === 'pptx' ? '选择 PPT 文件' : kind === 'xlsx' ? '选择 Excel 文件' : kind === 'html' ? '选择 HTML 文件' : '选择图片',
         buttonLabel: '选择',
         properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
         filters: filtersFor(kind),
@@ -287,8 +289,18 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return { ok: true, data: r.canceled ? [] : r.filePaths };
     }
     if (action === 'expand') {
-      const kind = ['pdfs', 'docx', 'pptx', 'xlsx'].includes(p.kind) ? p.kind : 'images';
+      const kind = ['pdfs', 'docx', 'pptx', 'xlsx', 'html'].includes(p.kind) ? p.kind : 'images';
       const paths = Array.isArray(p.paths) ? p.paths : [];
+      if (kind === 'html') {
+        const files = [];
+        for (const fp of paths) {
+          try {
+            const st = await fsp.stat(fp);
+            if (st.isFile() && isHtmlFile(fp)) files.push(fp);
+          } catch {}
+        }
+        return { ok: true, data: files.slice(0, 1) };
+      }
       const officeExts = kind === 'docx' ? ['.docx'] : kind === 'pptx' ? ['.pptx'] : kind === 'xlsx' ? ['.xlsx'] : undefined;
       const files = await expandInputs(paths, kind === 'images', kind === 'pdfs', officeExts ? { officeExts } : undefined);
       return { ok: true, data: files };
@@ -362,6 +374,76 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       const next = saveSettings(p.patch || {});
       buildMenu();
       return { ok: true, data: next };
+    }
+    if (action === 'html-load') {
+      const target = typeof p.path === 'string' ? p.path : '';
+      if (!target || !isHtmlFile(target)) throw new UserError('BAD_HTML', '请选择 .html 或 .htm 文件');
+      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new UserError('OPEN_FAILED', '文件不存在或已被移动');
+      const st = fs.statSync(target);
+      if (st.size > MAX_HTML_BYTES) throw new UserError('TOO_LARGE', 'HTML 文件超过 8 MB，暂时无法编辑');
+      const buf = fs.readFileSync(target);
+      const html = decodeHtmlBuffer(buf);
+      return { ok: true, data: { path: target, dir: path.dirname(target), name: baseOf(target), html, size: st.size, scriptHeavy: detectScriptHeavy(html) } };
+    }
+    if (action === 'html-pick-image') {
+      let file = '';
+      if (process.env.ZHIJIAN_TEST_PICK) {
+        try {
+          const pick = JSON.parse(fs.readFileSync(process.env.ZHIJIAN_TEST_PICK, 'utf8'));
+          if (typeof pick.htmlImage === 'string') file = pick.htmlImage;
+        } catch {}
+      }
+      if (!file) {
+        const r = await dialog.showOpenDialog(mainWindow || undefined, { title: '选择替换图片', buttonLabel: '选择', properties: ['openFile'], filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'] }] });
+        file = r.canceled ? '' : (r.filePaths[0] || '');
+      }
+      if (!file) return { ok: true, data: null };
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new UserError('OPEN_FAILED', '图片不存在');
+      const st = fs.statSync(file);
+      if (st.size > MAX_HTML_IMAGE_BYTES) throw new UserError('TOO_LARGE', '图片超过 5 MB，请先压缩后再替换');
+      const ext = extOf(file);
+      const mime = ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml' })[ext] || 'image/png';
+      const dataUrl = `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
+      return { ok: true, data: { dataUrl, name: baseOf(file), size: st.size } };
+    }
+    if (action === 'html-choose-save') {
+      const source = typeof p.source === 'string' ? p.source : '';
+      const suggested = source ? defaultEditedPath(source, (f) => fs.existsSync(f)) : path.join(app.getPath('documents') || app.getPath('home'), 'edited.html');
+      if (process.env.ZHIJIAN_TEST_PICK) {
+        try {
+          const pick = JSON.parse(fs.readFileSync(process.env.ZHIJIAN_TEST_PICK, 'utf8'));
+          if (typeof pick.htmlSave === 'string') return { ok: true, data: pick.htmlSave };
+        } catch {}
+      }
+      const r = await dialog.showSaveDialog(mainWindow || undefined, { title: '另存为 HTML', buttonLabel: '保存', defaultPath: suggested, filters: [{ name: 'HTML 网页', extensions: ['html', 'htm'] }] });
+      return { ok: true, data: r.canceled ? '' : (r.filePath || '') };
+    }
+    if (action === 'html-save') {
+      const source = typeof p.source === 'string' ? p.source : '';
+      const html = typeof p.html === 'string' ? p.html : '';
+      let out = typeof p.outputPath === 'string' && p.outputPath ? p.outputPath : '';
+      if (!out) {
+        if (!source) throw new UserError('BAD_PATH', '缺少源文件路径');
+        out = defaultEditedPath(source, (f) => fs.existsSync(f));
+      }
+      if (source && path.resolve(out) === path.resolve(source) && p.confirmOverwrite !== true) {
+        throw new UserError('OVERWRITE_SOURCE', '不能直接覆盖原文件，请另存一份或二次确认');
+      }
+      const bytes = encodeHtml(html);
+      if (bytes.length > MAX_HTML_SAVE_BYTES) throw new UserError('TOO_LARGE', '编辑后的 HTML 超过 64 MB，无法保存');
+      await fsp.mkdir(path.dirname(out), { recursive: true });
+      await fsp.writeFile(out, bytes);
+      let hist = null;
+      if (history) {
+        try {
+          hist = history.add({
+            tool: 'html-edit', title: baseOf(source || out), base: baseOf(out),
+            summary: '1 个文件 · 输出 1 个', outputs: [out], outDir: path.dirname(out),
+            inputs: 1, failed: 0, inputCount: 1, outputCount: 1,
+          });
+        } catch {}
+      }
+      return { ok: true, data: { path: out, outDir: path.dirname(out), name: baseOf(out), size: bytes.length, historyItem: hist } };
     }
     if (action === 'run') {
       const data = await runTool(p, event);

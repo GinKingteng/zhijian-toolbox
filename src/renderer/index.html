@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: file:; font-src 'self' data: file:; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>指间轻转</title>
   <link rel="stylesheet" href="styles.css">
@@ -96,6 +96,51 @@
         <div class="result" id="resultBox" hidden></div>
       </section>
       <section class="history-detail" id="historyDetail" hidden></section>
+      <section class="html-editor" id="htmlEditor" hidden>
+        <div class="html-toolbar">
+          <div class="html-filemeta">
+            <strong id="heName"></strong>
+            <span class="he-badge" id="heBadge" data-i18n="he.badge.modified" hidden></span>
+          </div>
+          <div class="html-actions">
+            <button class="btn tiny" id="heUndo" data-i18n="he.undo">撤销</button>
+            <button class="btn tiny" id="heRedo" data-i18n="he.redo">重做</button>
+            <button class="btn tiny" id="heFit" data-i18n="he.fit">适应宽度</button>
+            <button class="btn tiny" id="heSaveAs" data-i18n="he.saveAs">另存为…</button>
+            <button class="btn primary small" id="heSave" data-i18n="he.save">保存为 HTML</button>
+          </div>
+        </div>
+        <div class="html-hint" id="heHint"></div>
+        <div class="he-script-warn" id="heScriptWarn" hidden></div>
+        <div class="html-stage" id="heStage">
+          <iframe id="heFrame" sandbox="allow-same-origin" title="HTML editor"></iframe>
+          <div class="he-selbar" id="heSelBar" hidden>
+            <button class="btn tiny" data-he="edit" data-i18n="he.edit">编辑</button>
+            <button class="btn tiny" data-he="replace" data-i18n="he.replace">替换</button>
+            <button class="btn tiny ghost" data-he="delete" data-i18n="he.delete">删除</button>
+          </div>
+          <div class="he-imgbar" id="heImgBar" hidden>
+            <button class="btn tiny" data-he="imgReplace" data-i18n="he.imgReplace">替换图片</button>
+            <button class="btn tiny" data-he="imgAlt" data-i18n="he.imgAlt">编辑 Alt</button>
+            <button class="btn tiny ghost" data-he="imgDelete" data-i18n="he.imgDelete">删除图片</button>
+          </div>
+          <div class="he-pop" id="heTextPop" hidden>
+            <textarea id="heTextInput" rows="2"></textarea>
+            <div class="he-pop-actions">
+              <button class="btn tiny" id="heTextCancel" data-i18n="he.cancel">取消</button>
+              <button class="btn tiny primary" id="heTextOk" data-i18n="he.ok">确定</button>
+            </div>
+          </div>
+          <div class="he-pop" id="heAltPop" hidden>
+            <input id="heAltInput" type="text">
+            <div class="he-pop-actions">
+              <button class="btn tiny" id="heAltCancel" data-i18n="he.cancel">取消</button>
+              <button class="btn tiny primary" id="heAltOk" data-i18n="he.ok">确定</button>
+            </div>
+          </div>
+          <div class="he-empty" id="heEmpty" hidden></div>
+        </div>
+      </section>
   <section class="settings-page" id="settingsPage" hidden>
     <header class="settings-head">
       <button class="iconbtn" id="btnSettingsBack" title="返回" aria-label="返回">←</button>
@@ -187,6 +232,10 @@
             <button class="tool-btn" data-tool="pdf-to-images"><span class="ticon"></span><span data-i18n="tool.pdf-to-images.name"></span></button>
             <button class="tool-btn" data-tool="pdf-compress"><span class="ticon"></span><span data-i18n="tool.pdf-compress.name"></span></button>
             <button class="tool-btn" data-tool="pdf-to-word"><span class="ticon"></span><span data-i18n="tool.pdf-to-word.name"></span></button>
+          </div>
+          <div class="nav-group">
+            <span class="nav-label" data-i18n="nav.web">网页工具</span>
+            <button class="tool-btn" data-tool="html-edit"><span class="ticon"></span><span data-i18n="tool.html-edit.name"></span></button>
           </div>
           <div class="nav-group">
             <span class="nav-label" data-i18n="nav.office">Office 工具</span>

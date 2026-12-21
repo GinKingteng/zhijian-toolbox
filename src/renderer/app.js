@@ -1,4 +1,5 @@
 import { makeT, resolveLang } from './i18n.js';
+import { createHtmlEditor } from './html-editor.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
@@ -17,6 +18,7 @@ const ICONS = {
   'docx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 11h6M9 14h6"/><path d="M12 19v-3m0 0-1.7 1.7M12 16l1.7 1.7"/></svg>',
   'pptx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M12 16v4M8 20h8"/><path d="M9 11l3-3 3 3M12 8v5"/></svg>',
   'xlsx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1.8"/><path d="M4 10h16M4 15h16M9 4v16M15 4v16"/></svg>',
+  'html-edit': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7.5 13.2l-2.2 1.8 2.2 1.8M16.5 13.2l2.2 1.8-2.2 1.8M13.2 12.8l-2.4 4.4"/></svg>',
 };
 
 const TOOLS = {
@@ -31,6 +33,7 @@ const TOOLS = {
   'docx-compress': { kind: 'docx', multiple: true, order: false, defaults: {} },
   'pptx-compress': { kind: 'pptx', multiple: true, order: false, defaults: {} },
   'xlsx-compress': { kind: 'xlsx', multiple: true, order: false, defaults: {} },
+  'html-edit': { kind: 'html', multiple: false, order: false, defaults: {} },
 };
 
 const state = {
@@ -87,6 +90,8 @@ function formatError(err) {
   return s;
 }
 
+let htmlEditor = null;
+
 let toastTimer = null;
 function toast(msg) {
   const el = $('#toast');
@@ -122,6 +127,7 @@ function applyLang() {
   $('#aboutName').textContent = state.t('app.name');
   $('#aboutVersion').textContent = state.version || '—';
   renderTool({ keepFiles: true });
+  if (htmlEditor) htmlEditor.refreshLabels();
   renderSettingsState();
   if (state.lastResult) renderResult(state.lastResult);
   else if (state.lastError) showError(state.lastError);
@@ -205,6 +211,9 @@ function renderTool({ keepFiles = false } = {}) {
   $('#toolDesc').textContent = t(`tool.${state.tool}.desc`);
   $('#dropTitle').textContent = t(`drop.title.${meta.kind}`);
   $('#dropHint').textContent = t(`drop.hint.${meta.kind}`) + (meta.kind === 'pdfs' && !meta.multiple ? ` · ${t('drop.hint.one')}` : '');
+  const isHtml = meta.kind === 'html';
+  $('#btnRun').hidden = isHtml;
+  $('#outbox').hidden = isHtml || state.view !== 'new';
   if (!keepFiles) {
     state.files = [];
     clearOutputsUI();
@@ -227,6 +236,8 @@ function inputHtml(opt, type, attrs = '') {
 function renderOptions() {
   const t = state.t;
   const o = curOpts();
+  if (curMeta().kind === 'html') { $('#optionsPanel').innerHTML = ''; $('#optionsPanel').hidden = true; return; }
+  $('#optionsPanel').hidden = false;
   let html = '<div class="opt-grid">';
   if (state.tool === 'image-compress') {
     html += optionField('opt.target', `<div class="opt-control">${inputHtml('targetValue', 'number', 'min="1" step="any"')}
@@ -282,6 +293,17 @@ async function addPaths(paths) {
   const kind = meta.kind;
   const clean = paths.filter((p) => typeof p === 'string' && p);
   if (!clean.length) return;
+  if (kind === 'html') {
+    const r = await api.invoke('expand', { kind, paths: clean });
+    if (!r.ok) { showError(r.error); return; }
+    const incoming = r.data || [];
+    if (!incoming.length) { showError({ code: 'BAD_HTML' }); return; }
+    state.files = [incoming[0]];
+    clearOutputsUI();
+    renderFiles();
+    await htmlEditor.open(incoming[0]);
+    return;
+  }
   const r = await api.invoke('expand', { kind, paths: clean });
   if (!r.ok) { showError(r.error); return; }
   let incoming = r.data || [];
@@ -616,6 +638,7 @@ function openPicker(mode = 'new') {
 function newTask(tool) {
   if (state.running) { toast(state.t('run.working')); return; }
   if (!TOOLS[tool]) return;
+  if (htmlEditor) htmlEditor.close();
   closePicker();
   $('#settingsPage').hidden = true;
   $('.topbar').hidden = false;
@@ -624,16 +647,29 @@ function newTask(tool) {
   state.tool = tool;
   $('#newTaskWorkspace').hidden = false;
   $('#historyDetail').hidden = true;
+  $('#htmlEditor').hidden = true;
   $('#outbox').hidden = false;
   renderTool();
   $('#newTaskWorkspace').scrollTop = 0;
   renderHistory();
 }
 
-function openHistoryItem(id) {
+async function openHistoryItem(id) {
   const h = state.history.find((x) => x.id === id);
   if (!h) return;
   if (state.running) { toast(state.t('run.working')); return; }
+  if (h.tool === 'html-edit' && Array.isArray(h.outputs) && h.outputs[0]) {
+    state.view = 'editor';
+    state.historyItem = h;
+    state.tool = 'html-edit';
+    state.files = [h.outputs[0]];
+    $('#settingsPage').hidden = true;
+    $('.topbar').hidden = false;
+    renderTool({ keepFiles: true });
+    const ok = await htmlEditor.open(h.outputs[0]);
+    if (ok) { renderHistory(); return; }
+  }
+  if (htmlEditor) htmlEditor.close();
   state.view = 'history';
   state.historyItem = h;
   $('#settingsPage').hidden = true;
@@ -643,6 +679,8 @@ function openHistoryItem(id) {
   clearOutputsUI();
   renderTool({ keepFiles: true });
   $('#newTaskWorkspace').hidden = true;
+  $('#historyDetail').hidden = true;
+  $('#htmlEditor').hidden = true;
   $('#outbox').hidden = true;
   $('#historyDetail').hidden = false;
   renderHistoryDetail(h);
@@ -838,6 +876,7 @@ function bindEvents() {
     $('.topbar').hidden = true;
     $('#newTaskWorkspace').hidden = true;
     $('#historyDetail').hidden = true;
+    $('#htmlEditor').hidden = true;
     $$('.settings-tab').forEach((b) => b.classList.toggle('on', b.dataset.stab === 'general'));
     $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== 'general'; });
   };
@@ -845,14 +884,19 @@ function bindEvents() {
     $('.app').classList.remove('settings-open');
     $('#settingsPage').hidden = true;
     $('.topbar').hidden = false;
-    if (state.view === 'history' && state.historyItem) {
+    if (htmlEditor && htmlEditor.sourcePath) {
+      $('#htmlEditor').hidden = false;
+      $('#newTaskWorkspace').hidden = true;
+      $('#historyDetail').hidden = true;
+      $('#outbox').hidden = true;
+    } else if (state.view === 'history' && state.historyItem) {
       $('#newTaskWorkspace').hidden = true;
       $('#historyDetail').hidden = false;
       $('#outbox').hidden = true;
     } else {
       $('#newTaskWorkspace').hidden = false;
       $('#historyDetail').hidden = true;
-      $('#outbox').hidden = false;
+      $('#outbox').hidden = curMeta().kind === 'html';
     }
   };
   $('#btnSettings').addEventListener('click', openSettings);
@@ -965,6 +1009,20 @@ async function boot() {
       document.body.classList.toggle('is-mac', state.isMac);
     }
   } catch {}
+  htmlEditor = createHtmlEditor({
+    invoke: (action, payload) => api.invoke(action, payload),
+    getT: () => state.t,
+    toast,
+    onOpen: (source) => {
+      state.view = 'editor';
+      state.files = [source];
+      $('#newTaskWorkspace').hidden = true;
+      $('#historyDetail').hidden = true;
+      $('#outbox').hidden = true;
+      $('#htmlEditor').hidden = false;
+    },
+    onSaved: () => { loadHistory(); },
+  });
   applyTheme();
   state.lang = resolveLang(state.settings.lang);
   state.t = makeT(state.lang);

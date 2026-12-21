@@ -14,6 +14,7 @@
 |---|---|
 | 图片 | 压缩到指定大小（KB/MB）、格式转换（JPEG / PNG / WebP）、图片转 PDF |
 | PDF | 合并、拆分（逐页 / 每 N 页 / 页码范围）、PDF 转图片、压缩 PDF、PDF 转 Word（.docx） |
+| 网页 | HTML 编辑（静态 HTML 所见即所得：改文字、换图片、撤销重做、另存副本，不执行脚本） |
 | Office | Word / PowerPoint / Excel 无损压缩（只重打包，不改内容） |
 
 - 全程本地处理，无需登录、不联网（检查更新和匿名使用统计除外）。
@@ -32,6 +33,7 @@ Zhijian Qingzhuan puts everyday local document and image tasks in one offline to
 |---|---|
 | Images | Compress to a target size (KB/MB), format conversion (JPEG / PNG / WebP), images to PDF |
 | PDF | Merge, split (every page / every N pages / page ranges), PDF to images, compress PDF, PDF to Word (.docx) |
+| Web | Edit HTML (static HTML WYSIWYG: edit text, replace images, undo/redo, save a copy, scripts never run) |
 | Office | Lossless compression for Word / PowerPoint / Excel (repack only, content unchanged) |
 
 - Runs locally: no sign-in, no upload. Update checks and anonymous usage counts are the only network calls.

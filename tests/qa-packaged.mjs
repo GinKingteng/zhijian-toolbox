@@ -83,6 +83,7 @@ const F = {
   emptyPdf: path.join(badDir, '空.pdf'),
   badJpg: path.join(badDir, '损坏.jpg'),
   emptyPng: path.join(badDir, '空.png'),
+  html: path.join(fx, 'sample-editable.html'),
 };
 await sharp(Buffer.from(svgImg(900, 600, '#23635a', 'ZHIJIAN QA'))).jpeg({ quality: 92 }).toFile(F.imgZh);
 await sharp(Buffer.from(svgImg(800, 500, '#3b6fa1', 'Photo B'))).png().toFile(F.imgEn);
@@ -97,6 +98,8 @@ fs.writeFileSync(F.badJpg, 'this is not an image');
 fs.writeFileSync(F.emptyPng, '');
 const tinyPng = await sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 51, g: 102, b: 153 } } }).png().toBuffer();
 for (let i = 1; i <= 301; i += 1) fs.writeFileSync(path.join(manyDir, `批量图 ${String(i).padStart(3, '0')}.png`), tinyPng);
+fs.writeFileSync(path.join(fx, 'pic.png'), tinyPng);
+fs.writeFileSync(F.html, `<!doctype html><html><head><meta charset="utf-8"><title>Plain</title><style>body{font-family:sans-serif;padding:24px;} h1{color:#124b43;}</style></head><body><h1>Original Title</h1><p id="para">Hello world editable text</p><img id="pic" src="pic.png" alt="Old alt" width="120" height="80"><a href="https://example.com/">link</a><script>window.__ran=1;document.body.setAttribute('data-script-ran','1');</script></body></html>`);
 
 function setPick(obj) {
   fs.writeFileSync(pickPath, JSON.stringify({ images: [], pdfs: [], folder: '', outDir, ...obj }));
@@ -176,7 +179,12 @@ async function waitFor(expr, ms = 20000) {
   throw new Error('timeout: ' + expr);
 }
 async function shot(name) {
-  const r = await app.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+  // 屏幕锁定时 captureScreenshot 可能一直不返回；超时则跳过该截图，不阻塞功能断言和结果落盘。
+  const r = await Promise.race([
+    app.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+    new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+  ]);
+  if (!r || !r.data) return '';
   const file = path.join(shotsDir, name);
   fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
   return file;
@@ -256,7 +264,7 @@ async function main() {
   // ===== A. 启动与中文首屏 =====
   await check('启动', '中文首屏、11 个工具按钮、独立 userData', async () => {
     const info = await evalJS(`({ title: document.querySelector('#dropTitle').textContent.trim(), tools: [...document.querySelectorAll('.tool-btn')].map((b) => b.dataset.tool), nav: document.querySelector('#btnHistory').innerText.trim() })`);
-    assert.deepEqual(info.tools, ['image-compress', 'image-convert', 'image-to-pdf', 'pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress', 'pdf-to-word', 'docx-compress', 'pptx-compress', 'xlsx-compress']);
+    assert.deepEqual(info.tools, ['image-compress', 'image-convert', 'image-to-pdf', 'pdf-merge', 'pdf-split', 'pdf-to-images', 'pdf-compress', 'pdf-to-word', 'html-edit', 'docx-compress', 'pptx-compress', 'xlsx-compress']);
     assert.ok(/[\u4e00-\u9fff]/.test(info.nav), '默认界面应为中文: ' + info.nav);
     const st = await stateInfo();
     assert.equal(st.ok, true);
@@ -750,7 +758,7 @@ async function main() {
     await clickSel('#btnNewTask');
     await waitFor(`!document.querySelector('#toolPickerModal').hidden`, 5000);
     const tools = await evalJS(`[...document.querySelectorAll('#toolPickerModal .tool-btn')].map(b => b.dataset.tool)`);
-    assert.equal(tools.length, 11, '工具选择器应有 11 个工具: ' + JSON.stringify(tools));
+    assert.equal(tools.length, 12, '工具选择器应有 12 个工具: ' + JSON.stringify(tools));
     assert.ok(await visible('#historyBody .hist-item'), '左侧历史任务应同时可见');
     await shot('zh-15b-新建任务选择器.png');
     await evalJS(`document.querySelector('#toolPickerModal .tool-btn[data-tool="image-compress"]').click()`);
@@ -850,6 +858,90 @@ async function main() {
     await clickSel('#btnSettingsBack');
     await waitFor(`document.querySelector('#settingsPage').hidden`, 5000);
     return `${e1.target} | ${e2.target}`;
+  });
+
+  // ===== O2. HTML 轻编辑 =====
+  const waitFile = async (fp, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fs.existsSync(fp)) return; await sleep(100); } throw new Error('文件未生成: ' + fp); };
+  const frameInfo = (expr) => evalJS(`(() => { const d = document.querySelector('#heFrame').contentDocument; return (${expr}); })()`);
+  await check('HTML 编辑', '入口打开 HTML：沙箱不执行脚本、相对图片加载、静态提示可见', async () => {
+    await evalJS(`document.querySelector('.tool-btn[data-tool="html-edit"]').click()`);
+    await sleep(300);
+    const title = await textOf('#dropTitle');
+    assert.ok(/HTML|网页/.test(title), title);
+    setPick({ html: [F.html] });
+    await clickSel('#btnPick');
+    await waitFor(`!document.querySelector('#htmlEditor').hidden`, 8000);
+    await waitFor(`(() => { const d = document.querySelector('#heFrame').contentDocument; const img = d && d.querySelector('#pic'); return !!img && img.complete; })()`, 8000);
+    const info = await frameInfo(`({ ran: typeof d.defaultView.__ran, flag: d.body.getAttribute('data-script-ran'), title: d.querySelector('h1').textContent, pic: d.querySelector('#pic').naturalWidth })`);
+    assert.equal(info.ran, 'undefined');
+    assert.equal(info.flag, null);
+    assert.equal(info.title, 'Original Title');
+    assert.ok(info.pic > 0, '相对路径图片应按原目录加载: ' + info.pic);
+    assert.ok((await textOf('#heHint')).length > 0);
+    await shot('zh-21-HTML编辑器.png');
+    return `title=${info.title} picWidth=${info.pic}`;
+  });
+  await check('HTML 编辑', '选中文字编辑、双击块编辑、撤销重做', async () => {
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; const p = d.querySelector('#para'); const r = d.createRange(); r.selectNodeContents(p); const sel = d.defaultView.getSelection(); sel.removeAllRanges(); sel.addRange(r); d.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); return true; })()`);
+    await waitFor(`!document.querySelector('#heSelBar').hidden`, 5000);
+    await clickSel('#heSelBar [data-he="edit"]');
+    await waitFor(`!document.querySelector('#heTextPop').hidden`, 5000);
+    await evalJS(`((() => { const el = document.querySelector('#heTextInput'); el.value = 'Modified text'; el.dispatchEvent(new Event('input', { bubbles: true })); })())`);
+    await clickSel('#heTextOk');
+    await waitFor(`(() => { const d = document.querySelector('#heFrame').contentDocument; return d && d.querySelector('#para').textContent === 'Modified text'; })()`, 5000);
+    await clickSel('#heUndo');
+    await waitFor(`(() => { const d = document.querySelector('#heFrame').contentDocument; return d && d.querySelector('#para').textContent === 'Hello world editable text'; })()`, 5000);
+    await clickSel('#heRedo');
+    await waitFor(`(() => { const d = document.querySelector('#heFrame').contentDocument; return d && d.querySelector('#para').textContent === 'Modified text'; })()`, 5000);
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; d.querySelector('h1').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
+    await waitFor(`!!(document.querySelector('#heFrame').contentDocument.querySelector('h1').getAttribute('contenteditable'))`, 3000);
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; const h = d.querySelector('h1'); h.textContent = 'Changed Heading'; h.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`);
+    await waitFor(`(() => { const d = document.querySelector('#heFrame').contentDocument; const h = d.querySelector('h1'); return h && !h.hasAttribute('contenteditable') && h.textContent === 'Changed Heading'; })()`, 4000);
+    return 'edit/delete/undo/redo/in-place ok';
+  });
+  await check('HTML 编辑', '图片：改 Alt、替换为内嵌 data URL、删除', async () => {
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; d.querySelector('#pic').dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`);
+    await waitFor(`!document.querySelector('#heImgBar').hidden`, 4000);
+    await clickSel('#heImgBar [data-he="imgAlt"]');
+    await waitFor(`!document.querySelector('#heAltPop').hidden`, 4000);
+    await evalJS(`(() => { const el = document.querySelector('#heAltInput'); el.value = 'New alt'; })()`);
+    await clickSel('#heAltOk');
+    await waitFor(`document.querySelector('#heFrame').contentDocument.querySelector('#pic').alt === 'New alt'`, 4000);
+    setPick({ htmlImage: F.imgEn });
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; d.querySelector('#pic').dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`);
+    await waitFor(`!document.querySelector('#heImgBar').hidden`, 4000);
+    await clickSel('#heImgBar [data-he="imgReplace"]');
+    await waitFor(`(document.querySelector('#heFrame').contentDocument.querySelector('#pic').src || '').startsWith('data:image/png;base64,')`, 5000);
+    await frameInfo(`(() => { const d = document.querySelector('#heFrame').contentDocument; d.querySelector('#pic').dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`);
+    await waitFor(`!document.querySelector('#heImgBar').hidden`, 4000);
+    await clickSel('#heImgBar [data-he="imgDelete"]');
+    await waitFor(`!document.querySelector('#heFrame').contentDocument.querySelector('#pic')`, 4000);
+    return 'alt+replace+delete ok';
+  });
+  await check('HTML 编辑', '保存副本不覆盖原文件、内容正确且不带测试注入；另存为成功', async () => {
+    const srcBefore = fs.readFileSync(F.html, 'utf8');
+    await clickSel('#heSave');
+    const edited = path.join(fx, 'sample-editable-已编辑.html');
+    await waitFile(edited, 8000);
+    await sleep(250);
+    assert.equal(fs.readFileSync(F.html, 'utf8'), srcBefore, '原文件不应被改动');
+    const out = fs.readFileSync(edited, 'utf8');
+    assert.ok(out.includes('Modified text') && out.includes('Changed Heading'), '编辑内容应保存');
+    assert.ok(!out.includes('data-zhijian-base') && !out.includes('__zj_he_ui__') && !out.includes('contenteditable'), '保存结果不应包含编辑期注入');
+    assert.ok(!out.includes('data:image/png;base64,'), '已删除的图片不应保留 data URL');
+    const saveAs = path.join(outDir, 'html-save-as.html');
+    setPick({ htmlSave: saveAs });
+    await clickSel('#heSaveAs');
+    await waitFile(saveAs, 8000);
+    await sleep(250);
+    assert.ok(fs.readFileSync(saveAs, 'utf8').includes('Changed Heading'));
+    await shot('zh-22-HTML编辑保存.png');
+    return `saved=${path.basename(edited)} saveAs=${path.basename(saveAs)}`;
+  });
+  await check('HTML 编辑', '空文件页面恢复工具切换后不残留编辑器', async () => {
+    await evalJS(`document.querySelector('.tool-btn[data-tool="image-compress"]').click()`);
+    await waitFor(`document.querySelector('#htmlEditor').hidden && !document.querySelector('#newTaskWorkspace').hidden`, 5000);
+    return 'editor hidden';
   });
 
   // ===== P. 最终状态一致性 =====
