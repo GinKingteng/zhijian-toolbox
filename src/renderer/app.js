@@ -27,7 +27,7 @@ const TOOLS = {
   'pdf-split': { kind: 'pdfs', multiple: false, order: false, defaults: { mode: 'each', every: '2', ranges: '' } },
   'pdf-to-images': { kind: 'pdfs', multiple: false, order: false, defaults: { format: 'png', dpi: '150', ranges: '' } },
   'pdf-compress': { kind: 'pdfs', multiple: false, order: false, defaults: { preset: 'balanced' } },
-  'pdf-to-word': { kind: 'pdfs', multiple: false, order: false, defaults: {} },
+  'pdf-to-word': { kind: 'pdfs', multiple: false, order: false, defaults: { wordMode: 'layout' } },
   'docx-compress': { kind: 'docx', multiple: true, order: false, defaults: {} },
   'pptx-compress': { kind: 'pptx', multiple: true, order: false, defaults: {} },
   'xlsx-compress': { kind: 'xlsx', multiple: true, order: false, defaults: {} },
@@ -260,7 +260,8 @@ function renderOptions() {
     html += optionField('opt.preset', selectHtml('preset', [['light', 'opt.preset.light'], ['balanced', 'opt.preset.balanced'], ['small', 'opt.preset.small'], ['strong', 'opt.preset.strong']]), true);
     html += `<p class="opt-note">${esc(t('opt.pdfNote'))}</p>`;
   } else if (state.tool === 'pdf-to-word') {
-    html += `<p class="opt-note">${esc(t('opt.wordNote'))}</p>`;
+    html += optionField('opt.wordMode', selectHtml('wordMode', [['layout', 'opt.wordMode.layout'], ['editable', 'opt.wordMode.editable']]), true);
+    html += `<p class="opt-note">${esc(t(o.wordMode === 'editable' ? 'opt.wordNote.editable' : 'opt.wordNote.layout'))}</p>`;
   } else if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(state.tool)) {
     html += `<p class="opt-note">${esc(t('opt.officeNote'))}</p>`;
   }
@@ -341,7 +342,7 @@ function collectRunOptions() {
   if (tool === 'pdf-split') return { mode: o.mode, every: Number(o.every), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
   if (tool === 'pdf-to-images') return { format: o.format, dpi: Number(o.dpi), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
   if (tool === 'pdf-compress') return { preset: o.preset, outDir: state.settings.outputDir || '' };
-  if (tool === 'pdf-to-word') return { outDir: state.settings.outputDir || '' };
+  if (tool === 'pdf-to-word') return { mode: o.wordMode === 'editable' ? 'editable' : 'layout', outDir: state.settings.outputDir || '' };
   if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(tool)) return { outDir: state.settings.outputDir || '' };
   return {};
 }
@@ -800,6 +801,7 @@ function bindEvents() {
     const k = el.dataset.opt;
     curOpts()[k] = el.type === 'checkbox' ? el.checked : el.value;
     if (k === 'mode') syncOptionVisibility();
+    if (k === 'wordMode') { const n = $('#optionsPanel .opt-note'); if (n) n.textContent = state.t(el.value === 'editable' ? 'opt.wordNote.editable' : 'opt.wordNote.layout'); }
   });
 
   // Output dir

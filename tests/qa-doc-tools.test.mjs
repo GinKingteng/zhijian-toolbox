@@ -41,8 +41,9 @@ test('pdfToWord：文字 PDF 输出可编辑 docx，含文本', async () => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-doc-'));
   const pdf = path.join(dir, 'sample.pdf');
   await makeTextPdf(pdf);
-  const res = await pdfToWord(pdf, { outDir: path.join(dir, 'out') });
+  const res = await pdfToWord(pdf, { outDir: path.join(dir, 'out'), mode: 'editable' });
   assert.equal(res.ok, true);
+  assert.equal(res.mode, 'editable');
   assert.equal(res.outputType, 'docx');
   assert.equal(res.pages, 2);
   assert.equal(res.textPages, 2);
@@ -53,11 +54,31 @@ test('pdfToWord：文字 PDF 输出可编辑 docx，含文本', async () => {
   assert.match(xml, /Second line of body text/);
   assert.ok(buf.length > 1000);
 });
+test('pdfToWord：默认保留原版式，按原页面尺寸逐页嵌入高清图片', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-doc-'));
+  const pdf = path.join(dir, 'sample.pdf');
+  await makeTextPdf(pdf);
+  const res = await pdfToWord(pdf, { outDir: path.join(dir, 'out') });
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, 'layout');
+  assert.equal(res.pages, 2);
+  assert.equal(res.imagePages, 2);
+  assert.equal(res.textPages, 0);
+  assert.equal(res.warnings.length, 0);
+  const buf = await fsp.readFile(res.output);
+  const zip = await JSZip.loadAsync(buf);
+  const xml = await zip.file('word/document.xml').async('string');
+  assert.match(xml, /<w:drawing/);
+  assert.equal((xml.match(/<w:drawing/g) || []).length >= 2, true);
+  assert.match(xml, /w:pgSz w:w="8400" w:h="11900"/);
+  const media = Object.keys(zip.files).filter((n) => n.startsWith('word/media/'));
+  assert.equal(media.length, 2);
+});
 test('pdfToWord：经典扫描页按图片保留并给出警告', async () => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-doc-'));
   const pdf = path.join(dir, 'scan.pdf');
   await makeImagePdf(pdf);
-  const res = await pdfToWord(pdf, { outDir: path.join(dir, 'out') });
+  const res = await pdfToWord(pdf, { outDir: path.join(dir, 'out'), mode: 'editable' });
   assert.equal(res.imagePages, 1);
   assert.equal(res.textPages, 0);
   assert.ok(res.warnings.some((w) => w.code === 'IMAGE_ONLY_PAGE' && w.page === 1));

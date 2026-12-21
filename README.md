@@ -20,7 +20,7 @@
 - 默认输出到第一个源文件同级的「指间轻转输出」文件夹，不覆盖原文件。
 - 支持拖放文件/文件夹、⌘V / Ctrl+V 粘贴文件或截图、批量处理；新建任务时先选择工具，左侧常驻历史任务随时回看结果；中文 / English 界面。
 - 设置入口在窗口右上角齿轮；打开后是主区域的独立设置页（不是弹窗），含通用/关于两组，提供默认输出目录、语言、外观与更新。
-- 默认输出目录可在「设置 → 通用 → 默认输出文件夹」修改，也可在工具页右上角对单次任务临时更改；压缩默认保留原格式，PDF 转 Word 为可编辑文字排版（复杂表格/扫描页按提示处理）。
+- 默认输出目录可在「设置 → 通用 → 默认输出文件夹」修改，也可在工具页右上角对单次任务临时更改；压缩默认保留原格式，PDF 转 Word 默认「保留原版式」（逐页高清图片，表格/段落/标题/图片版式一致，页面文字不可编辑），也可选「可编辑文字」（重建段落与标题，复杂表格/分栏可能走样）。
 - 目标大小压缩会二分搜索质量，并在允许时缩小尺寸；达不到会明确提示。
 - 命令行构建与测试：`npm install`、`npm test`、`npm run dist:mac`、`npm run dist:win`；打包版界面回归：`ZHIJIAN_APP_BIN=<可执行文件> npm run qa:packaged`。
 
@@ -37,7 +37,7 @@ Zhijian Qingzhuan puts everyday local document and image tasks in one offline to
 - Runs locally: no sign-in, no upload. Update checks and anonymous usage counts are the only network calls.
 - Output defaults to a `Zhijian Qingzhuan Output` folder next to the first selected file; originals are never overwritten.
 - Drag & drop files/folders, paste files or screenshots with ⌘V / Ctrl+V, batch processing; choose a tool when starting a new task, with the history list always in the left sidebar; Chinese / English UI.
-- Change the default output folder in Settings → General, or override it for the current task from the top-right control. Image compression keeps the original format by default; PDF to Word produces an editable text layout (complex tables and scanned pages are handled with clear notes).
+- Change the default output folder in Settings → General, or override it for the current task from the top-right control. Image compression keeps the original format by default; PDF to Word defaults to "Keep original layout" (high-resolution page images: tables, paragraphs, headings and images stay exactly as in the PDF; page text is not editable), or choose "Editable text" to rebuild paragraphs and headings (complex tables/columns may differ).
 - Build and test: `npm install`, `npm test`, `npm run dist:mac`, `npm run dist:win`.
 
 ## Links

@@ -25,7 +25,7 @@ async function openPdfjs(file) {
   try {
     task = pdfjsLib.getDocument({
       data: new Uint8Array(bytes), standardFontDataUrl, useWorkerFetch: false,
-      isEvalSupported: false, useSystemFonts: true, verbosity: 0,
+      isEvalSupported: false, useSystemFonts: true, disableFontFace: false, verbosity: 0,
     });
     const pdf = await task.promise;
     if (!pdf || pdf.numPages === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
@@ -127,29 +127,62 @@ function linesToParagraphs(lines, body) {
 }
 
 /**
- * PDF → 可编辑 Word（.docx）。
- * 文字按页面提取为段落（标题按字号粗体）；纯图片/扫描页按图片嵌入；暂不做 OCR。
- * 结果 warnings 会返回给界面，说明未保留图片的页面等情况。
+ * PDF → Word（.docx）。
+ * mode=layout（默认）：逐页高清渲染为图片，按原 PDF 页面尺寸零边距放入 Word，
+ *   完整保留表格、段落、标题、图片、分栏和图表版式；页面文字不可编辑，不做 OCR。
+ * mode=editable：提取文字重建段落与标题，文字可编辑；复杂版式（表格、分栏、图片）可能丢失。
  */
 export async function pdfToWord(file, opts = {}) {
   await assertFiles([file], isPdf, 'PDF 转 Word 只能处理 .pdf 文件');
   const outDir = ensureDir(String(opts.outDir || ''));
   const base = safeName(baseOf(file), 'document');
+  const mode = opts.mode === 'editable' ? 'editable' : 'layout';
   const { pdf, task } = await openPdfjs(file);
   const warnings = [];
   const children = [];
+  const sections = [];
   let imagePages = 0; let textPages = 0;
   try {
     const total = pdf.numPages;
     for (let p = 1; p <= total; p += 1) {
       if (opts.onProgress) opts.onProgress({ current: p, total, stage: 'pdf-to-word', file: path.basename(file) });
       const page = await pdf.getPage(p);
+      const baseVp = page.getViewport({ scale: 1 });
+      if (mode === 'layout') {
+        // 200 DPI 渲染，最高边长 3600px；文字/表格/图片版式整体保留。
+        const maxDim = Math.max(baseVp.width, baseVp.height);
+        const scale = Math.min(200 / 72, 3600 / Math.max(1, maxDim));
+        const vp = page.getViewport({ scale });
+        const canvas = createCanvas(Math.max(1, Math.ceil(vp.width)), Math.max(1, Math.ceil(vp.height)));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
+        const png = canvas.toBuffer('image/png');
+        // PDF 点 → Word twips(1pt=20) / 图片像素(96dpi: 1pt=4/3px)；留 1pt 安全边距防溢出空白页
+        const wpt = baseVp.width; const hpt = baseVp.height;
+        const imgW = Math.max(1, wpt - 1) * 96 / 72;
+        const imgH = Math.max(1, hpt - 1) * 96 / 72;
+        sections.push({
+          properties: {
+            page: {
+              size: { width: Math.round(wpt * 20), height: Math.round(hpt * 20) },
+              margin: { top: 0, right: 0, bottom: 0, left: 0, header: 0, footer: 0, gutter: 0 },
+            },
+          },
+          children: [new Paragraph({
+            alignment: 'center',
+            spacing: { before: 0, after: 0, line: 240, lineRule: 'auto' },
+            children: [new ImageRun({ type: 'png', data: png, transformation: { width: Math.round(imgW * 100) / 100, height: Math.round(imgH * 100) / 100 } })],
+          })],
+        });
+        imagePages += 1;
+        continue;
+      }
       const tc = await page.getTextContent();
       const lines = pageLines(tc);
       if (p > 1) children.push(new Paragraph({ children: [new PageBreak()] }));
       if (!lines.length) {
         imagePages += 1;
-        const baseVp = page.getViewport({ scale: 1 });
         let scale = 1.5;
         if (Math.max(baseVp.width, baseVp.height) * scale > 2200) scale = 2200 / Math.max(baseVp.width, baseVp.height);
         const vp = page.getViewport({ scale });
@@ -160,29 +193,35 @@ export async function pdfToWord(file, opts = {}) {
         const png = canvas.toBuffer('image/png');
         const wPx = Math.min(600, Math.max(120, Math.round(baseVp.width * 96 / 72)));
         const hPx = Math.round(wPx * (baseVp.height / baseVp.width));
-        children.push(new Paragraph({ children: [new ImageRun({ data: png, transformation: { width: wPx, height: Math.min(800, hPx) } })] }));
+        children.push(new Paragraph({ children: [new ImageRun({ type: 'png', data: png, transformation: { width: wPx, height: Math.min(800, hPx) } })] }));
         warnings.push({ code: 'IMAGE_ONLY_PAGE', page: p });
         continue;
       }
       textPages += 1;
       const fonts = lines.map((l) => l.h).sort((a, b) => a - b);
       const body = fonts[Math.floor(fonts.length / 2)] || 12;
-      const paras = linesToParagraphs(lines, body);
+      const paras = linesToParagraphs(lines, body, baseVp.width);
       for (const para of paras) children.push(para);
-      // 检测是否有内嵌图片但未嵌入 docx
       try {
         const ops = await page.getOperatorList();
         const imgOps = ops.fnArray.filter((fn) => fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintJpegXObject || fn === pdfjsLib.OPS.paintInlineImageXObject).length;
         if (imgOps > 0 && lines.length) warnings.push({ code: 'IMAGES_SKIPPED', page: p, count: imgOps });
       } catch {}
     }
-    const doc = new Document({ sections: [{ children: children.length ? children : [new Paragraph({ text: '' })] }] });
+    let doc;
+    if (mode === 'layout') {
+      doc = new Document({ sections: sections.length ? sections : [{}] });
+    } else {
+      doc = new Document({ sections: [{ children: children.length ? children : [new Paragraph({ text: '' })] }] });
+    }
     const buf = await Packer.toBuffer(doc);
     const out = uniquePath(outDir, base, '.docx');
     await fsp.writeFile(out, buf);
     return {
-      ok: true, output: out, pages: total, textPages, imagePages, size: buf.length,
-      warnings, outputType: 'docx',
+      ok: true, output: out, pages: total, mode,
+      textPages: mode === 'layout' ? 0 : textPages,
+      imagePages: mode === 'layout' ? total : imagePages,
+      size: buf.length, warnings, outputType: 'docx',
     };
   } finally {
     try { await pdf.close(); } catch {}

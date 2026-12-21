@@ -45,7 +45,7 @@ async function openPdfjs(file) {
       standardFontDataUrl,
       useWorkerFetch: false,
       isEvalSupported: false,
-      useSystemFonts: true,
+      useSystemFonts: true, disableFontFace: false,
       verbosity: 0,
     });
     const pdf = await task.promise;
