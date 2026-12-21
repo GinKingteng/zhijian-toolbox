@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -221,6 +221,14 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = process.platform === 'darwin' ? input.meta : input.control;
+    if (mod && !input.alt && !input.shift && (input.key || '').toLowerCase() === 'v') {
+      event.preventDefault();
+      try { mainWindow.webContents.send('zhijian:paste-clipboard'); } catch {}
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\/(www\.)?jianqingteng\.com\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -314,6 +322,41 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
         defaultPath: typeof p.current === 'string' && p.current ? p.current : undefined,
       });
       return { ok: true, data: r.canceled ? '' : r.filePaths[0] || '' };
+    }
+    if (action === 'import-clipboard') {
+      const out = [];
+      const seen = new Set();
+      const addUri = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s) return;
+        for (const line of s.split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t || t.startsWith('#')) continue;
+          try {
+            const u = new URL(t);
+            if (u.protocol !== 'file:') continue;
+            let fp = decodeURIComponent(u.pathname);
+            if (/^\/[A-Za-z]:/.test(fp)) fp = fp.slice(1);
+            if (fp && !seen.has(fp) && fs.existsSync(fp)) { seen.add(fp); out.push(fp); }
+          } catch {}
+        }
+      };
+      for (const fmt of ['public.file-url', 'text/uri-list']) {
+        try { addUri(clipboard.read(fmt)); } catch {}
+      }
+      if (!out.length) {
+        try {
+          const img = clipboard.readImage();
+          if (img && !img.isEmpty()) {
+            const dir = path.join(app.getPath('temp'), 'zhijian-paste');
+            await fsp.mkdir(dir, { recursive: true });
+            const file = path.join(dir, `pasted-${Date.now()}-${Math.floor(Math.random() * 1e6)}.png`);
+            await fsp.writeFile(file, img.toPNG());
+            out.push(file);
+          }
+        } catch {}
+      }
+      return { ok: true, data: out };
     }
     if (action === 'save-settings') {
       const next = saveSettings(p.patch || {});

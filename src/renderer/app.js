@@ -652,6 +652,27 @@ function bindEvents() {
     if (paths.length) await addPaths(paths);
   });
 
+  // Paste files or screenshots (⌘V / Ctrl+V). The main process intercepts the
+  // shortcut (Chromium does not fire paste on non-editable documents) and reads
+  // Finder file URLs / clipboard images.
+  async function pasteFromClipboard() {
+    if (state.running) return;
+    const r = await api.invoke('import-clipboard');
+    if (r && r.ok && Array.isArray(r.data) && r.data.length) await addPaths(r.data);
+  }
+  if (api.onPasteClipboard) api.onPasteClipboard(() => { pasteFromClipboard(); });
+  window.addEventListener('paste', async (e) => {
+    if (state.running) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    if (Array.from(dt.files || []).length || Array.from(dt.items || []).some((it) => it.type && it.type.startsWith('image/'))) {
+      e.preventDefault();
+      await pasteFromClipboard();
+    }
+  });
+
+  $('#btnPaste').addEventListener('click', () => { pasteFromClipboard(); });
+
   // Options changes
   $('#optionsPanel').addEventListener('input', (e) => {
     const el = e.target.closest('[data-opt]');
@@ -674,6 +695,9 @@ function bindEvents() {
     if (!r.data) return;
     await saveSettings({ outputDir: r.data });
   });
+  $('#outPath').style.cursor = 'pointer';
+  $('#outPath').title = state.t('out.label');
+  $('#outPath').addEventListener('click', () => $('#btnOutChange').click());
   $('#btnOutReset').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
 
   // Run
