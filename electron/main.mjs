@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard, powerMonitor } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -50,6 +50,24 @@ let mainWindow = null;
 let usage = null;
 let settings = { ...DEFAULT_SETTINGS };
 let history = null;
+let quitting = false;
+let quitFlushed = false;
+
+function usageLocked() {
+  return process.env.ZHIJIAN_USAGE_DISABLED === '1' || !app.isPackaged;
+}
+
+// 活跃区间开始：窗口可见且获得焦点时优先记 foreground。
+function usageBeginVisible() {
+  if (!usage || !usage.isEnabled()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  usage.activeStart(mainWindow.isFocused() ? 'foreground' : 'visible');
+}
+function usageResumeIfVisible() {
+  if (!usage || !usage.isEnabled()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible() && !mainWindow.isMinimized()) usageBeginVisible();
+}
 
 function loadSettings() {
   return loadSettingsFrom(app.getPath('userData'));
@@ -222,6 +240,14 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  // 统计活跃区间：窗口可见才计入；隐藏/最小化/关窗只结束活跃，不产生 exit。
+  mainWindow.on('show', () => usageBeginVisible());
+  mainWindow.on('focus', () => usageBeginVisible());
+  mainWindow.on('blur', () => { if (usage) usage.activeEnd('other'); });
+  mainWindow.on('hide', () => { if (usage) usage.activeEnd('hidden'); });
+  mainWindow.on('minimize', () => { if (usage) usage.activeEnd('minimized'); });
+  mainWindow.on('restore', () => usageResumeIfVisible());
+  mainWindow.on('close', () => { if (usage) usage.activeEnd('window_closed'); });
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const mod = process.platform === 'darwin' ? input.meta : input.control;
@@ -238,7 +264,10 @@ function createWindow() {
     if (!url.startsWith('file://')) e.preventDefault();
   });
   mainWindow.loadFile(path.join(__ROOT, 'src', 'renderer', 'index.html'));
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => {
+    if (usage) usage.activeEnd('window_closed');
+    mainWindow = null;
+  });
 }
 
 function filtersFor(kind) {
@@ -267,6 +296,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
         ok: true, data: {
           version: app.getVersion(), platform: process.platform, isMac: process.platform === 'darwin',
           settings, userData: app.getPath('userData'), defaultOutHint: path.join(app.getPath('documents') || app.getPath('home'), resolvedLang() === 'en-US' ? 'Zhijian Qingzhuan Output' : '指间轻转输出'),
+          usageLocked: usageLocked(),
         },
       };
     }
@@ -371,7 +401,12 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return { ok: true, data: out };
     }
     if (action === 'save-settings') {
+      const prevUsage = settings.usage;
       const next = saveSettings(p.patch || {});
+      if (usage && typeof p.patch === 'object' && p.patch && typeof p.patch.usage === 'boolean' && next.usage !== prevUsage) {
+        usage.setEnabled(next.usage);
+        if (next.usage) usage.start();
+      }
       buildMenu();
       return { ok: true, data: next };
     }
@@ -441,13 +476,21 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
             summary: '1 个文件 · 输出 1 个', outputs: [out], outDir: path.dirname(out),
             inputs: 1, failed: 0, inputCount: 1, outputCount: 1,
           });
-        } catch {}
+      } catch {}
       }
+      if (usage) usage.action('save_result', { tool: 'html-edit', ok: true });
       return { ok: true, data: { path: out, outDir: path.dirname(out), name: baseOf(out), size: bytes.length, historyItem: hist } };
     }
     if (action === 'run') {
-      const data = await runTool(p, event);
-      return { ok: true, data };
+      const toolName = typeof p.tool === 'string' && /^[a-z0-9-]{1,32}$/.test(p.tool) ? p.tool : 'unknown';
+      try {
+        const data = await runTool(p, event);
+        if (usage) usage.action('run_tool', { tool: toolName, ok: true });
+        return { ok: true, data };
+      } catch (err) {
+        if (usage) usage.action('run_tool', { tool: toolName, ok: false });
+        throw err;
+      }
     }
     if (action === 'open-path') {
       if (typeof p.target !== 'string' || !p.target) throw new UserError('BAD_PATH', '路径为空');
@@ -498,9 +541,27 @@ app.whenReady().then(() => {
     platform: process.platform,
     arch: process.arch,
     getLocale: () => resolvedLang(),
-    disabled: process.env.ZHIJIAN_USAGE_DISABLED === '1' || !app.isPackaged,
+    disabled: usageLocked(),
+    enabled: settings.usage !== false,
   });
   usage.start();
+  // 系统休眠/锁屏/关机：结束当前活跃区间；恢复时若窗口可见重新开始。
+  try {
+    powerMonitor.on('suspend', () => { if (usage) usage.activeEnd('suspend'); });
+    powerMonitor.on('lock-screen', () => { if (usage) usage.activeEnd('lock'); });
+    powerMonitor.on('resume', () => usageResumeIfVisible());
+    powerMonitor.on('unlock-screen', () => usageResumeIfVisible());
+    powerMonitor.on('shutdown', (event) => {
+      if (!usage || !usage.isEnabled() || quitting) return;
+      try { if (event && typeof event.preventDefault === 'function') event.preventDefault(); } catch {}
+      quitting = true;
+      usage.shutdown({ reason: 'quit', timeoutMs: 800 }).catch(() => {}).finally(() => {
+        quitting = false;
+        quitFlushed = true;
+        app.quit();
+      });
+    });
+  } catch {}
   buildMenu();
   createWindow();
   app.on('activate', () => {
@@ -508,13 +569,18 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
-  try {
-    if (usage) {
-      usage.stop();
-      usage.flush();
-    }
-  } catch {}
+// 退出前尽力 flush（限时，不阻塞退出）：preventDefault 等 shutdown 完成后再真正退出。
+app.on('before-quit', (event) => {
+  if (quitFlushed || quitting) return;
+  if (!usage || !usage.isEnabled()) return;
+  event.preventDefault();
+  quitting = true;
+  const finish = () => {
+    quitting = false;
+    quitFlushed = true;
+    app.quit();
+  };
+  usage.shutdown({ reason: 'quit', timeoutMs: 1500 }).catch(() => {}).finally(finish);
 });
 
 app.on('window-all-closed', () => {

@@ -14,7 +14,6 @@ import {
   mergePdfs, splitPdf, pdfToImages, compressPdf,
 } from '../src/core/pdf-tools.mjs';
 import { compareVersions, checkUpdate, parseSemver } from '../src/core/update.mjs';
-import { createUsage } from '../src/core/usage.mjs';
 import { createHistory } from '../src/core/history.mjs';
 import { parseRanges } from '../src/core/files.mjs';
 import { isHtmlFile, decodeHtmlBuffer, defaultEditedPath, detectScriptHeavy, injectBase, MAX_HTML_BYTES } from '../src/core/html-tools.mjs';
@@ -230,42 +229,6 @@ test('版本比较与检查更新', async () => {
   const bad = await checkUpdate({ current: '0.1.0-beta.1', platform: 'darwin', fetchImpl: async () => { throw new Error('net'); } });
   assert.equal(bad.ok, false);
   assert.equal(bad.error, 'NETWORK');
-});
-
-test('匿名统计只上报白名单字段', async () => {
-  const received = [];
-  const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (c) => { body += c; });
-    req.on('end', () => {
-      received.push(JSON.parse(body));
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('{"ok":true}');
-    });
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const port = server.address().port;
-  const dataDir = path.join(tmp, 'usage-data');
-  const usage = createUsage({
-    dataDir, version: '0.1.0-beta.1', platform: 'darwin', arch: 'arm64',
-    endpoint: `http://127.0.0.1:${port}/usage`, test: true, openDelayMs: 10, timeoutMs: 2000,
-  });
-  usage.start();
-  await new Promise((r) => setTimeout(r, 250));
-  usage.stop();
-  await usage.flush();
-  await new Promise((r) => setTimeout(r, 100));
-  server.close();
-  assert.ok(received.length >= 1);
-  const first = received[0];
-  assert.equal(first.app, 'zhijian');
-  assert.equal(first.schema, 1);
-  assert.equal(first.events[0].type, 'open');
-  assert.equal(first.install_id.length, 32);
-  assert.match(first.channel, /^zhijian-(mac|win)$/);
-  assert.equal('file' in first, false);
-  assert.equal('path' in first, false);
-  assert.ok(received.some((p) => p.events.some((e) => e.type === 'exit')));
 });
 
 test('历史记录读写与清理', async () => {

@@ -230,7 +230,7 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS); // 无文件 → 默认
   let cur = loadSettingsFrom(data);
   cur = saveSettingsTo(data, cur, { lang: 'en-US', theme: 'dark', outputDir: '' });
-  assert.deepEqual(cur, { lang: 'en-US', theme: 'dark', outputDir: '' });
+  assert.deepEqual(cur, { lang: 'en-US', theme: 'dark', outputDir: '', usage: true });
   assert.deepEqual(loadSettingsFrom(data), cur);
   // 未知字段/非法取值被忽略
   assert.deepEqual(normalizeSettings({ lang: 'fr', theme: 'neon', outputDir: 5, extra: 'x' }), DEFAULT_SETTINGS);
@@ -248,6 +248,14 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   // 清空输出目录恢复默认
   cur = saveSettingsTo(data, cur, { outputDir: '   ' });
   assert.equal(cur.outputDir, '');
+  // 统计开关：默认开启，可关闭并持久化；非布尔值被忽略
+  assert.equal(cur.usage, true);
+  cur = saveSettingsTo(data, cur, { usage: false });
+  assert.equal(cur.usage, false);
+  assert.equal(loadSettingsFrom(data).usage, false);
+  assert.equal(applySettingsPatch(cur, { usage: 'no' }).usage, false);
+  cur = saveSettingsTo(data, cur, { usage: true });
+  assert.equal(cur.usage, true);
   // 损坏的 config.json → 回落默认值，不崩溃
   fs.writeFileSync(path.join(data, 'config.json'), '{ not json');
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS);

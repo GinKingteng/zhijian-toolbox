@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
 
-export const DEFAULT_SETTINGS = Object.freeze({ lang: 'system', theme: 'system', outputDir: '' });
+export const DEFAULT_SETTINGS = Object.freeze({ lang: 'system', theme: 'system', outputDir: '', usage: true });
 export const LANGS = ['system', 'zh-CN', 'en-US'];
 export const THEMES = ['system', 'light', 'dark'];
 
@@ -13,6 +13,7 @@ export function normalizeSettings(j) {
   if (j && LANGS.includes(j.lang)) next.lang = j.lang;
   if (j && THEMES.includes(j.theme)) next.theme = j.theme;
   if (j && typeof j.outputDir === 'string') next.outputDir = j.outputDir;
+  if (j && typeof j.usage === 'boolean') next.usage = j.usage;
   return next;
 }
 
@@ -38,6 +39,7 @@ export function applySettingsPatch(current, patch) {
     }
     next.outputDir = d;
   }
+  if (patch && typeof patch.usage === 'boolean') next.usage = patch.usage;
   return next;
 }
 

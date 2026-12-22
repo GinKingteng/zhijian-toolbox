@@ -703,6 +703,13 @@ function renderSettingsState() {
   $('#aboutVersion').textContent = state.version || '—';
   $('#aboutName').textContent = state.t('app.name');
   $('#btnSetOutClear').hidden = !s.outputDir;
+  const chkUsage = $('#chkUsage');
+  if (chkUsage) {
+    chkUsage.checked = s.usage !== false;
+    chkUsage.disabled = !!state.usageLocked;
+    const lockHint = $('#usageLockedHint');
+    if (lockHint) lockHint.hidden = !state.usageLocked;
+  }
   updateOutbox();
 }
 
@@ -924,6 +931,12 @@ function bindEvents() {
     if (box) box.hidden = box.hidden;
   });
   $('#btnSetOutClear').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
+  $('#chkUsage').addEventListener('change', async (e) => {
+    const want = !!e.target.checked;
+    const ok = await saveSettings({ usage: want });
+    if (!ok) { e.target.checked = !want; return; }
+    toast(state.t(want ? 'about.usageOn' : 'about.usageOff'));
+  });
 
   // Check update
   $('#btnCheckUpdate').addEventListener('click', async () => {
@@ -1005,6 +1018,7 @@ async function boot() {
       state.version = r.data.version;
       state.platform = r.data.platform;
       state.isMac = !!r.data.isMac;
+      state.usageLocked = !!r.data.usageLocked;
       state.settings = { ...state.settings, ...(r.data.settings || {}) };
       document.body.classList.toggle('is-mac', state.isMac);
     }
