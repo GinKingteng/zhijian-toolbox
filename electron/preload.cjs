@@ -12,6 +12,11 @@ contextBridge.exposeInMainWorld('zhijian', {
     ipcRenderer.on('zhijian:progress', handler);
     return () => ipcRenderer.removeListener('zhijian:progress', handler);
   },
+  onComponentProgress(cb) {
+    const handler = (_e, info) => { try { cb(info); } catch {} };
+    ipcRenderer.on('zhijian:component-progress', handler);
+    return () => ipcRenderer.removeListener('zhijian:component-progress', handler);
+  },
   onPasteClipboard(cb) {
     const handler = () => { try { cb(); } catch {} };
     ipcRenderer.on('zhijian:paste-clipboard', handler);

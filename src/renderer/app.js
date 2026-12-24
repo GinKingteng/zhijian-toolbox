@@ -72,6 +72,7 @@ const state = {
   presets: [],
   presetMeta: LS.get('zj.presetMeta.v1', { defaults: {}, pins: [] }) || { defaults: {}, pins: [] },
   components: [],
+  compInstall: null,
   defaultOutHint: '',
   usageLocked: false,
   route: { name: 'workbench' },
@@ -673,6 +674,10 @@ function renderToolPage() {
       <button type="button" class="btn btn-sm btn-ghost back-btn" data-act="goto-tools">← ${esc(t('tool.back'))}</button>
       <div class="tool-title-wrap"><span class="tool-cat-chip">${esc(catName(catById(tl.cat)) || '')}</span><h1 class="tool-title" id="toolTitle">${esc(toolName(tl))}</h1><p class="tool-desc">${esc(toolDesc(tl))}</p></div>
     </div>`;
+  const comp = tl.component ? (state.components || []).find((c) => c.id === tl.component && c.status === 'missing') : null;
+  if (comp) {
+    html += `<div class="note note-info tool-comp-note" data-testid="tool-comp-note" style="margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.7"><span>${esc(t('settings.compToolMissing'))}</span><button type="button" class="btn btn-sm btn-primary" data-act="install-tool-component" data-id="${esc(tl.component)}" data-testid="tool-comp-install">${esc(t('settings.compToolInstall'))}</button></div>`;
+  }
   if (isHtml) {
     html += renderHtmlEntry(tl);
   } else {
@@ -1723,10 +1728,24 @@ function renderGeneralPanel() {
   </div>`;
 }
 
+function componentStageText(inst) {
+  if (!inst) return '';
+  if (inst.stage === 'prepare') return t('settings.compStagePreparing');
+  if (inst.stage === 'download') {
+    const pct = Number(inst.percent) || 0;
+    return t('settings.compStageDownloading', { p: pct });
+  }
+  if (inst.stage === 'verify') return t('settings.compStageVerifying');
+  if (inst.stage === 'install') return t('settings.compStageInstalling');
+  if (inst.stage === 'done') return t('settings.compStageDone');
+  return t('settings.compStagePreparing');
+}
+
 function renderComponentsPanel() {
   const list = state.components || [];
   const ready = list.filter((c) => c.status === 'ready').length;
   const missing = list.filter((c) => c.status === 'missing').length;
+  const inst = state.compInstall && state.compInstall.running ? state.compInstall : null;
   return `<div class="settings-panel" data-testid="settings-components" id="settingsComponents">
     <h2>${esc(t('settings.componentsTitle'))}</h2>
     <p class="muted" style="font-size:13px;line-height:1.7;margin-bottom:10px">${esc(t('settings.componentsLead'))}</p>
@@ -1734,23 +1753,30 @@ function renderComponentsPanel() {
       <span class="badge badge-ok">${esc(t('settings.compReady', { n: ready }))}</span>
       ${missing ? `<span class="badge badge-warn">${esc(t('settings.compMissing', { m: missing }))}</span>` : ''}
       <span class="spacer"></span>
-      <button type="button" class="btn btn-sm" id="compRecheck" data-testid="comp-recheck" data-act="comp-recheck">${esc(t('settings.compRecheck'))}</button>
+      <button type="button" class="btn btn-sm" id="compRecheck" data-testid="comp-recheck" data-act="comp-recheck" ${inst ? 'disabled' : ''}>${esc(t('settings.compRecheck'))}</button>
     </div>
     <div class="comp-list" data-testid="comp-list">
       ${list.map((c) => {
         const isReady = c.status === 'ready';
         const desc = compText(c, 'desc');
         const size = compText(c, 'size');
+        const installing = inst && inst.id === c.id;
+        const canInstall = !isReady && c.installable === true;
         return `<div class="comp-card" data-comp="${esc(c.id)}" data-status="${esc(c.status)}">
           <div class="cc-icon">${esc(c.id)}</div>
           <div class="cc-main">
             <div class="cc-name">${esc(compText(c, 'name'))} <span class="badge ${isReady ? 'badge-ok' : 'badge-warn'}">${esc(isReady ? t('settings.compReadyLabel') : t('settings.compMissingLabel'))}</span></div>
             ${desc ? `<div class="cc-desc">${esc(desc)}</div>` : ''}
             ${size ? `<div class="cc-size">${esc(size)}</div>` : ''}
-            ${!isReady ? `<div class="cc-size">${esc(c.detail || '')}</div>` : ''}
+            ${!isReady && !installing ? `<div class="cc-size">${esc(c.detail || '')}</div>` : ''}
+            ${installing ? `<div class="comp-progress" data-testid="comp-progress" id="compProgress-${esc(c.id)}">
+              <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(inst.percent || 0)}"><i id="compBar-${esc(c.id)}" style="width:${Math.max(0, Math.min(100, inst.percent || 0))}%"></i></div>
+              <div class="progress-label"><span id="compStage-${esc(c.id)}">${esc(componentStageText(inst))}</span><span id="compPct-${esc(c.id)}">${Math.round(inst.percent || 0)}%</span></div>
+            </div>` : ''}
           </div>
           <div class="cc-actions">
-            ${isReady ? '' : `<button type="button" class="btn btn-sm btn-primary" data-act="comp-install" data-id="${esc(c.id)}" data-testid="comp-install">${esc(t('settings.compInstall'))}</button>`}
+            ${canInstall && installing ? `<button type="button" class="btn btn-sm" data-act="comp-cancel" data-id="${esc(c.id)}" data-testid="comp-cancel" ${inst.cancelling ? 'disabled' : ''}>${esc(t(inst.cancelling ? 'settings.compCancelling' : 'settings.compCancel'))}</button>` : ''}
+            ${canInstall && !installing ? `<button type="button" class="btn btn-sm btn-primary" data-act="comp-install" data-id="${esc(c.id)}" data-testid="comp-install" ${inst ? 'disabled' : ''}>${esc(t('settings.compInstall'))}</button>` : ''}
             <button type="button" class="btn btn-sm btn-ghost" data-act="open-url" data-url="${esc(SITE_APP)}">${esc(t('settings.compMore'))}</button>
           </div>
         </div>`;
@@ -1760,7 +1786,6 @@ function renderComponentsPanel() {
     <div class="settings-section"><h3>${esc(t('settings.compBasicsTitle'))}</h3><div class="settings-card small muted" style="line-height:1.7">${esc(t('settings.compBasics'))}</div></div>
   </div>`;
 }
-
 function renderPrivacyPanel() {
   const s = state.settings;
   const consent = s.usageConsent === 'granted';
@@ -1984,30 +2009,62 @@ async function refreshComponents(showToast) {
   } catch (err) { toast(t('settings.compFailed')); }
 }
 
+function handleComponentProgress(info) {
+  if (!info || !info.id) return;
+  const cur = state.compInstall;
+  if (!cur || cur.id !== info.id) return;
+  if (info.stage) cur.stage = String(info.stage);
+  if (typeof info.percent === 'number') cur.percent = Math.max(0, Math.min(100, Math.round(info.percent)));
+  if (typeof info.received === 'number') cur.received = info.received;
+  if (typeof info.total === 'number') cur.total = info.total;
+  const bar = document.getElementById(`compBar-${info.id}`);
+  const stage = document.getElementById(`compStage-${info.id}`);
+  const pctEl = document.getElementById(`compPct-${info.id}`);
+  const host = document.getElementById(`compProgress-${info.id}`);
+  if (!host) {
+    if (state.route.name === 'settings' && state.settingsTab === 'components') scheduleRender();
+    return;
+  }
+  if (bar) bar.style.width = `${cur.percent || 0}%`;
+  if (stage) stage.textContent = componentStageText(cur);
+  if (pctEl) pctEl.textContent = `${cur.percent || 0}%`;
+  const pb = host.querySelector('.progress');
+  if (pb) pb.setAttribute('aria-valuenow', String(cur.percent || 0));
+}
+
 async function installComponent(id) {
-  const c = (state.components || []).find((x) => x.id === id);
+  if (state.compInstall && state.compInstall.running) return;
+  state.compInstall = { id, running: true, stage: 'prepare', percent: 0, received: 0, total: 0, cancelling: false };
   logNet('component', id);
-  let message = t('settings.compInstallNote');
+  if (state.route.name === 'settings' && state.settingsTab === 'components') scheduleRender();
+  let failure = null; let cancelled = false;
   try {
     await call('component-install', { id });
-    // 主进程若未来支持安装，会返回成功；此时刷新状态
-    await refreshComponents(false);
-    toast(t('settings.compChecked'));
-    return;
   } catch (err) {
-    if (err && err.code === 'COMPONENT_INSTALL_UNSUPPORTED') message = err.message || message;
-    else if (err && err.message) message = err.message;
+    if (err && err.code === 'COMPONENT_INSTALL_CANCELLED') cancelled = true;
+    else failure = err;
   }
+  state.compInstall = null;
+  try { const fresh = await call('components'); if (Array.isArray(fresh)) state.components = fresh; } catch { /* 忽略：下面仍会渲染 */ }
+  scheduleRender();
+  if (cancelled) { toast(t('settings.compInstallCancelled')); return; }
+  if (!failure) {
+    const c = (state.components || []).find((x) => x.id === id);
+    if (c && c.status === 'ready') toast(t('settings.compInstalled'));
+    else toast(t('settings.compInstallCheck'));
+    return;
+  }
+  const msg = (failure && failure.message) ? String(failure.message) : t('settings.compInstallFailed');
   openModal({
     title: t('settings.compInstallModalTitle'),
-    body: `<p>${esc(message)}</p><p class="small muted">${esc(t('settings.compInstallNote'))}</p>`,
+    body: `<p>${esc(msg)}</p><p class="small muted">${esc(t('settings.compInstallNote'))}</p>`,
     actions: [
       { label: t('common.close'), cls: 'btn-ghost', onClick: () => closeModal() },
-      { label: t('settings.compOfficial'), cls: 'btn-primary', id: 'comp-official', onClick: () => { closeModal(); openSite(SITE_APP); } },
+      { label: t('settings.compRetry'), cls: 'btn-primary', id: 'comp-retry', onClick: () => { closeModal(); installComponent(id); } },
+      { label: t('settings.compOfficial'), cls: 'btn-ghost', id: 'comp-official', onClick: () => { closeModal(); openSite(SITE_APP); } },
     ],
   });
 }
-
 async function checkUpdateNow() {
   if (state.updateState && state.updateState.status === 'checking') return;
   state.updateState = { status: 'checking' };
@@ -2478,6 +2535,22 @@ async function onAction(act, el, e) {
     case 'settings-tour': openOnboarding(true); break;
     case 'comp-recheck': await refreshComponents(); break;
     case 'comp-install': if (ds.id) await installComponent(ds.id); break;
+    case 'install-tool-component': {
+      const cid = String(ds.id || 'C2');
+      state.settingsTab = 'components';
+      navigate({ name: 'settings' });
+      await installComponent(cid);
+      break;
+    }
+    case 'comp-cancel': {
+      const id = String(ds.id || '');
+      if (state.compInstall && state.compInstall.id === id && !state.compInstall.cancelling) {
+        state.compInstall.cancelling = true;
+        scheduleRender();
+        try { await call('component-cancel', { id }); } catch (err) { toast(errMsg(err)); }
+      }
+      break;
+    }
     case 'drafts-clear': await clearAllDrafts(); break;
     case 'open-privacy': openPrivacyModal(); break;
     case 'open-license': openLicenseModal(); break;
@@ -2685,6 +2758,9 @@ function attachBridge() {
     if (typeof api.onProgress === 'function') api.onProgress((info) => handleProgress(info));
     else if (typeof api.on === 'function') api.on('progress', (info) => handleProgress(info));
   } catch (err) { console.error('[progress]', err); }
+  try {
+    if (typeof api.onComponentProgress === 'function') api.onComponentProgress((info) => handleComponentProgress(info));
+  } catch (err) { console.error('[component-progress]', err); }
   try {
     if (typeof api.onPasteClipboard === 'function') api.onPasteClipboard((paths) => handleClipboardPaths(paths));
   } catch (err) { console.error('[paste]', err); }

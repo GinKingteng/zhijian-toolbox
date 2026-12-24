@@ -23,6 +23,7 @@ import { checkUpdate } from '../src/core/update.mjs';
 import { createUsage } from '../src/core/usage.mjs';
 import { createHistory, HISTORY_MAX } from '../src/core/history.mjs';
 import { createPresets } from '../src/core/presets.mjs';
+import { installOfficeComponent, officeExecutableIn } from '../src/core/component-install.mjs';
 import { TOOLS, CATEGORIES, TOOL_MAP } from '../src/core/tool-catalog.mjs';
 import { normalizeOptions, normalizeResult, statusOf, buildHistoryRecord } from '../src/core/run-utils.mjs';
 import { MAX_HTML_BYTES, MAX_HTML_SAVE_BYTES, MAX_HTML_IMAGE_BYTES, isHtmlFile, decodeHtmlBuffer, encodeHtml, defaultEditedPath, detectScriptHeavy } from '../src/core/html-tools.mjs';
@@ -63,6 +64,8 @@ let quitFlushed = false;
 // 任务运行：主进程全局同时只跑 1 个 run（FIFO）；taskKey → 运行状态（含取消标志与 AbortController）。
 const activeRuns = new Map();
 let runQueue = Promise.resolve();
+// 正在进行的可选组件安装（目前只有 C2）：id → { controller, sender }
+const componentInstalls = new Map();
 
 function usageLocked() {
   return process.env.ZHIJIAN_USAGE_DISABLED === '1' || !app.isPackaged;
@@ -156,6 +159,17 @@ function canResolveModule(id) {
   try { requireFromRoot.resolve(id); return true; } catch { return false; }
 }
 
+function componentRoot() {
+  return path.join(app.getPath('userData'), 'components');
+}
+/** 把已装在用户数据目录里的组件接入当前进程（设置 ZHIJIAN_LIBREOFFICE），重启后也能直接用。 */
+function activateInstalledComponents() {
+  try {
+    const exe = officeExecutableIn(componentRoot(), process.platform);
+    if (exe) { try { fs.accessSync(exe); process.env.ZHIJIAN_LIBREOFFICE = exe; } catch {} }
+  } catch {}
+}
+
 export function detectComponents() {
   const list = [];
   const isMac = process.platform === 'darwin';
@@ -166,38 +180,38 @@ export function detectComponents() {
     const bin = findResource(['bin/ocr-macos', 'ocr-macos']);
     const swift = findResource(['ocr-macos.swift', 'bin/ocr-macos.swift']);
     if ((bin && isExecutableFile(bin)) || (swift && hasSwiftc())) {
-      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'ready', detail: '使用 macOS 内置 Vision 识别（本机处理，离线可用）' });
+      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'ready', installable: false, detail: '使用 macOS 内置 Vision 识别（本机处理，离线可用）' });
     } else {
-      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', detail: '缺少内置识别助手（resources/bin/ocr-macos），请通过官网下载离线组件包' });
+      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', installable: false, detail: '当前客户端缺少文字识别能力，请重新安装应用' });
     }
   } else if (isWin) {
     const ps1 = findResource(['ocr-win.ps1', 'bin/ocr-win.ps1']);
     if (ps1) {
-      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'ready', detail: '使用 Windows 系统内置 OCR（本机处理，离线可用）' });
+      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'ready', installable: false, detail: '使用 Windows 系统内置 OCR（本机处理，离线可用）' });
     } else {
-      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', detail: '缺少内置识别脚本（resources/ocr-win.ps1），请通过官网下载离线组件包' });
+      list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', installable: false, detail: '当前客户端缺少文字识别能力，请重新安装应用' });
     }
   } else {
-    list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', detail: '当前系统暂不支持系统内置文字识别' });
+    list.push({ id: 'C1', name: '文字识别（OCR）', status: 'missing', installable: false, detail: '当前系统暂不支持文字识别' });
   }
 
   // C2 Office 转换（LibreOffice）。
   let lo = '';
   try { lo = officeExtra.detectLibreOffice() || ''; } catch {}
-  if (lo) list.push({ id: 'C2', name: 'Office 转换（LibreOffice）', status: 'ready', detail: `已检测到本机 LibreOffice：${lo}` });
-  else list.push({ id: 'C2', name: 'Office 转换（LibreOffice）', status: 'missing', detail: '未检测到 LibreOffice（可选，用于 Office 转 PDF 与旧版格式转换）；请通过官网下载离线组件包' });
+  if (lo) list.push({ id: 'C2', name: 'Office 转换', status: 'ready', installable: true, detail: '已安装，可用于 Office 转 PDF 与旧版文档转换' });
+  else list.push({ id: 'C2', name: 'Office 转换', status: 'missing', installable: true, detail: '还没安装：用于把 Office 文件转成 PDF，以及转换旧版 .doc / .xls / .ppt 文件。' });
 
   // C3 高清文档渲染：内置 pdfjs + @napi-rs/canvas + sharp。
   const c3deps = ['pdfjs-dist', '@napi-rs/canvas', 'sharp'];
   const c3missing = c3deps.filter((d) => !canResolveModule(d));
   if (c3missing.length === 0) {
-    list.push({ id: 'C3', name: '高清文档渲染', status: 'ready', detail: '内置 PDF.js、@napi-rs/canvas 与 sharp，已随应用提供' });
+    list.push({ id: 'C3', name: '高清文档渲染', status: 'ready', installable: false, detail: '已随应用提供' });
   } else {
-    list.push({ id: 'C3', name: '高清文档渲染', status: 'missing', detail: `缺少内置渲染依赖：${c3missing.join('、')}；请通过官网下载离线组件包` });
+    list.push({ id: 'C3', name: '高清文档渲染', status: 'missing', installable: false, detail: '当前客户端缺少高清文档渲染能力，请重新安装应用' });
   }
 
   // C4 图片格式扩展：内置 sharp 的 HEIF / AVIF / TIFF / GIF 解码能力。
-  let c4 = { status: 'missing', detail: '内置 sharp 不可用；请通过官网下载离线组件包' };
+  let c4 = { status: 'missing', detail: '当前客户端缺少扩展图片格式能力，请重新安装应用' };
   try {
     const sharp = requireFromRoot('sharp');
     const fmts = (sharp && sharp.format) || {};
@@ -207,12 +221,12 @@ export function detectComponents() {
     const heifAlias = fmts.heif && fmts.heif.output && Array.isArray(fmts.heif.output.alias) ? fmts.heif.output.alias : [];
     if (!missing.includes('HEIF/AVIF') && !heifAlias.includes('avif')) missing.push('AVIF');
     if (missing.length === 0) c4 = { status: 'ready', detail: '内置 sharp 支持 HEIF / AVIF / TIFF / GIF，已随应用提供' };
-    else c4 = { status: 'missing', detail: `内置 sharp 缺少：${missing.join('、')}；请通过官网下载离线组件包` };
+    else c4 = { status: 'missing', detail: '当前客户端缺少可用的图片扩展格式，请重新安装应用' };
   } catch {}
-  list.push({ id: 'C4', name: '图片格式扩展', status: c4.status, detail: c4.detail });
+  list.push({ id: 'C4', name: '图片格式扩展', status: c4.status, installable: false, detail: c4.detail });
 
   // C5 字体资源包：使用系统字体，无需额外安装。
-  list.push({ id: 'C5', name: '字体资源包', status: 'ready', detail: '使用系统自带字体，无需额外安装' });
+  list.push({ id: 'C5', name: '字体资源包', status: 'ready', installable: false, detail: '使用系统自带字体，无需额外安装' });
 
   return list;
 }
@@ -1176,8 +1190,35 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       return { ok: true, data: components };
     }
     if (action === 'component-install') {
-      // 未实现离线组件安装：绝不假装安装成功。
-      throw new UserError('COMPONENT_INSTALL_UNSUPPORTED', '请通过官网下载离线组件包');
+      const id = String(p.id || '');
+      if (id !== 'C2') throw new UserError('COMPONENT_NOT_INSTALLABLE', '这项能力已随应用提供，不需要单独安装');
+      if (componentInstalls.has(id)) throw new UserError('COMPONENT_INSTALLING', '正在安装，请稍候');
+      const sender = event && event.sender;
+      const controller = new AbortController();
+      componentInstalls.set(id, { controller, sender });
+      const emit = (ev) => {
+        try { if (sender && !sender.isDestroyed()) sender.send('zhijian:component-progress', { id, ...ev }); } catch {}
+      };
+      try {
+        const r = await installOfficeComponent({
+          root: componentRoot(),
+          platform: process.platform,
+          arch: process.arch,
+          signal: controller.signal,
+          onProgress: emit,
+        });
+        activateInstalledComponents();
+        return { ok: true, data: { id, status: 'ready', version: r && r.version } };
+      } finally {
+        componentInstalls.delete(id);
+      }
+    }
+    if (action === 'component-cancel') {
+      const id = String(p.id || '');
+      const st = componentInstalls.get(id);
+      if (!st) return { ok: true, data: { id, cancelled: false } };
+      try { st.controller.abort(); } catch {}
+      return { ok: true, data: { id, cancelled: true } };
     }
 
     if (action === 'open-path') {
@@ -1224,6 +1265,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
 app.whenReady().then(() => {
   settings = loadSettings();
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  activateInstalledComponents();
   history = createHistory(app.getPath('userData'), HISTORY_MAX);
   presets = createPresets(app.getPath('userData'));
   usage = createUsage({

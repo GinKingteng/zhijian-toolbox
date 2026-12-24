@@ -528,7 +528,7 @@ html[data-theme="dark"] .chip.is-active { color: #06201d; }
 
 /* ---------- 弹窗 ---------- */
 .overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--overlay); backdrop-filter: blur(2px); }
-.modal-backdrop { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: var(--overlay); padding: 24px; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 85; display: flex; align-items: center; justify-content: center; background: var(--overlay); padding: 24px; }
 .modal {
   width: min(560px, 100%); max-height: calc(100vh - 60px); display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-lg); overflow: hidden;
@@ -907,3 +907,8 @@ html[data-theme="dark"] .toast { background: #e7f3f0; color: #102422; }
   .he-top-right { flex-wrap: wrap; }
   .he-devices { order: 3; }
 }
+
+/* 组件安装进度 */
+.comp-progress { margin-top: 8px; max-width: 420px; }
+.comp-progress .progress { height: 6px; margin-bottom: 5px; }
+.comp-progress .progress-label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 10px; }
