@@ -77,12 +77,11 @@ async function makeHelloPng(file) {
   return file;
 }
 
-/** 写一个忽略参数、固定输出 payload JSON 的 mock OCR 助手（POSIX shell）。 */
+/** 写一个忽略参数、固定输出 payload JSON 的 mock OCR 助手（Node 脚本，跨平台）。 */
 async function makeMockOcrBin(dir, payload) {
-  const bin = path.join(dir, 'mock-ocr.sh');
-  const script = ['#!/bin/sh', 'cat <<\'ZJ_MOCK_EOF\'', JSON.stringify(payload), 'ZJ_MOCK_EOF', ''].join('\n');
-  await fsp.writeFile(bin, script, { mode: 0o755 });
-  await fsp.chmod(bin, 0o755);
+  const bin = path.join(dir, 'mock-ocr.mjs');
+  const script = 'process.stdout.write(' + JSON.stringify(JSON.stringify(payload)) + ');\n';
+  await fsp.writeFile(bin, script, 'utf8');
   return bin;
 }
 

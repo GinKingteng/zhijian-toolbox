@@ -592,7 +592,7 @@ test('watermarkPdf：中文平铺水印（系统字体嵌入、文字可提取�
   assert.equal(r.pageCount, 2);
   assert.deepEqual(r.pages, [1, 2]);
   assert.equal(path.basename(r.output), 'two-page-watermarked.pdf');
-  assert.ok(r.font && /Arial Unicode|Heiti|Songti|Hiragino|PingFang/.test(r.font), `应嵌入中文系统字体，实际：${r.font}`);
+  assert.ok(r.font && /Arial Unicode|Heiti|Songti|Hiragino|PingFang|Noto Sans SC|NotoSansSC|Noto/.test(r.font), `应嵌入中文系统字体，实际：${r.font}`);
   const loaded = await cantooLoad(r.output);
   assert.equal(loaded.getPageCount(), 2);
   for (const pn of [1, 2]) {

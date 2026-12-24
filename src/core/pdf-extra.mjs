@@ -41,7 +41,13 @@ const STANDARD_FONT_DATA_URL = path.join(PDFJS_DIR, 'standard_fonts') + path.sep
 pdfjsLib.GlobalWorkerOptions.workerSrc = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
 
 // 可在 macOS / Windows / Linux 上显示中文的候选字体（按优先级）。找不到任何候选时中文绘制抛 FONT_MISSING。
+const HERE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const BUNDLED_CJK_FONTS = [
+  ...(process.resourcesPath ? [path.join(process.resourcesPath, 'resources', 'fonts', 'NotoSansSC-Regular.otf')] : []),
+  path.resolve(HERE_DIR, '../../resources/fonts/NotoSansSC-Regular.otf'),
+];
 const CJK_FONT_CANDIDATES = [
+  ...BUNDLED_CJK_FONTS,
   '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
   '/Library/Fonts/Arial Unicode.ttf',
   '/System/Library/Fonts/STHeiti Medium.ttc',

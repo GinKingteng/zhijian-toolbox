@@ -216,6 +216,10 @@ function resolveWinOcrScript() {
 }
 
 async function ensureOcrComponent() {
+  const envBin = process.env.ZHIJIAN_OCR_BIN;
+  if (envBin && /\.(c|m)?js$/i.test(envBin)) {
+    try { await fsp.access(envBin); return; } catch {}
+  }
   if (process.platform === 'darwin') {
     await resolveMacOcrBin();
     return;
@@ -301,10 +305,24 @@ function avgOf(vals) {
 }
 
 async function runOcrHelper(imagePath, languages) {
+  // 测试助手：跨平台可注入 .js/.mjs/.cjs 脚本（用当前 Node/Electron 运行时执行），避免依赖 shell。
+  const envBin = process.env.ZHIJIAN_OCR_BIN;
+  if (envBin && /\.(c|m)?js$/i.test(envBin)) {
+    const stdout = await execCapture(process.execPath, [envBin, imagePath, JSON.stringify({ languages: languages.join(',') })], {
+      displayName: 'ocr-test-helper',
+    });
+    return parseOcrJson(stdout);
+  }
   if (process.platform === 'darwin') {
     const bin = await resolveMacOcrBin();
     const stdout = await execCapture(bin, [imagePath, JSON.stringify({ languages: languages.join(',') })], {
       displayName: 'ocr-macos',
+    });
+    return parseOcrJson(stdout);
+  }
+  if (envBin) {
+    const stdout = await execCapture(envBin, [imagePath, JSON.stringify({ languages: languages.join(',') })], {
+      displayName: 'ocr-test-helper',
     });
     return parseOcrJson(stdout);
   }
