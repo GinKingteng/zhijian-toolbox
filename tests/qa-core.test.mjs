@@ -225,12 +225,17 @@ test('numOr：空值回落默认值，越界夹紧，非数字回落', () => {
   assert.equal(numOr(12.6, 40, 1, 100), 12.6);
 });
 
-test('settings：保存→重载、白名单字段、非法输出目录拒绝且不破坏已有配置', () => {
+test('settings：保存→重载、白名单字段、非法输出目录拒绝且不破坏已有配置（v2）', () => {
   const data = fresh('data');
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS); // 无文件 → 默认
+  assert.deepEqual(DEFAULT_SETTINGS, {
+    lang: 'system', theme: 'system', outputDir: '', usageConsent: 'unknown', onboarded: false,
+  });
   let cur = loadSettingsFrom(data);
   cur = saveSettingsTo(data, cur, { lang: 'en-US', theme: 'dark', outputDir: '' });
-  assert.deepEqual(cur, { lang: 'en-US', theme: 'dark', outputDir: '', usage: true });
+  assert.deepEqual(cur, {
+    lang: 'en-US', theme: 'dark', outputDir: '', usageConsent: 'unknown', onboarded: false,
+  });
   assert.deepEqual(loadSettingsFrom(data), cur);
   // 未知字段/非法取值被忽略
   assert.deepEqual(normalizeSettings({ lang: 'fr', theme: 'neon', outputDir: 5, extra: 'x' }), DEFAULT_SETTINGS);
@@ -248,14 +253,25 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   // 清空输出目录恢复默认
   cur = saveSettingsTo(data, cur, { outputDir: '   ' });
   assert.equal(cur.outputDir, '');
-  // 统计开关：默认开启，可关闭并持久化；非布尔值被忽略
-  assert.equal(cur.usage, true);
-  cur = saveSettingsTo(data, cur, { usage: false });
-  assert.equal(cur.usage, false);
-  assert.equal(loadSettingsFrom(data).usage, false);
-  assert.equal(applySettingsPatch(cur, { usage: 'no' }).usage, false);
-  cur = saveSettingsTo(data, cur, { usage: true });
-  assert.equal(cur.usage, true);
+  // 统计同意（v2）：默认 unknown（未同意，不采集）；只有 granted 才启用；非法值被忽略
+  assert.equal(cur.usageConsent, 'unknown');
+  assert.equal(applySettingsPatch(cur, { usageConsent: 'granted' }).usageConsent, 'granted');
+  assert.equal(applySettingsPatch(cur, { usageConsent: 'yes' }).usageConsent, 'unknown');
+  cur = saveSettingsTo(data, cur, { usageConsent: 'granted', onboarded: true });
+  assert.equal(cur.usageConsent, 'granted');
+  assert.equal(cur.onboarded, true);
+  assert.equal(loadSettingsFrom(data).usageConsent, 'granted');
+  cur = saveSettingsTo(data, cur, { usageConsent: 'declined' });
+  assert.equal(cur.usageConsent, 'declined');
+  assert.equal(loadSettingsFrom(data).usageConsent, 'declined');
+  assert.equal(cur.onboarded, true, '未传的字段保持原值');
+  // 旧版 usage 布尔值迁移：true → unknown（不视为已同意，旧数据不删），false → declined
+  const legacyTrue = fresh('legacy-true');
+  fs.writeFileSync(path.join(legacyTrue, 'config.json'), JSON.stringify({ lang: 'zh-CN', theme: 'light', outputDir: '', usage: true, extra: 1 }));
+  const migrated = loadSettingsFrom(legacyTrue);
+  assert.deepEqual(migrated, { lang: 'zh-CN', theme: 'light', outputDir: '', usageConsent: 'unknown', onboarded: false });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(legacyTrue, 'config.json'), 'utf8')).usage, true, '读取迁移不删除旧数据');
+  assert.equal(normalizeSettings({ usage: false }).usageConsent, 'declined');
   // 损坏的 config.json → 回落默认值，不崩溃
   fs.writeFileSync(path.join(data, 'config.json'), '{ not json');
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS);

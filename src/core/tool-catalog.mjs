@@ -1,0 +1,364 @@
+// 指间轻转 · 40 工具统一目录（主进程与渲染层共用）
+// 字段：id, cat, num, name/desc (zh/en), kind, multiple, min, options[], component?
+
+const sel = (key, zhLabel, enLabel, choices, def) => ({
+  key, type: 'select', label: { zh: zhLabel, en: enLabel },
+  choices: choices.map(([value, zh, en]) => ({ value, zh, en })), default: def,
+});
+const num = (key, zhLabel, enLabel, def, unit, min, max) => ({
+  key, type: 'number', label: { zh: zhLabel, en: enLabel }, default: def, unit, min, max,
+});
+const txt = (key, zhLabel, enLabel, def, phZh = '', phEn = '') => ({
+  key, type: 'text', label: { zh: zhLabel, en: enLabel }, default: def,
+  placeholder: { zh: phZh, en: phEn },
+});
+const area = (key, zhLabel, enLabel, def, phZh = '', phEn = '') => ({
+  key, type: 'textarea', label: { zh: zhLabel, en: enLabel }, default: def,
+  placeholder: { zh: phZh, en: phEn },
+});
+const sw = (key, zhLabel, enLabel, def) => ({
+  key, type: 'switch', label: { zh: zhLabel, en: enLabel }, default: def,
+});
+
+const C = (id, cat, numId, nameZh, nameEn, kind, multiple, labels = {}) => ({
+  id, cat, num: numId, kind, multiple,
+  min: labels.min ?? 1,
+  name: { zh: nameZh, en: nameEn },
+  desc: { zh: labels.d || '', en: labels.ed || '' },
+  options: labels.options || [],
+  component: labels.component || null,
+  order: labels.order === true,
+  editor: labels.editor || null,
+});
+
+export const CATEGORIES = [
+  { id: 'all', name: { zh: '全部工具', en: 'All tools' } },
+  { id: 'image', name: { zh: '图片', en: 'Images' } },
+  { id: 'pdf', name: { zh: 'PDF', en: 'PDF' } },
+  { id: 'office', name: { zh: 'Office', en: 'Office' } },
+  { id: 'ocr', name: { zh: '文字识别', en: 'OCR' } },
+  { id: 'web', name: { zh: '网页', en: 'Web' } },
+  { id: 'file', name: { zh: '文件整理', en: 'Files' } },
+];
+
+export const TOOLS = [
+  // ───────── 图片 12 ─────────
+  C('image-compress', 'image', 'I01', '压缩图片', 'Compress images', 'images', true, {
+    d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。',
+    ed: 'Compress each image to a target size without touching the original.',
+    options: [
+      num('targetValue', '目标大小', 'Target size', 500, 'KB/MB 数值', 1, 100000),
+      sel('targetUnit', '单位', 'Unit', [['KB', 'KB', 'KB'], ['MB', 'MB', 'MB']], 'KB'),
+      sel('outFormat', '输出格式', 'Output format', [['keep', '保持原格式', 'Keep original'], ['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP']], 'keep'),
+      sw('allowResize', '必要时缩小尺寸', 'Allow resizing if needed', true),
+      sw('qualityMode', '只看画质不设目标', 'Use quality mode instead of target', false),
+      sel('preset', '画质档位', 'Quality preset', [['small', '省空间', 'Smaller'], ['balanced', '均衡（推荐）', 'Balanced'], ['clear', '更清晰', 'Clearer'], ['max', '最高画质', 'Maximum']], 'balanced'),
+    ],
+  }),
+  C('image-convert', 'image', 'I02', '格式转换', 'Convert images', 'images', true, {
+    d: '在支持范围内互转图片格式，输出为另存副本。',
+    ed: 'Convert images between supported formats into new copies.',
+    options: [
+      sel('format', '目标格式', 'Target format', [['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP'], ['avif', 'AVIF', 'AVIF'], ['tiff', 'TIFF', 'TIFF'], ['gif', 'GIF（单帧）', 'GIF (single frame)'], ['bmp', 'BMP', 'BMP']], 'webp'),
+      num('quality', '画质（有损格式）', 'Quality (lossy)', 82, '1–100', 40, 100),
+      sw('stripMeta', '删除照片信息', 'Remove photo metadata', false),
+    ],
+  }),
+  C('image-resize', 'image', 'I03', '改尺寸', 'Resize images', 'images', true, {
+    d: '只改像素尺寸，可按宽高、长边或百分比缩放，默认不放大。',
+    ed: 'Change pixel dimensions by width/height, long edge or percent.',
+    options: [
+      num('width', '宽（像素）', 'Width (px)', 0, 'px', 0, 30000),
+      num('height', '高（像素）', 'Height (px)', 0, 'px', 0, 30000),
+      sel('mode', '方式', 'Mode', [['fit', '保持比例适应', 'Fit'], ['fill', '保持比例铺满', 'Fill'], ['stretch', '拉伸', 'Stretch'], ['percent', '按百分比', 'Percent']], 'fit'),
+      num('percent', '缩放百分比', 'Scale percent', 100, '%', 1, 1000),
+      sw('allowEnlarge', '允许放大', 'Allow enlarge', false),
+      sel('format', '输出格式', 'Output format', [['keep', '保持原格式', 'Keep original'], ['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP']], 'keep'),
+      num('quality', '画质', 'Quality', 85, '1–100', 40, 100),
+    ],
+  }),
+  C('image-crop-rotate', 'image', 'I04', '裁剪与旋转', 'Crop & rotate', 'images', true, {
+    d: '裁剪、旋转、翻转、拉直图片；原图只读。',
+    ed: 'Crop, rotate and flip images without changing originals.',
+    options: [
+      num('left', '左裁剪（% 或 px）', 'Left crop (% or px)', 0, '%/px', 0, 100),
+      num('top', '上裁剪（% 或 px）', 'Top crop (% or px)', 0, '%/px', 0, 100),
+      num('right', '右裁剪（% 或 px）', 'Right crop (% or px)', 0, '%/px', 0, 100),
+      num('bottom', '下裁剪（% 或 px）', 'Bottom crop (% or px)', 0, '%/px', 0, 100),
+      sel('rotate', '旋转', 'Rotate', [['0', '不旋转', 'None'], ['90', '顺时针 90°', '90° CW'], ['180', '180°', '180°'], ['270', '逆时针 90°', '90° CCW']], '0'),
+      sw('flipH', '左右翻转', 'Flip horizontal', false),
+      sw('flipV', '上下翻转', 'Flip vertical', false),
+      sel('format', '输出格式', 'Output format', [['keep', '保持原格式', 'Keep original'], ['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP']], 'keep'),
+      num('quality', '画质', 'Quality', 88, '1–100', 40, 100),
+    ],
+  }),
+  C('image-watermark', 'image', 'I05', '加水印', 'Watermark images', 'images', true, {
+    d: '把文字或图片水印画到导出图上，批量同设置；原图不变。',
+    ed: 'Draw a text or image watermark on exported copies.',
+    options: [
+      txt('text', '水印文字', 'Watermark text', '', '版权文字', 'Copyright text'),
+      sel('position', '位置', 'Position', [['bottom-right', '右下角', 'Bottom right'], ['bottom-left', '左下角', 'Bottom left'], ['top-right', '右上角', 'Top right'], ['top-left', '左上角', 'Top left'], ['center', '居中', 'Center']], 'bottom-right'),
+      num('opacity', '不透明度（0–1）', 'Opacity (0–1)', 0.55, '', 0.05, 1),
+      num('fontSize', '字号（像素）', 'Font size (px)', 28, 'px', 8, 300),
+      txt('color', '颜色', 'Color', '#ffffff', '#ffffff', '#ffffff'),
+      txt('imagePath', '图片水印路径（可选）', 'Image watermark path (optional)', '', '', ''),
+    ],
+  }),
+  C('image-annotate', 'image', 'I06', '标注打码', 'Annotate & redact', 'images', true, {
+    d: '给图片加矩形遮挡或文字标注（坐标 0–1 归一化）。',
+    ed: 'Add redaction rectangles or text labels (normalized 0–1).',
+    options: [
+      area('shapes', '标注列表（每行一个）', 'Shapes (one per line)', '', 'rect,0.1,0.1,0.4,0.2,#000000,1\ntext,0.1,0.5,汉字,#ffffff', 'rect,0.1,0.1,0.4,0.2,#000000,1\ntext,0.1,0.5,Text,#ffffff'),
+    ],
+  }),
+  C('image-stitch', 'image', 'I07', '拼接图片', 'Stitch images', 'images', true, {
+    d: '把多张图片按顺序拼成一张长图。', ed: 'Combine images in order into one long image.',
+    options: [
+      sel('direction', '方向', 'Direction', [['vertical', '纵向长图', 'Vertical'], ['horizontal', '横向长图', 'Horizontal']], 'vertical'),
+      num('gap', '间距（像素）', 'Gap (px)', 0, 'px', 0, 200),
+      txt('background', '背景色', 'Background', '#ffffff', '#ffffff', '#ffffff'),
+      txt('filename', '输出文件名', 'Output name', '拼接图', '拼接图', 'stitched'),
+      sel('format', '输出格式', 'Output format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG'], ['webp', 'WebP', 'WebP']], 'png'),
+    ],
+  }),
+  C('image-gif', 'image', 'I08', '动图处理', 'Animated images', 'images', true, {
+    d: '拆帧、压缩或转换动图。', ed: 'Split frames, compress or convert animated images.',
+    options: [
+      sel('mode', '操作', 'Action', [['resize', '压缩/改尺寸', 'Resize'], ['convert', '转为 WebP/GIF', 'Convert'], ['extract', '拆出全部帧', 'Extract frames']], 'resize'),
+      num('width', '新宽度（0 保持）', 'New width (0 keeps)', 0, 'px', 0, 10000),
+      sel('format', '输出格式', 'Format', [['webp', 'WebP（保留动画）', 'WebP (animated)'], ['gif', 'GIF', 'GIF']], 'webp'),
+      num('quality', '画质', 'Quality', 80, '1–100', 40, 100),
+    ],
+  }),
+  C('image-to-pdf', 'image', 'I09', '图片转 PDF', 'Images to PDF', 'images', true, {
+    d: '把多张图片按顺序合成一份 PDF。', ed: 'Combine images in order into one PDF.',
+    options: [
+      txt('filename', '输出文件名', 'Output name', '图片合集', '图片合集', 'image-collection'),
+      sel('pageSize', '页面大小', 'Page size', [['auto', '跟随图片', 'Match image'], ['a4', 'A4', 'A4']], 'auto'),
+      sel('orientation', '方向', 'Orientation', [['auto', '自动', 'Auto'], ['portrait', '竖向', 'Portrait'], ['landscape', '横向', 'Landscape']], 'auto'),
+      num('marginMm', '页边距（毫米）', 'Margin (mm)', 0, 'mm', 0, 60),
+      num('quality', '画质', 'Quality', 86, '1–100', 40, 100),
+    ], order: true,
+  }),
+  C('pdf-to-images', 'image', 'I10', 'PDF 转图片', 'PDF to images', 'pdfs', false, {
+    d: '把 PDF 每页导出为图片。', ed: 'Export each PDF page as an image.',
+    options: [
+      sel('format', '格式', 'Format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG'], ['webp', 'WebP', 'WebP']], 'png'),
+      num('dpi', '清晰度（DPI）', 'Resolution (DPI)', 150, '72–600', 72, 600),
+      txt('ranges', '页码范围（如 1-3,5）', 'Pages (e.g. 1-3,5)', '', '', ''),
+    ],
+  }),
+  C('image-info', 'image', 'I11', '照片信息', 'Photo info', 'images', true, {
+    d: '查看照片的拍摄与位置信息，并可清除隐私信息另存。', ed: 'View EXIF and location info; optionally strip metadata into copies.',
+    options: [
+      sw('stripMetadata', '清除照片信息并另存', 'Strip metadata to copies', false),
+    ],
+  }),
+  C('image-pipeline', 'image', 'I12', '多步处理', 'Multi-step images', 'images', true, {
+    d: '把改尺寸、裁剪、水印、压缩、转格式、去信息串起来一次跑完。', ed: 'Chain resize, crop, watermark, compress, convert and strip metadata.',
+    options: [
+      area('steps', '步骤（每行一个，如 resize 800 fit / watermark 文字 / convert webp）', 'Steps (one per line)', 'resize,1024,fit\nconvert,webp,80', '', ''),
+    ],
+  }),
+  // ───────── PDF 17 ─────────
+  C('pdf-to-word', 'pdf', 'P01', 'PDF 转 Word', 'PDF to Word', 'pdfs', false, {
+    d: '保留原版式（整页图片）或提取文字重建可编辑段落。', ed: 'Keep original layout as page images, or rebuild editable paragraphs.',
+    options: [
+      sel('mode', '方式', 'Mode', [['layout', '保留原版式（整页图片）', 'Keep layout (page images)'], ['editable', '可编辑文字', 'Editable text']], 'layout'),
+    ],
+  }),
+  C('pdf-to-excel', 'pdf', 'P02', 'PDF 转 Excel', 'PDF to Excel', 'pdfs', false, {
+    d: '把 PDF 中的表格/文字按行提取到 Excel。', ed: 'Extract PDF tables/text rows into Excel.',
+    options: [
+      sel('mode', '模式', 'Mode', [['table', '表格提取（推荐）', 'Table (recommended)'], ['layout', '保留分行', 'Keep lines']], 'table'),
+      txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
+    ],
+  }),
+  C('pdf-to-ppt', 'pdf', 'P03', 'PDF 转 PPT', 'PDF to PowerPoint', 'pdfs', false, {
+    d: 'PDF 每页转成一页幻灯片（整页高清图）。', ed: 'Turn each PDF page into a slide image.',
+    options: [
+      txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
+      num('dpi', '图片清晰度（DPI）', 'Image DPI', 150, '72–300', 72, 300),
+    ],
+  }),
+  C('pdf-extract-text', 'pdf', 'P04', '提取文字', 'Extract text', 'pdfs', false, {
+    d: '把 PDF 中的文字提取为 TXT。', ed: 'Extract PDF text to a TXT file.',
+    options: [
+      txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
+      sw('merge', '连起来读更顺', 'Read continuously', true),
+    ],
+  }),
+  C('pdf-extract-images', 'pdf', 'P05', '提取 PDF 图片', 'Extract images', 'pdfs', false, {
+    d: '提取 PDF 内嵌图片；无内嵌图时明确提示。', ed: 'Extract embedded PDF images; falls back to page renders with a warning.',
+    options: [
+      txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
+      sw('pageRenders', '整页截图（不提取内嵌图）', 'Render full pages instead', false),
+    ],
+  }),
+  C('pdf-merge', 'pdf', 'P06', '合并 PDF', 'Merge PDFs', 'pdfs', true, {
+    d: '把多个 PDF 按顺序合成一个。', ed: 'Merge PDFs in the listed order.',
+    options: [txt('filename', '输出文件名', 'Output name', '合并文档', '合并文档', 'merged')], order: true,
+  }),
+  C('pdf-split', 'pdf', 'P07', '拆分 PDF', 'Split PDF', 'pdfs', false, {
+    d: '按页、每 N 页或页码范围拆分成多个文件。', ed: 'Split by page, every N pages or ranges.',
+    options: [
+      sel('mode', '方式', 'Mode', [['each', '每页一个文件', 'One per page'], ['every', '每 N 页一个', 'Every N pages'], ['ranges', '按页码范围', 'By ranges']], 'each'),
+      num('every', '每 N 页', 'Every N pages', 2, '', 1, 1000),
+      txt('ranges', '页码范围（逗号分隔）', 'Ranges (comma separated)', '', '1-3,5', '1-3,5'),
+    ],
+  }),
+  C('pdf-organize', 'pdf', 'P08', '页面整理', 'Organize pages', 'pdfs', false, {
+    d: '重排、删除、旋转、提取 PDF 页面，另存副本。', ed: 'Reorder, delete, rotate and extract PDF pages.',
+    options: [
+      txt('order', '页面顺序（如 3,1,2-4）', 'Page order (e.g. 3,1,2-4)', '', '', ''),
+      txt('deletePages', '删除页码（如 2,5-6）', 'Delete pages (e.g. 2,5-6)', '', '', ''),
+      num('rotate', '旋转度数（0/90/180/270）', 'Rotate degrees', 0, '', 0, 270),
+      txt('filename', '输出文件名', 'Output name', '', '', ''),
+    ],
+  }),
+  C('pdf-compress', 'pdf', 'P09', '压缩 PDF', 'Compress PDF', 'pdfs', false, {
+    d: '自动比较页面重排与无损重写，取更小结果；不改原文件。', ed: 'Compare raster and lossless results, keeping the smaller copy.',
+    options: [
+      sel('preset', '压缩档位', 'Preset', [['light', '更清晰', 'Clearer'], ['balanced', '均衡（推荐）', 'Balanced'], ['small', '更小', 'Smaller'], ['strong', '强压缩', 'Strong']], 'balanced'),
+    ],
+  }),
+  C('pdf-encrypt', 'pdf', 'P10', '加密 PDF', 'Encrypt PDF', 'pdfs', true, {
+    d: '给 PDF 加打开密码与使用限制；密码不记录。', ed: 'Add an open password and permissions; passwords are never stored.',
+    options: [
+      txt('userPassword', '打开密码', 'Open password', '', '至少 8 位', '8+ characters'),
+      txt('ownerPassword', '权限密码（可选）', 'Owner password (optional)', '', '', ''),
+      sw('allowPrinting', '允许打印', 'Allow printing', true),
+      sw('allowCopying', '允许复制文字', 'Allow copying', true),
+      sw('allowEditing', '允许编辑与批注', 'Allow editing', true),
+    ],
+  }),
+  C('pdf-remove-password', 'pdf', 'P11', '解除密码与限制', 'Remove password', 'pdfs', true, {
+    d: '已知密码时移除打开密码与限制，不破解。', ed: 'Remove the open password/permissions with the known password; no guessing.',
+    options: [txt('password', '当前打开密码', 'Current open password', '', '', '')],
+  }),
+  C('pdf-watermark', 'pdf', 'P12', 'PDF 加水印', 'Watermark PDF', 'pdfs', true, {
+    d: '给 PDF 页加文字水印，另存副本。', ed: 'Add a text watermark to PDF pages.',
+    options: [
+      txt('text', '水印文字', 'Watermark text', '仅供内部使用', '水印文字', 'Watermark'),
+      num('opacity', '不透明度（0–1）', 'Opacity (0–1)', 0.15, '', 0.02, 1),
+      num('fontSize', '字号', 'Font size', 48, 'pt', 8, 200),
+      txt('color', '颜色', 'Color', '#888888', '#888888', '#888888'),
+      sel('position', '位置', 'Position', [['center', '居中', 'Center'], ['tile', '平铺', 'Tile']], 'center'),
+      num('rotation', '角度', 'Rotation', 45, '°', -90, 90),
+    ],
+  }),
+  C('pdf-page-numbers', 'pdf', 'P13', '加页码', 'Add page numbers', 'pdfs', false, {
+    d: '给 PDF 逐页添加页码，另存副本。', ed: 'Add page numbers to a PDF copy.',
+    options: [
+      sel('format', '样式', 'Style', [['n', '1, 2, 3', '1, 2, 3'], ['n/N', '1 / N', '1 / N'], ['zh', '第 X 页', 'Page X (zh)'], ['en', 'Page X of Y', 'Page X of Y']], 'n/N'),
+      num('start', '起始编号', 'Start number', 1, '', 0, 100000),
+      sel('position', '位置', 'Position', [['bottom-center', '底部居中', 'Bottom center'], ['bottom-right', '底部右侧', 'Bottom right'], ['top-center', '顶部居中', 'Top center']], 'bottom-center'),
+      num('fontSize', '字号', 'Font size', 10, 'pt', 6, 48),
+    ],
+  }),
+  C('pdf-metadata', 'pdf', 'P14', '编辑文件信息', 'Edit metadata', 'pdfs', true, {
+    d: '修改 PDF 的标题、作者等信息，不改页面内容。', ed: 'Edit PDF metadata without changing page content.',
+    options: [
+      txt('title', '标题', 'Title', '', '', ''),
+      txt('author', '作者', 'Author', '', '', ''),
+      txt('subject', '主题', 'Subject', '', '', ''),
+      txt('keywords', '关键词', 'Keywords', '', '', ''),
+    ],
+  }),
+  C('pdf-repair', 'pdf', 'P15', '修复 PDF', 'Repair PDF', 'pdfs', true, {
+    d: '尝试重新读取并重写结构损坏的 PDF。', ed: 'Try to salvage a structurally damaged PDF by rewriting it.',
+    options: [],
+  }),
+  C('pdf-fill-form', 'pdf', 'P16', '填写表单', 'Fill form', 'pdfs', false, {
+    d: '填写 PDF 表单域，另存可继续编辑或固定内容副本。', ed: 'Fill PDF form fields and save a new copy.',
+    options: [
+      area('fields', '字段（每行 字段名=值）', 'Fields (one per line name=value)', '', '姓名=张三\n日期=2026-01-01', 'name=value'),
+      sw('flatten', '固定内容（不再可填）', 'Flatten form', false),
+    ],
+  }),
+  C('pdf-annotate', 'pdf', 'P17', '批注与签名', 'Annotate & sign', 'pdfs', false, {
+    d: '在高亮/批注文本框/签名图（可选）后另存副本。', ed: 'Add highlights, note boxes and an optional signature image.',
+    options: [
+      area('notes', '文本框（每行：页, x, y, 文字；x/y 为 0–1 归一化）', 'Text notes (page,x,y,text; x/y 0–1)', '', '1,0.1,0.1,已阅', '1,0.1,0.1,Reviewed'),
+      txt('signatureImage', '签名图片路径（PNG，可选）', 'Signature image path (PNG, optional)', '', '', ''),
+    ],
+  }),
+  // ───────── Office 6 ─────────
+  C('docx-compress', 'office', 'O01', 'Word 压缩', 'Compress Word', 'docx', true, {
+    d: '无损重新打包 Word 文件，不改变内容与版式。', ed: 'Losslessly repack a Word document.',
+    options: [sw('repack', '只重新打包（默认）', 'Repack only (default)', true)],
+  }),
+  C('pptx-compress', 'office', 'O02', 'PPT 压缩', 'Compress PowerPoint', 'pptx', true, {
+    d: '无损重新打包 PPT 文件，保留备注、动画与母版。', ed: 'Losslessly repack a PowerPoint file.',
+    options: [],
+  }),
+  C('xlsx-compress', 'office', 'O03', 'Excel 压缩', 'Compress Excel', 'xlsx', true, {
+    d: '无损重新打包 Excel 工作簿，不改数据与公式。', ed: 'Losslessly repack an Excel workbook.',
+    options: [],
+  }),
+  C('office-to-pdf', 'office', 'O04', 'Office 转 PDF', 'Office to PDF', 'office', true, {
+    d: '把 Word/Excel/PPT 转成 PDF。', ed: 'Convert Office files to PDF.',
+    component: 'C2', options: [],
+  }),
+  C('office-legacy-convert', 'office', 'O05', '旧版 Office 转换', 'Convert legacy Office', 'office-legacy', true, {
+    d: '把 .doc/.xls/.ppt 转成新格式或 PDF。', ed: 'Convert legacy Office formats to new formats or PDF.',
+    component: 'C2',
+    options: [sel('target', '目标格式', 'Target', [['docx', '新版格式（推荐）', 'New format'], ['pdf', 'PDF', 'PDF']], 'docx')],
+  }),
+  C('pptx-organize', 'office', 'O06', '演示文稿整理', 'Organize slides', 'pptx', false, {
+    d: '重排、提取、拆分演示文稿幻灯片，另存副本。', ed: 'Reorder, extract and split PowerPoint slides.',
+    options: [
+      sel('mode', '操作', 'Mode', [['reorder', '重排', 'Reorder'], ['extract', '提取为新文件', 'Extract'], ['split', '拆分', 'Split']], 'extract'),
+      txt('order', '顺序（如 2,1,3 或 3-5）', 'Order (e.g. 2,1,3 or 3-5)', '', '', ''),
+    ],
+  }),
+  // ───────── OCR 3 ─────────
+  C('ocr-recognize', 'ocr', 'R01', '文字识别', 'Recognize text', 'images-pdf', true, {
+    d: '使用本机系统识别把图片/扫描 PDF 转成 TXT 或 Word。', ed: 'Use system OCR to convert images/scanned PDFs to text.',
+    options: [
+      sel('format', '输出', 'Output', [['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word'], ['pdf', '可搜索 PDF', 'Searchable PDF']], 'txt'),
+      txt('languages', '语言（逗号分隔）', 'Languages (comma separated)', 'zh-Hans,en-US', '', ''),
+    ],
+  }),
+  C('ocr-scan', 'ocr', 'R02', '扫描件工作流', 'Scan workflow', 'images-pdf', true, {
+    d: '整理、识别并输出可搜索 PDF 或文本。', ed: 'Enhance, recognize and produce a searchable PDF/text.',
+    options: [
+      sel('format', '输出', 'Output', [['pdf', '可搜索 PDF', 'Searchable PDF'], ['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word']], 'pdf'),
+      txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''),
+      sw('enhance', '整理（转正/增强对比）', 'Enhance (rotate/contrast)', true),
+    ],
+  }),
+  C('ocr-table', 'ocr', 'R03', '表格识别', 'Table OCR', 'images-pdf', true, {
+    d: '把图片/扫描页里的表格识别为 Excel（启发式，可能需要核对）。', ed: 'Recognize tables from images/scans into Excel (heuristic).',
+    options: [txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', '')],
+  }),
+  // ───────── Web 1 ─────────
+  C('html-edit', 'web', 'W01', '编辑网页', 'Edit webpage', 'html', false, {
+    d: '打开 HTML 文件，可视化改文字/换图后另存新文件；原文件不动。', ed: 'Open an HTML file and visually edit text/images, saving a new copy.',
+    editor: 'html',
+  }),
+  // ───────── File 1 ─────────
+  C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
+    d: '按查找替换/前缀后缀/序号批量重命名，先预览；默认不覆盖。', ed: 'Batch rename by find/replace, prefix/suffix and numbering with preview.',
+    options: [
+      txt('find', '查找', 'Find', '', '', ''),
+      txt('replace', '替换为', 'Replace with', '', '', ''),
+      txt('prefix', '前缀', 'Prefix', '', '', ''),
+      txt('suffix', '后缀', 'Suffix', '', '', ''),
+      num('start', '序号起始', 'Start number', 1, '', 0, 100000),
+      num('step', '序号步长', 'Step', 1, '', 1, 1000),
+      sw('useIndex', '加入序号', 'Add numbering', false),
+      sw('dryRun', '仅预览（不改名）', 'Preview only', true),
+      sw('inPlace', '原地重命名（不复制）', 'Rename in place', false),
+    ],
+  }),
+];
+
+export const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
+export const TOOL_COUNT = TOOLS.length;
+export function getTool(id) { return TOOL_MAP[id] || null; }
+export function defaultOptions(tool) {
+  const def = {};
+  for (const o of (tool.options || [])) def[o.key] = o.default;
+  return def;
+}

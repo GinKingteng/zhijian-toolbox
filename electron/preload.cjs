@@ -17,4 +17,8 @@ contextBridge.exposeInMainWorld('zhijian', {
     ipcRenderer.on('zhijian:paste-clipboard', handler);
     return () => ipcRenderer.removeListener('zhijian:paste-clipboard', handler);
   },
+  // 让渲染层（如“粘贴”按钮）主动请求主进程把剪贴板内容转成输入文件；结果走 onPasteClipboard 回调。
+  sendPaste() {
+    try { ipcRenderer.send('zhijian:request-paste'); } catch {}
+  },
 });

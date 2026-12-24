@@ -1,260 +1,121 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: file:; font-src 'self' data: file:; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: file:; font-src 'self' data: file:; media-src 'self' data: blob: file:; frame-src 'self' file: data: blob:; connect-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>指间轻转</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div class="app">
-    <aside class="sidebar">
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
       <div class="brand">
-        <img class="logo" src="icon.png" alt="">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="34" height="34" fill="none">
+            <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#zbg)"/>
+            <path d="M13 11h11.5a3.5 3.5 0 0 1 3.5 3.5V23h-9v6h-6V11Z" fill="#fff" fill-opacity=".92"/>
+            <path d="M19 13.5h6v7h-6z" fill="#0d7266"/>
+            <circle cx="28.5" cy="26" r="4.5" fill="#ffd98a"/>
+            <path d="m27 26 1.2 1.2 2.3-2.4" stroke="#0d7266" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs><linearGradient id="zbg" x1="0" y1="0" x2="40" y2="40"><stop stop-color="#25a795"/><stop offset="1" stop-color="#0d7266"/></linearGradient></defs>
+          </svg>
+        </div>
         <div class="brand-text">
-          <h1 data-i18n="app.name">指间轻转</h1>
-          <p data-i18n="app.tagline">本地文档 · 图片工具箱</p>
+          <div class="brand-name" id="brandName">指间轻转</div>
+          <div class="brand-tag" id="brandTag">本地文件工具箱</div>
         </div>
       </div>
-      <button class="btn primary new-task-btn" id="btnNewTask"><span class="new-plus">＋</span><span data-i18n="nav.newTask">新建任务</span></button>
-      <div class="history-pane">
-        <div class="history-pane-head">
-          <h3 id="btnHistory"><span data-i18n="nav.history">历史任务</span><span class="hist-count" id="historyCount">0</span></h3>
+
+      <button class="new-task" id="nav-new-task" data-testid="nav-new-task" type="button">
+        <span class="nt-plus" aria-hidden="true">＋</span><span id="newTaskLabel">新建任务</span>
+      </button>
+
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item" id="nav-workbench" data-testid="nav-workbench" data-nav="workbench" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1v-7.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          <span class="nav-label">工作台</span>
+        </button>
+        <button class="nav-item" id="nav-tools" data-testid="nav-tools" data-nav="tools" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          <span class="nav-label">全部工具</span>
+        </button>
+        <button class="nav-item" id="nav-queue" data-testid="nav-queue" data-nav="queue" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span class="nav-label">任务队列</span>
+          <span class="nav-badge" id="queueBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" id="nav-history" data-testid="nav-history" data-nav="history" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 8v4.4l3 1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span class="nav-label">历史记录</span>
+        </button>
+        <button class="nav-item" id="nav-presets" data-testid="nav-presets" data-nav="presets" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 16.3 7.2 18.9l.9-5.4L4.2 9.7l5.4-.8L12 4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          <span class="nav-label">我的预设</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <nav class="nav nav-bottom" aria-label="设置">
+        <button class="nav-item" id="nav-settings" data-testid="nav-settings" data-nav="settings" type="button">
+          <svg class="ni-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span class="nav-label">设置</span>
+        </button>
+        <div class="sidebar-privacy">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3.2 19 6v5.6c0 4.3-2.8 7.3-7 9.2-4.2-1.9-7-4.9-7-9.2V6l7-2.8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m9 12 2.2 2.2L15.4 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="sidebarLocal">文件只在本机处理</span>
         </div>
-        <input class="history-search" id="historySearch" type="search" autocomplete="off" data-i18n-ph="history.search" placeholder="搜索历史任务">
-        <div class="history-list" id="historyBody"></div>
-      </div>
-      <div class="side-bottom">
-        <button class="side-link" id="btnClearHistory"><span class="sicon">⌫</span><span data-i18n="history.clear">清空历史</span></button>
-      </div>
+        <div class="sidebar-version" id="sidebarVersion"></div>
+      </nav>
     </aside>
 
-    <main class="main">
-      <header class="topbar">
-        <div class="heading">
-          <div class="title-row">
-            <h2 id="toolTitle"></h2>
-            <button class="btn tiny tool-switch-btn" id="btnSwitchTool" type="button" aria-haspopup="dialog"><span data-i18n="tool.switch">切换工具</span><span class="chev" aria-hidden="true">▾</span></button>
-          </div>
-          <p id="toolDesc"></p>
+    <div class="main">
+      <header class="topbar" id="topbar">
+        <div class="topbar-title" id="pageTitle">工作台</div>
+        <div class="topbar-actions">
+          <button class="search-trigger" id="topSearch" data-testid="top-search" type="button" aria-label="搜索工具">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span class="search-trigger-text" id="topSearchText">搜索工具…</span>
+            <kbd id="topSearchKbd">⌘K</kbd>
+          </button>
+          <button class="icon-btn" id="theme-toggle" data-testid="theme-toggle" type="button" aria-label="切换浅色 / 深色">
+            <svg class="ico-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <svg class="ico-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8.2 8.2 0 1 0 9.7 9.7Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </button>
         </div>
-        <div class="outbox" id="outbox">
-          <span class="out-label" data-i18n="out.label">输出到</span>
-          <span class="out-path" id="outPath"></span>
-          <button class="btn tiny" id="btnOutChange" data-i18n="out.change">更改</button>
-          <button class="btn tiny ghost" id="btnOutReset" hidden data-i18n="out.reset">跟随默认</button>
-        </div>
-        <button class="btn tiny ghost iconbtn" id="btnSettings" title="设置" aria-label="设置">⚙</button>
       </header>
-
-      <section class="workspace" id="newTaskWorkspace">
-        <div class="drop" id="drop" tabindex="0">
-          <div class="drop-art">
-            <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
-              <path d="M14 40V18a6 6 0 0 1 6-6h16l12 12v16a6 6 0 0 1-6 6H20a6 6 0 0 1-6-6Z" fill="currentColor" opacity=".12"/>
-              <path d="M36 12v12h12" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
-              <path d="M14 40V18a6 6 0 0 1 6-6h16l12 12v16a6 6 0 0 1-6 6H20a6 6 0 0 1-6-6Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
-              <path d="M32 45V29m0 0-7 7m7-7 7 7" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </div>
-          <h3 id="dropTitle"></h3>
-          <p class="muted" id="dropSub" data-i18n="drop.sub"></p>
-          <div class="drop-actions">
-            <button class="btn primary" id="btnPick" data-i18n="pick.files">选择文件</button>
-            <button class="btn" id="btnPickFolder" data-i18n="pick.folder">选择文件夹</button>
-            <button class="btn" id="btnPaste" data-i18n="pick.paste">粘贴</button>
-          </div>
-          <p class="hint" id="dropHint"></p>
-        </div>
-
-        <div class="file-panel" id="filePanel" hidden>
-          <div class="panel-head">
-            <div class="file-meta">
-              <strong id="fileCount"></strong>
-              <span class="hint-inline" id="orderHint" hidden></span>
-            </div>
-            <div class="panel-actions">
-              <button class="btn tiny" id="btnAdd" data-i18n="pick.add">添加文件</button>
-              <button class="btn tiny ghost" id="btnClearFiles" data-i18n="pick.clear">清空</button>
-            </div>
-          </div>
-          <ul id="fileList" class="file-list"></ul>
-        </div>
-
-        <div class="options" id="optionsPanel"></div>
-
-        <div class="run-row">
-          <div class="progress" id="progressBox" hidden>
-            <div class="progress-track"><div id="progressBar"></div></div>
-            <span class="muted" id="progressText"></span>
-          </div>
-          <button class="btn primary run-btn" id="btnRun" disabled></button>
-        </div>
-
-        <div class="alert error" id="errorBox" hidden></div>
-        <div class="result" id="resultBox" hidden></div>
-      </section>
-      <section class="history-detail" id="historyDetail" hidden></section>
-      <section class="html-editor" id="htmlEditor" hidden>
-        <div class="html-toolbar">
-          <div class="html-filemeta">
-            <strong id="heName"></strong>
-            <span class="he-badge" id="heBadge" data-i18n="he.badge.modified" hidden></span>
-          </div>
-          <div class="html-actions">
-            <button class="btn tiny" id="heUndo" data-i18n="he.undo">撤销</button>
-            <button class="btn tiny" id="heRedo" data-i18n="he.redo">重做</button>
-            <button class="btn tiny" id="heFit" data-i18n="he.fit">适应宽度</button>
-            <button class="btn tiny" id="heSaveAs" data-i18n="he.saveAs">另存为…</button>
-            <button class="btn primary small" id="heSave" data-i18n="he.save">保存为 HTML</button>
-          </div>
-        </div>
-        <div class="html-hint" id="heHint"></div>
-        <div class="he-script-warn" id="heScriptWarn" hidden></div>
-        <div class="html-stage" id="heStage">
-          <iframe id="heFrame" sandbox="allow-same-origin" title="HTML editor"></iframe>
-          <div class="he-selbar" id="heSelBar" hidden>
-            <button class="btn tiny" data-he="edit" data-i18n="he.edit">编辑</button>
-            <button class="btn tiny" data-he="replace" data-i18n="he.replace">替换</button>
-            <button class="btn tiny ghost" data-he="delete" data-i18n="he.delete">删除</button>
-          </div>
-          <div class="he-imgbar" id="heImgBar" hidden>
-            <button class="btn tiny" data-he="imgReplace" data-i18n="he.imgReplace">替换图片</button>
-            <button class="btn tiny" data-he="imgAlt" data-i18n="he.imgAlt">编辑 Alt</button>
-            <button class="btn tiny ghost" data-he="imgDelete" data-i18n="he.imgDelete">删除图片</button>
-          </div>
-          <div class="he-pop" id="heTextPop" hidden>
-            <textarea id="heTextInput" rows="2"></textarea>
-            <div class="he-pop-actions">
-              <button class="btn tiny" id="heTextCancel" data-i18n="he.cancel">取消</button>
-              <button class="btn tiny primary" id="heTextOk" data-i18n="he.ok">确定</button>
-            </div>
-          </div>
-          <div class="he-pop" id="heAltPop" hidden>
-            <input id="heAltInput" type="text">
-            <div class="he-pop-actions">
-              <button class="btn tiny" id="heAltCancel" data-i18n="he.cancel">取消</button>
-              <button class="btn tiny primary" id="heAltOk" data-i18n="he.ok">确定</button>
-            </div>
-          </div>
-          <div class="he-empty" id="heEmpty" hidden></div>
-        </div>
-      </section>
-  <section class="settings-page" id="settingsPage" hidden>
-    <header class="settings-head">
-      <button class="iconbtn" id="btnSettingsBack" title="返回" aria-label="返回">←</button>
-      <div class="settings-heading">
-        <h2 data-i18n="settings.title">设置</h2>
-        <p class="muted" data-i18n="settings.subtitle">更改会自动保存并立即生效。</p>
-      </div>
-    </header>
-    <div class="settings-shell">
-      <nav class="settings-nav" aria-label="Settings sections">
-        <button class="settings-tab on" data-stab="general" data-i18n="settings.tab.general">通用</button>
-        <button class="settings-tab" data-stab="about" data-i18n="settings.tab.about">关于</button>
-      </nav>
-      <div class="settings-content">
-        <section class="settings-card" data-spane="general">
-          <div class="form-row">
-            <label for="selLang" data-i18n="settings.language">界面语言</label>
-            <select id="selLang">
-              <option value="system" data-i18n="settings.lang.system">跟随系统</option>
-              <option value="zh-CN" data-i18n="settings.lang.zh">简体中文</option>
-              <option value="en-US" data-i18n="settings.lang.en">English</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <label for="selTheme" data-i18n="settings.theme">外观</label>
-            <select id="selTheme">
-              <option value="system" data-i18n="settings.theme.system">跟随系统</option>
-              <option value="light" data-i18n="settings.theme.light">浅色</option>
-              <option value="dark" data-i18n="settings.theme.dark">深色</option>
-            </select>
-          </div>
-          <div class="form-row column">
-            <label for="setOutDir" data-i18n="settings.outDir">默认输出文件夹</label>
-            <div class="inline-field">
-              <input id="setOutDir" readonly>
-              <button class="btn tiny" id="btnSetOutDir" data-i18n="settings.choose">选择</button>
-              <button class="btn tiny ghost" id="btnSetOutClear" data-i18n="out.reset">跟随默认</button>
-            </div>
-            <p class="hint" data-i18n="settings.outDir.hint"></p>
-          </div>
-        </section>
-        <section class="settings-card" data-spane="about" hidden>
-          <div class="about-head">
-            <img src="icon.png" alt="" class="about-logo">
-            <div>
-              <h4 id="aboutName">指间轻转</h4>
-              <p class="muted"><span data-i18n="about.version">版本</span> · <span id="aboutVersion"></span></p>
-            </div>
-          </div>
-          <div class="about-actions">
-            <button class="btn small" id="btnCheckUpdate" data-i18n="about.check">检查更新</button>
-            <button class="btn small" id="btnOfficial" data-i18n="about.official">青藤坊官网</button>
-            <button class="btn small" id="btnFeedback" data-i18n="about.feedback">问题反馈</button>
-          </div>
-          <div id="updateBox" class="update-box" hidden></div>
-          <div class="about-privacy">
-            <h5 data-i18n="about.privacyTitle">语言与隐私</h5>
-            <p data-i18n="about.privacy"></p>
-            <label class="usage-toggle">
-              <input type="checkbox" id="chkUsage">
-              <span data-i18n="about.usageToggle">发送匿名使用统计</span>
-            </label>
-            <p class="hint" data-i18n="about.usageHint"></p>
-            <p class="hint" id="usageLockedHint" data-i18n="about.usageLocked" hidden></p>
-          </div>
-        </section>
-      </div>
+      <main class="view" id="view" tabindex="-1" aria-live="off"></main>
     </div>
-  </section>
-
-    </main>
   </div>
 
-  <div class="modal-backdrop" id="toolPickerModal" hidden>
-    <div class="modal picker-modal" role="dialog" aria-modal="true">
-      <div class="modal-head">
-        <div class="picker-head-text">
-          <h3 id="pickerTitle" data-i18n="picker.title">新建任务</h3>
-          <p class="muted" id="pickerSub" data-i18n="picker.sub">选择要做什么，结果会留在左侧历史任务里</p>
-        </div>
-        <button class="icon-close" id="btnClosePicker" style="margin-left:auto">×</button>
+  <!-- 首启欢迎 -->
+  <div id="onboarding" class="overlay onboard" data-testid="onboarding" hidden></div>
+
+  <!-- ⌘K 搜索 -->
+  <div id="palette" class="overlay palette-overlay" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="搜索工具" id="paletteDialog">
+      <div class="palette-head">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="palette-input" data-testid="palette-input" type="text" autocomplete="off" spellcheck="false" aria-label="搜索工具" aria-controls="paletteList" aria-autocomplete="list" placeholder="搜索工具，或输入想做的事…">
+        <kbd>Esc</kbd>
       </div>
-      <div class="modal-body">
-                <nav class="tools-nav picker-nav" id="toolsNav">
-          <div class="nav-group">
-            <span class="nav-label" data-i18n="nav.images">图片工具</span>
-            <button class="tool-btn" data-tool="image-compress"><span class="ticon"></span><span data-i18n="tool.image-compress.name"></span></button>
-            <button class="tool-btn" data-tool="image-convert"><span class="ticon"></span><span data-i18n="tool.image-convert.name"></span></button>
-            <button class="tool-btn" data-tool="image-to-pdf"><span class="ticon"></span><span data-i18n="tool.image-to-pdf.name"></span></button>
-          </div>
-          <div class="nav-group">
-            <span class="nav-label" data-i18n="nav.pdfs">PDF 工具</span>
-            <button class="tool-btn" data-tool="pdf-merge"><span class="ticon"></span><span data-i18n="tool.pdf-merge.name"></span></button>
-            <button class="tool-btn" data-tool="pdf-split"><span class="ticon"></span><span data-i18n="tool.pdf-split.name"></span></button>
-            <button class="tool-btn" data-tool="pdf-to-images"><span class="ticon"></span><span data-i18n="tool.pdf-to-images.name"></span></button>
-            <button class="tool-btn" data-tool="pdf-compress"><span class="ticon"></span><span data-i18n="tool.pdf-compress.name"></span></button>
-            <button class="tool-btn" data-tool="pdf-to-word"><span class="ticon"></span><span data-i18n="tool.pdf-to-word.name"></span></button>
-          </div>
-          <div class="nav-group">
-            <span class="nav-label" data-i18n="nav.web">网页工具</span>
-            <button class="tool-btn" data-tool="html-edit"><span class="ticon"></span><span data-i18n="tool.html-edit.name"></span></button>
-          </div>
-          <div class="nav-group">
-            <span class="nav-label" data-i18n="nav.office">Office 工具</span>
-            <button class="tool-btn" data-tool="docx-compress"><span class="ticon"></span><span data-i18n="tool.docx-compress.name"></span></button>
-            <button class="tool-btn" data-tool="pptx-compress"><span class="ticon"></span><span data-i18n="tool.pptx-compress.name"></span></button>
-            <button class="tool-btn" data-tool="xlsx-compress"><span class="ticon"></span><span data-i18n="tool.xlsx-compress.name"></span></button>
-          </div>
-        </nav>
+      <div class="palette-list" id="paletteList" role="listbox" data-testid="palette-list"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> <span id="paletteHintUpDown">选择</span></span>
+        <span><kbd>↵</kbd> <span id="paletteHintEnter">打开</span></span>
+        <span><kbd>esc</kbd> <span id="paletteHintEsc">退出</span></span>
       </div>
     </div>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
-  <script type="module" src="app.js"></script>
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="dragOverlay" class="drag-overlay" hidden><div id="dragOverlayText">松手就添加</div></div>
+
+  <!-- 编辑网页（全屏专注） -->
+  <div id="htmlEditor" data-testid="html-editor" hidden></div>
+
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

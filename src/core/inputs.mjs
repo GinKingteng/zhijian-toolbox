@@ -17,6 +17,7 @@ export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
   const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth >= 0 ? opts.maxDepth : MAX_DEPTH;
   const officeExts = Array.isArray(opts.officeExts) ? opts.officeExts.map((x) => String(x).toLowerCase()) : [];
+  const wantAll = opts.wantAll === true;
   const out = [];
   let truncated = false;
 
@@ -33,7 +34,7 @@ export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
         await walk(p, depth + 1);
         if (truncated) return;
       } else if (ent.isFile()) {
-        if ((wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (officeExts.length && officeExts.includes(path.extname(p).toLowerCase()))) {
+        if (wantAll || (wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (officeExts.length && officeExts.includes(path.extname(p).toLowerCase()))) {
           if (out.length >= maxFiles) { truncated = true; return; }
           out.push(p);
         }
@@ -49,6 +50,7 @@ export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
   const officeExts = Array.isArray(opts.officeExts) ? opts.officeExts.map((x) => String(x).toLowerCase()) : [];
   const wantOffice = officeExts.length > 0;
+  const wantAll = opts.wantAll === true;
   const list = Array.isArray(files) ? files.filter((x) => typeof x === 'string' && x.trim()) : [];
   if (!list.length) throw new UserError('NO_FILES', '请先选择或拖入文件');
   const out = [];
@@ -63,13 +65,13 @@ export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
     let st;
     try { st = await fsp.stat(p); } catch { throw new UserError('FILE_NOT_FOUND', `文件不存在：${path.basename(p)}`); }
     if (st.isDirectory()) {
-      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles, officeExts });
+      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles, officeExts, wantAll });
       if (truncated) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${maxFiles} 个文件，请分批`);
       for (const f of found) add(f);
     } else if (st.isFile()) {
-      const ok = (wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (wantOffice && officeExts.includes(path.extname(p).toLowerCase()));
+      const ok = wantAll || (wantImages && isImage(p)) || (wantPdfs && isPdf(p)) || (wantOffice && officeExts.includes(path.extname(p).toLowerCase()));
       if (!ok) {
-        const hint = wantImages ? '仅支持常见图片' : wantOffice ? `仅支持 ${officeExts.join(' / ')}` : '仅支持 PDF';
+        const hint = wantAll ? '支持任意文件' : wantImages ? '仅支持常见图片' : wantOffice ? `仅支持 ${officeExts.join(' / ')}` : '仅支持 PDF';
         throw new UserError('UNSUPPORTED_FILE', `不支持的文件：${path.basename(p)}（${hint}）`);
       }
       add(p);

@@ -1,1051 +1,2761 @@
-import { makeT, resolveLang } from './i18n.js';
-import { createHtmlEditor } from './html-editor.js';
+// 指间轻转 · 界面主程序
+// 全部工具统一走 invoke('run', {taskKey, tool, files, options})；队列在界面层串行派发。
+import { STRINGS, resolveLang, makeT, l10n } from './i18n.js';
+import './html-editor.js';
 
-const $ = (s, root = document) => root.querySelector(s);
-const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
-const api = window.zhijian;
-const MAX_FILES = 300;
-
-const ICONS = {
-  'image-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M9 12h6M12 9l-3 3 3 3"/></svg>',
-  'image-convert': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13l-3-3M20 17H7l3 3"/><rect x="7" y="9" width="10" height="7" rx="1.6"/></svg>',
-  'image-to-pdf': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M8.5 16l2.2-2.7 1.8 1.8 1.5-2.2 1.7 2.6"/><circle cx="9.3" cy="10.5" r="1"/></svg>',
-  'pdf-merge': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h7l4 4v12H8z"/><path d="M15 4v4h4M5 7v13h11"/><path d="M11.5 14v4m-2-2h4"/></svg>',
-  'pdf-split': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="6" cy="17" r="2.4"/><path d="M8 8.6l11 8.4M8 15.4L19 7M12.5 12h7"/></svg>',
-  'pdf-to-images': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg>',
-  'pdf-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10v7m0 0-2.5-2.5M12 17l2.5-2.5"/></svg>',
-  'pdf-to-word': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M8.5 11h7M8.5 14h7M8.5 17h4"/></svg>',
-  'docx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 11h6M9 14h6"/><path d="M12 19v-3m0 0-1.7 1.7M12 16l1.7 1.7"/></svg>',
-  'pptx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M12 16v4M8 20h8"/><path d="M9 11l3-3 3 3M12 8v5"/></svg>',
-  'xlsx-compress': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1.8"/><path d="M4 10h16M4 15h16M9 4v16M15 4v16"/></svg>',
-  'html-edit': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7.5 13.2l-2.2 1.8 2.2 1.8M16.5 13.2l2.2 1.8-2.2 1.8M13.2 12.8l-2.4 4.4"/></svg>',
+/* ============================================================
+ * 1. 小工具函数
+ * ============================================================ */
+/* 产品标志（小尺寸） */
+const LOGO_SMALL = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/><circle cx="12" cy="12" r="2.6"/></svg>';
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LS = {
+  get(key, fallback) { try { const raw = localStorage.getItem(key); return raw == null ? fallback : JSON.parse(raw); } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
+  del(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } },
 };
+function uid(prefix = 'k') { return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`; }
+function baseName(p) { if (!p) return ''; const parts = String(p).split(/[\\/]/); return parts[parts.length - 1] || String(p); }
+function dirName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i > 0 ? s.slice(0, i) : ''; }
+function shortPath(p, max = 52) { const s = String(p || ''); return s.length <= max ? s : '…' + s.slice(-(max - 1)); }
+function uniq(arr) { const out = []; const seen = new Set(); for (const x of arr || []) { if (x == null) continue; const k = String(x); if (seen.has(k)) continue; seen.add(k); out.push(x); } return out; }
+function fmtBytes(n) {
+  const v = Number(n);
+  if (!isFinite(v) || v <= 0) return '';
+  if (v < 1024) return `${Math.round(v)} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(v < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${(v / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtClock(ts) { const d = new Date(Number(ts) || 0); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function fmtDateTime(ts) { const d = new Date(Number(ts) || 0); if (isNaN(d.getTime())) return ''; return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${fmtClock(ts)}`; }
+function dayStart(ts) { const d = new Date(Number(ts) || 0); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function relTime(ts) {
+  const v = Number(ts) || 0; const diff = Date.now() - v;
+  if (diff < 0 || diff < 60000) return t('time.now');
+  if (diff < 3600000) return t('time.minutes', { n: Math.floor(diff / 60000) });
+  if (diff < 86400000) return t('time.hours', { n: Math.floor(diff / 3600000) });
+  if (diff < 7 * 86400000) return t('time.days', { n: Math.floor(diff / 86400000) });
+  const d = new Date(v); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function settingsTime(ts) {
+  if (!ts) return t('settings.lastCheckNever');
+  if (isNaN(Number(ts))) return String(ts);
+  const d = new Date(ts); const n = new Date(); const c = fmtClock(ts);
+  if (d.toDateString() === n.toDateString()) return t('settings.timeToday', { t: c });
+  const y = new Date(n.getTime() - 86400000);
+  if (d.toDateString() === y.toDateString()) return t('settings.timeYesterday', { t: c });
+  return t('settings.timeDate', { m: d.getMonth() + 1, d: d.getDate(), t: c });
+}
+function safeUrl(u) { return /^https:\/\/(www\.)?jianqingteng\.com(\/|$)/.test(String(u || '')); }
 
-const TOOLS = {
-  'image-compress': { kind: 'images', multiple: true, order: false, defaults: { targetValue: '500', targetUnit: 'KB', outFormat: 'keep', allowResize: true } },
-  'image-convert': { kind: 'images', multiple: true, order: false, defaults: { format: 'webp', quality: '82' } },
-  'image-to-pdf': { kind: 'images', multiple: true, order: true, defaults: { filename: '', pageSize: 'auto', orientation: 'auto', marginMm: '0', quality: '86' } },
-  'pdf-merge': { kind: 'pdfs', multiple: true, order: true, defaults: { filename: '' } },
-  'pdf-split': { kind: 'pdfs', multiple: false, order: false, defaults: { mode: 'each', every: '2', ranges: '' } },
-  'pdf-to-images': { kind: 'pdfs', multiple: false, order: false, defaults: { format: 'png', dpi: '150', ranges: '' } },
-  'pdf-compress': { kind: 'pdfs', multiple: false, order: false, defaults: { preset: 'balanced' } },
-  'pdf-to-word': { kind: 'pdfs', multiple: false, order: false, defaults: { wordMode: 'layout' } },
-  'docx-compress': { kind: 'docx', multiple: true, order: false, defaults: {} },
-  'pptx-compress': { kind: 'pptx', multiple: true, order: false, defaults: {} },
-  'xlsx-compress': { kind: 'xlsx', multiple: true, order: false, defaults: {} },
-  'html-edit': { kind: 'html', multiple: false, order: false, defaults: {} },
-};
+/* ============================================================
+ * 2. 全局状态
+ * ============================================================ */
+const SITE = 'https://www.jianqingteng.com/';
+const SITE_APP = 'https://www.jianqingteng.com/qingtengfang/app/zhijian?c=zhijian';
+const SITE_FEEDBACK = 'https://www.jianqingteng.com/qingtengfang/feedback?c=zhijian';
+const SITE_PRIVACY = 'https://www.jianqingteng.com/qingtengfang/privacy?c=zhijian';
+const SITE_CHANGELOG = 'https://www.jianqingteng.com/qingtengfang/changelog?c=zhijian';
 
 const state = {
+  ready: false,
   version: '',
   platform: '',
   isMac: false,
-  settings: { lang: 'system', theme: 'system', outputDir: '' },
-  lang: 'zh-CN',
-  t: makeT('zh-CN'),
-  tool: 'image-compress',
-  files: [],
-  optMap: Object.fromEntries(Object.entries(TOOLS).map(([k, v]) => [k, { ...v.defaults }])),
-  running: false,
-  lastResult: null,
-  lastUpdate: null,
+  settings: { lang: 'system', theme: 'system', outputDir: '', usageConsent: 'unknown', onboarded: false },
+  categories: [],
+  tools: [],
+  presets: [],
+  presetMeta: LS.get('zj.presetMeta.v1', { defaults: {}, pins: [] }) || { defaults: {}, pins: [] },
+  components: [],
+  defaultOutHint: '',
+  usageLocked: false,
+  route: { name: 'workbench' },
+  routeKey: '',
+  homeFiles: [],
+  tool: { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false },
+  queue: [],
+  activeKey: null,
+  paused: false,
+  processing: false,
+  seq: 0,
   history: [],
-  view: 'new',
-  historyItem: null,
-  historyQuery: '',
+  editor: null,
+  palette: { open: false, query: '', active: 0, items: [] },
+  settingsTab: 'general',
+  historyFilter: { q: '', status: '', cat: '' },
+  presetFilter: 'all',
+  pendingFiles: null,
+  updateState: null,
+  lastChecked: LS.get('zj.lastCheck.v1', 0) || 0,
+  onboardConsent: false,
+  onboardOpen: false,
+  toolsFilter: { q: '', cat: 'all' },
+  modal: null,
+  lastFocus: null,
+  toastTimer: null,
+  readDraftCount: 0,
+  logsCount: 0,
 };
 
-function esc(v) {
-  return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-function baseName(p) {
-  const s = String(p || '');
-  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
-  return i >= 0 ? s.slice(i + 1) : s;
-}
-function dirName(p) {
-  const s = String(p || '');
-  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
-  return i > 0 ? s.slice(0, i) : s;
-}
-function fmtBytes(n) {
-  const v = Number(n) || 0;
-  if (v < 1024) return `${v} B`;
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
-  return `${(v / 1024 / 1024).toFixed(2)} MB`;
-}
-function fmtPct(before, after) {
-  if (!before || !after) return '';
-  const d = Math.round((1 - after / before) * 100);
-  if (d > 0) return `-${d}%`;
-  if (d < 0) return `+${Math.abs(d)}%`;
-  return '0%';
-}
-function formatError(err) {
-  const code = (err && err.code) || 'ERROR';
-  const key = 'error.' + code;
-  let s = state.t(key);
-  if (s === key) s = (state.lang === 'en-US' ? state.t('error.ERROR') : (err && err.message) || state.t('error.ERROR'));
-  if (err && err.detail) s += state.lang === 'en-US' ? ` (${err.detail})` : `（${err.detail}）`;
-  return s;
+let lang = 'zh-CN';
+let t = makeT('zh-CN');
+
+function refreshI18n() {
+  const want = resolveLang(state.settings.lang);
+  lang = want;
+  t = makeT(lang);
+  try { document.documentElement.lang = lang; } catch { /* ignore */ }
+  applyStatic();
+  if (state.onboardOpen) renderOnboarding();
 }
 
-let htmlEditor = null;
-
-let toastTimer = null;
-function toast(msg) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
-}
-
-function applyTheme() {
-  const pref = state.settings.theme || 'system';
-  const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-}
-
-function applyStaticI18n() {
-  const t = state.t;
+function applyStatic() {
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   document.title = t('app.name');
-  for (const el of $$('[data-i18n]')) el.textContent = t(el.getAttribute('data-i18n'));
-  for (const el of $$('[data-i18n-ph]')) el.placeholder = t(el.getAttribute('data-i18n-ph'));
-  const outInput = $('#setOutDir');
-  outInput.placeholder = t('out.auto');
-  const gear = $('#btnSettings');
-  if (gear) { gear.title = t('nav.settings'); gear.setAttribute('aria-label', t('nav.settings')); }
-  const back = $('#btnSettingsBack');
-  if (back) { back.title = t('settings.back'); back.setAttribute('aria-label', t('settings.back')); }
-}
-function applyLang() {
-  state.lang = resolveLang(state.settings.lang);
-  state.t = makeT(state.lang);
-  document.documentElement.lang = state.lang === 'en-US' ? 'en' : 'zh-CN';
-  applyStaticI18n();
-  $('#aboutName').textContent = state.t('app.name');
-  $('#aboutVersion').textContent = state.version || '—';
-  renderTool({ keepFiles: true });
-  if (htmlEditor) htmlEditor.refreshLabels();
-  renderSettingsState();
-  if (state.lastResult) renderResult(state.lastResult);
-  else if (state.lastError) showError(state.lastError);
-  renderHistory();
-  if (state.view === 'history' && state.historyItem) renderHistoryDetail(state.historyItem);
-  renderUpdateBox();
-}
-
-function curMeta() { return TOOLS[state.tool]; }
-function curOpts() { return state.optMap[state.tool]; }
-
-function updateOutbox() {
-  const t = state.t;
-  const chosen = state.settings.outputDir;
-  $('#outPath').textContent = chosen || t('out.auto');
-  $('#outPath').title = chosen || '';
-  $('#btnOutReset').hidden = !chosen;
-}
-
-function clearOutputsUI() {
-  state.lastResult = null;
-  state.lastError = null;
-  $('#errorBox').hidden = true;
-  $('#resultBox').hidden = true;
-  $('#resultBox').innerHTML = '';
-  $('#progressBox').hidden = true;
-  $('#progressBar').style.width = '0%';
-}
-
-function renderFiles() {
-  const meta = curMeta();
-  const t = state.t;
-  const list = $('#fileList');
-  const showDrop = state.files.length === 0;
-  $('#drop').hidden = !showDrop;
-  $('#filePanel').hidden = showDrop;
-  $('#btnPickFolder').hidden = !meta.multiple;
-  $('#fileCount').textContent = t(state.lang === 'en-US' && state.files.length === 1 ? 'files.countOne' : 'files.count', { n: state.files.length });
-  $('#orderHint').hidden = !meta.order;
-  $('#orderHint').textContent = t('files.order');
-  if (!showDrop) {
-    list.innerHTML = state.files.map((p, i) => `
-      <li class="file-item" data-idx="${i}">
-        <span class="file-idx">${i + 1}</span>
-        <div class="file-body">
-          <div class="file-name" title="${esc(p)}">${esc(baseName(p))}</div>
-          <div class="file-path" title="${esc(p)}">${esc(dirName(p))}</div>
-        </div>
-        <div class="file-actions">
-          ${meta.order ? `<button class="icon-btn" data-act="up" title="${esc(t('pick.up'))}" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button class="icon-btn" data-act="down" title="${esc(t('pick.down'))}" ${i === state.files.length - 1 ? 'disabled' : ''}>↓</button>` : ''}
-          <button class="icon-btn" data-act="remove" title="${esc(t('pick.remove'))}">✕</button>
-        </div>
-      </li>`).join('');
-  } else {
-    list.innerHTML = '';
-  }
-  updateRunButton();
-}
-
-function updateRunButton() {
-  const meta = curMeta();
-  const need = state.tool === 'pdf-merge' ? 2 : 1;
-  $('#btnRun').textContent = state.running ? state.t('run.working') : state.t('run.start');
-  $('#btnRun').disabled = state.running || state.files.length < need;
-  $('#btnPick').disabled = state.running;
-  $('#btnAdd').disabled = state.running;
-  $('#btnClearFiles').disabled = state.running;
-  $('#btnRun').classList.toggle('loading', state.running);
-}
-
-function renderTool({ keepFiles = false } = {}) {
-  const t = state.t;
-  const meta = curMeta();
-  for (const b of $$('.tool-btn')) {
-    b.classList.toggle('on', b.dataset.tool === state.tool);
-    const ic = $('.ticon', b);
-    if (ic) ic.innerHTML = ICONS[b.dataset.tool] || '';
-  }
-  $('#toolTitle').textContent = t(`tool.${state.tool}.name`);
-  $('#toolDesc').textContent = t(`tool.${state.tool}.desc`);
-  $('#dropTitle').textContent = t(`drop.title.${meta.kind}`);
-  $('#dropHint').textContent = t(`drop.hint.${meta.kind}`) + (meta.kind === 'pdfs' && !meta.multiple ? ` · ${t('drop.hint.one')}` : '');
-  const isHtml = meta.kind === 'html';
-  $('#btnRun').hidden = isHtml;
-  $('#outbox').hidden = isHtml || state.view !== 'new';
-  if (!keepFiles) {
-    state.files = [];
-    clearOutputsUI();
-  }
-  renderOptions();
-  renderFiles();
-  updateOutbox();
-}
-
-function optionField(labelKey, controlHtml, full = false) {
-  return `<div class="opt-field${full ? ' full' : ''}"><label>${esc(state.t(labelKey))}</label>${controlHtml}</div>`;
-}
-function selectHtml(opt, opts) {
-  const ctx = state.t;
-  return `<select data-opt="${opt}">${opts.map(([v, key]) => `<option value="${esc(v)}" ${String(curOpts()[opt]) === v ? 'selected' : ''}>${esc(ctx(key))}</option>`).join('')}</select>`;
-}
-function inputHtml(opt, type, attrs = '') {
-  return `<input type="${type}" data-opt="${opt}" value="${esc(curOpts()[opt] ?? '')}" ${attrs}>`;
-}
-function renderOptions() {
-  const t = state.t;
-  const o = curOpts();
-  if (curMeta().kind === 'html') { $('#optionsPanel').innerHTML = ''; $('#optionsPanel').hidden = true; return; }
-  $('#optionsPanel').hidden = false;
-  let html = '<div class="opt-grid">';
-  if (state.tool === 'image-compress') {
-    html += optionField('opt.target', `<div class="opt-control">${inputHtml('targetValue', 'number', 'min="1" step="any"')}
-      ${selectHtml('targetUnit', [['KB', 'opt.unit.kb'], ['MB', 'opt.unit.mb']])}</div>`);
-    html += optionField('opt.outFormat', selectHtml('outFormat', [['keep', 'opt.keep'], ['jpeg', 'opt.jpeg'], ['png', 'opt.png'], ['webp', 'opt.webp']]));
-    html += `<div class="opt-field full">
-      <label class="check-line"><input type="checkbox" data-opt="allowResize" ${o.allowResize ? 'checked' : ''}><span>${esc(t('opt.allowResize'))}</span></label>
-      <p class="hint">${esc(t('opt.allowResize.hint'))}</p>
-    </div>`;
-  } else if (state.tool === 'image-convert') {
-    html += optionField('opt.format', selectHtml('format', [['jpeg', 'opt.jpeg'], ['png', 'opt.png'], ['webp', 'opt.webp']]));
-    html += optionField('opt.quality', inputHtml('quality', 'number', 'min="40" max="100" step="1"'));
-  } else if (state.tool === 'image-to-pdf') {
-    html += optionField('opt.filename', inputHtml('filename', 'text', `placeholder="${esc(t('default.imagePdfName'))}"`));
-    html += optionField('opt.pageSize', selectHtml('pageSize', [['auto', 'opt.auto'], ['a4', 'opt.a4']]));
-    html += optionField('opt.orientation', selectHtml('orientation', [['auto', 'opt.autoOrient'], ['portrait', 'opt.portrait'], ['landscape', 'opt.landscape']]));
-    html += optionField('opt.margin', inputHtml('marginMm', 'number', 'min="0" max="40" step="1"'));
-    html += optionField('opt.quality', inputHtml('quality', 'number', 'min="40" max="100" step="1"'));
-  } else if (state.tool === 'pdf-merge') {
-    html += optionField('opt.filename', inputHtml('filename', 'text', `placeholder="${esc(t('default.pdfMergeName'))}"`), true);
-  } else if (state.tool === 'pdf-split') {
-    html += optionField('opt.splitMode', selectHtml('mode', [['each', 'opt.mode.each'], ['every', 'opt.mode.every'], ['ranges', 'opt.mode.ranges']]), true);
-    html += `<div class="opt-field" data-show-if="mode=every"><label>${esc(t('opt.every'))}</label>${inputHtml('every', 'number', 'min="1" step="1"')}</div>`;
-    html += `<div class="opt-field full" data-show-if="mode=ranges"><label>${esc(t('opt.ranges'))}</label>${inputHtml('ranges', 'text', `placeholder="${esc(t('opt.ranges.ph'))}"`)}</div>`;
-    html += `<p class="opt-note">${esc(t('opt.rangeNote'))}</p>`;
-  } else if (state.tool === 'pdf-to-images') {
-    html += optionField('opt.format', selectHtml('format', [['png', 'opt.png'], ['jpeg', 'opt.jpeg']]));
-    html += optionField('opt.dpi', selectHtml('dpi', [['72', '72 DPI'], ['96', '96 DPI'], ['150', '150 DPI'], ['200', '200 DPI'], ['300', '300 DPI']]));
-    html += `<div class="opt-field full"><label>${esc(t('opt.ranges'))}</label>${inputHtml('ranges', 'text', `placeholder="${esc(t('opt.ranges.ph'))}"`)}<p class="hint">${esc(t('opt.rangeNote'))}</p></div>`;
-  } else if (state.tool === 'pdf-compress') {
-    html += optionField('opt.preset', selectHtml('preset', [['light', 'opt.preset.light'], ['balanced', 'opt.preset.balanced'], ['small', 'opt.preset.small'], ['strong', 'opt.preset.strong']]), true);
-    html += `<p class="opt-note">${esc(t('opt.pdfNote'))}</p>`;
-  } else if (state.tool === 'pdf-to-word') {
-    html += optionField('opt.wordMode', selectHtml('wordMode', [['layout', 'opt.wordMode.layout'], ['editable', 'opt.wordMode.editable']]), true);
-    html += `<p class="opt-note">${esc(t(o.wordMode === 'editable' ? 'opt.wordNote.editable' : 'opt.wordNote.layout'))}</p>`;
-  } else if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(state.tool)) {
-    html += `<p class="opt-note">${esc(t('opt.officeNote'))}</p>`;
-  }
-  html += '</div>';
-  $('#optionsPanel').innerHTML = html;
-  syncOptionVisibility();
-}
-function syncOptionVisibility() {
-  const mode = curOpts().mode;
-  for (const el of $$('[data-show-if]', $('#optionsPanel'))) {
-    const [k, v] = el.getAttribute('data-show-if').split('=');
-    el.hidden = !(k === 'mode' && mode === v);
-  }
-}
-
-async function addPaths(paths) {
-  const meta = curMeta();
-  const kind = meta.kind;
-  const clean = paths.filter((p) => typeof p === 'string' && p);
-  if (!clean.length) return;
-  if (kind === 'html') {
-    const r = await api.invoke('expand', { kind, paths: clean });
-    if (!r.ok) { showError(r.error); return; }
-    const incoming = r.data || [];
-    if (!incoming.length) { showError({ code: 'BAD_HTML' }); return; }
-    state.files = [incoming[0]];
-    clearOutputsUI();
-    renderFiles();
-    await htmlEditor.open(incoming[0]);
-    return;
-  }
-  const r = await api.invoke('expand', { kind, paths: clean });
-  if (!r.ok) { showError(r.error); return; }
-  let incoming = r.data || [];
-  if (!meta.multiple) incoming = incoming.slice(0, 1);
-  if (meta.multiple) {
-    let next = [...state.files];
-    for (const p of incoming) if (!next.includes(p)) next.push(p);
-    if (next.length > MAX_FILES) { showError({ code: 'TOO_MANY_FILES' }); return; }
-    state.files = next;
-  } else {
-    state.files = incoming;
-  }
-  clearOutputsUI();
-  renderFiles();
-}
-async function pickFiles() {
-  const meta = curMeta();
-  const r = await api.invoke('choose-files', { kind: meta.kind, multiple: meta.multiple });
-  if (!r.ok) { showError(r.error); return; }
-  const paths = r.data || [];
-  if (!paths.length) return;
-  await addPaths(paths);
-}
-async function pickFolder() {
-  const meta = curMeta();
-  if (!meta.multiple) return;
-  const r = await api.invoke('choose-folder', { title: state.t('pick.folder') });
-  if (!r.ok) { showError(r.error); return; }
-  if (!r.data) return;
-  await addPaths([r.data]);
-}
-
-function showError(err) {
-  state.lastError = err || { code: 'ERROR' };
-  const box = $('#errorBox');
-  const sep = state.lang === 'en-US' ? ': ' : '：';
-  box.textContent = `${state.t('run.error')}${sep}${formatError(state.lastError)}`;
-  box.hidden = false;
-  $('#resultBox').hidden = true;
-}
-
-function collectRunOptions() {
-  const t = state.t;
-  const o = curOpts();
-  const tool = state.tool;
-  if (tool === 'image-compress') {
-    const val = Number(o.targetValue);
-    if (!Number.isFinite(val) || val <= 0) throw { code: 'BAD_TARGET' };
-    const unit = o.targetUnit === 'MB' ? 1024 * 1024 : 1024;
-    return { targetBytes: Math.round(val * unit), outFormat: o.outFormat, allowResize: !!o.allowResize, outDir: state.settings.outputDir || '' };
-  }
-  if (tool === 'image-convert') return { format: o.format, quality: Number(o.quality), outDir: state.settings.outputDir || '' };
-  if (tool === 'image-to-pdf') return {
-    filename: String(o.filename || '').trim() || t('default.imagePdfName'),
-    pageSize: o.pageSize, orientation: o.orientation, marginMm: Number(o.marginMm), quality: Number(o.quality), outDir: state.settings.outputDir || '',
+  set('brandName', t('app.name'));
+  set('brandTag', t('app.tagline'));
+  set('newTaskLabel', t('nav.new'));
+  const navMap = {
+    'nav-workbench': 'nav.workbench', 'nav-tools': 'nav.tools', 'nav-queue': 'nav.queue',
+    'nav-history': 'nav.history', 'nav-presets': 'nav.presets', 'nav-settings': 'nav.settings',
   };
-  if (tool === 'pdf-merge') return { filename: String(o.filename || '').trim() || t('default.pdfMergeName'), outDir: state.settings.outputDir || '' };
-  if (tool === 'pdf-split') return { mode: o.mode, every: Number(o.every), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
-  if (tool === 'pdf-to-images') return { format: o.format, dpi: Number(o.dpi), ranges: String(o.ranges || ''), outDir: state.settings.outputDir || '' };
-  if (tool === 'pdf-compress') return { preset: o.preset, outDir: state.settings.outputDir || '' };
-  if (tool === 'pdf-to-word') return { mode: o.wordMode === 'editable' ? 'editable' : 'layout', outDir: state.settings.outputDir || '' };
-  if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(tool)) return { outDir: state.settings.outputDir || '' };
-  return {};
-}
-
-function handleProgress(info) {
-  if (!state.running || !info) return;
-  const box = $('#progressBox');
-  box.hidden = false;
-  const cur = Number(info.current) || 0;
-  const total = Number(info.total) || state.files.length || 1;
-  const pct = Math.max(0, Math.min(100, Math.round((cur / total) * 100)));
-  $('#progressBar').style.width = pct + '%';
-  $('#progressText').textContent = state.t('run.progress', { current: cur, total, file: info.file || '' });
-}
-
-async function runTool() {
-  if (state.running) return;
-  if (!state.files.length) { toast(state.t('run.empty')); return; }
-  const meta = curMeta();
-  if (state.tool === 'pdf-merge' && state.files.length < 2) { showError({ code: 'NEED_TWO' }); return; }
-  let options;
-  try {
-    options = collectRunOptions();
-  } catch (e) {
-    showError(e && e.code ? e : { code: 'ERROR', message: String(e) });
-    return;
+  for (const [id, key] of Object.entries(navMap)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const label = el.querySelector('.nav-label');
+    if (label) label.textContent = t(key);
+    el.title = t(key);
+    el.setAttribute('aria-label', t(key));
   }
-  state.running = true;
-  clearOutputsUI();
-  $('#errorBox').hidden = true;
-  $('#resultBox').hidden = true;
-  $('#progressBox').hidden = false;
-  $('#progressBar').style.width = '0%';
-  $('#progressText').textContent = state.t('run.progress', { current: 0, total: state.files.length, file: '' });
-  updateRunButton();
-  try {
-    const r = await api.invoke('run', { tool: state.tool, files: state.files, options });
-    state.running = false;
-    updateRunButton();
-    if (!r.ok) {
-      $('#progressBox').hidden = true;
-      showError(r.error || { code: 'ERROR' });
-      $('#errorBox').scrollIntoView({ block: 'nearest' });
-      return;
-    }
-    $('#progressBox').hidden = true;
-    state.lastResult = r.data;
-    state.lastError = null;
-    renderResult(r.data);
-    loadHistory();
-    $('#resultBox').scrollIntoView({ block: 'nearest' });
-  } catch (e) {
-    state.running = false;
-    updateRunButton();
-    $('#progressBox').hidden = true;
-    showError({ code: 'ERROR', detail: String(e && e.message || e) });
+  const newBtn = document.getElementById('nav-new-task');
+  if (newBtn) { newBtn.title = t('nav.new'); newBtn.setAttribute('aria-label', t('nav.new')); }
+  set('sidebarLocal', t('nav.local'));
+  set('topSearchText', t('top.search'));
+  const tsBtn = document.getElementById('topSearch');
+  if (tsBtn) tsBtn.setAttribute('aria-label', t('top.searchLabel'));
+  const kbd = document.getElementById('topSearchKbd');
+  if (kbd) kbd.textContent = state.isMac ? '⌘K' : 'Ctrl K';
+  const tt = document.getElementById('theme-toggle');
+  if (tt) { tt.setAttribute('aria-label', t('top.theme')); tt.title = t('top.theme'); }
+  set('paletteHintUpDown', t('palette.updown'));
+  set('paletteHintEnter', t('palette.enter'));
+  set('paletteHintEsc', t('palette.esc'));
+  set('dragOverlayText', t('drop.overlay'));
+  const pi = document.getElementById('palette-input');
+  if (pi) { pi.placeholder = t('palette.placeholder'); pi.setAttribute('aria-label', t('palette.placeholder')); }
+  const pd = document.getElementById('paletteDialog');
+  if (pd) pd.setAttribute('aria-label', t('palette.placeholder'));
+  const sw = document.querySelector('.sidebar-privacy');
+  if (sw) sw.title = t('nav.local');
+  set('sidebarVersion', state.version ? t('foot.version', { v: state.version }) : '');
+}
+
+/* 主题 */
+function systemDark() { try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch { return false; } }
+function effectiveTheme() { const pref = state.settings.theme || 'system'; return pref === 'dark' || (pref === 'system' && systemDark()) ? 'dark' : 'light'; }
+function applyTheme() { try { document.documentElement.dataset.theme = effectiveTheme(); } catch { /* ignore */ } }
+try {
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  if (mq && mq.addEventListener) mq.addEventListener('change', () => { if ((state.settings.theme || 'system') === 'system') applyTheme(); });
+} catch { /* ignore */ }
+
+function applySettings(next) {
+  if (!next || typeof next !== 'object') return;
+  state.settings = { ...state.settings, ...next };
+  hideOnboardingIfDone();
+  applyTheme();
+  refreshI18n();
+  updateChrome();
+}
+
+function hideOnboardingIfDone() {
+  if (state.settings.onboarded && state.onboardOpen) {
+    state.onboardOpen = false;
+    const ob = document.getElementById('onboarding');
+    if (ob) { ob.hidden = true; ob.innerHTML = ''; }
   }
 }
 
-function pagesLabel(n) {
-  if (state.lang === 'en-US') return `${n} ${Number(n) === 1 ? 'page' : 'pages'}`;
-  return `${n} ${state.t('run.pages')}`;
+/* 调用主进程 */
+async function call(action, payload = {}) {
+  const api = window.zhijian;
+  if (!api || typeof api.invoke !== 'function') {
+    const e = new Error(t('err.bridge')); e.code = 'BRIDGE'; throw e;
+  }
+  let res;
+  try { res = await api.invoke(action, payload); }
+  catch (err) { res = { ok: false, error: { code: 'IPC', message: err && err.message ? String(err.message) : String(err) } }; }
+  if (res && res.ok === true) return res.data;
+  const raw = res && res.error;
+  const e = new Error(typeof raw === 'string' ? raw : ((raw && raw.message) || ''));
+  e.code = (raw && raw.code) || 'GENERIC';
+  e.detail = (raw && raw.detail) || '';
+  throw e;
 }
 
-function outputRowsOf(data) {
-  const r = data.result || {};
-  const out = [];
-  const fails = [];
-  const key = data.tool;
-  if (key === 'pdf-merge' || key === 'image-to-pdf') {
-    if (r.output) {
-      const parts = [pagesLabel(r.pageCount)];
-      if (r.pageCount) parts.unshift(fmtBytes(r.size));
-      out.push({ path: r.output, meta: parts.join(' · ') });
-    }
-  } else if (Array.isArray(r.items)) {
-    for (const it of r.items) {
-      if (it && it.ok) {
-        const meta = [];
-        if (Number.isFinite(it.newBytes)) meta.push(fmtBytes(it.newBytes));
-        if (Number.isFinite(it.originalBytes) && Number.isFinite(it.newBytes)) {
-          const pct = fmtPct(it.originalBytes, it.newBytes);
-          if (pct) meta.push(pct);
-        }
-        if (it.note === 'kept') meta.push(state.t('run.note.kept'));
-        if (it.note === 'officeAlreadyTight') meta.push(state.t('run.note.tight'));
-        if (it.width && it.height) meta.push(`${it.width}×${it.height}`);
-        out.push({ path: it.output, meta: meta.join(' · ') });
-      } else if (it) {
-        fails.push(`${baseName(it.input || '')}${state.lang === 'en-US' ? ': ' : '：'}${state.t('error.' + (it.code || 'ERROR')) === 'error.' + (it.code || 'ERROR') ? (it.error || it.message || '') : state.t('error.' + (it.code || 'ERROR'))}`);
-      }
-    }
-  } else if (Array.isArray(r.files)) {
-    for (const f of r.files) out.push({ path: f.output, meta: `${f.from}-${f.to} · ${fmtBytes(f.size)} · ${pagesLabel(f.pages)}` });
-  } else if (Array.isArray(r.images)) {
-    for (const im of r.images) out.push({ path: im.output, meta: `p${im.page} · ${fmtBytes(im.size)}` });
-    if (r.folder) out.push({ path: r.folder, meta: state.t('run.folder') });
-  } else if (key === 'pdf-compress' && r.output) {
-    const meta = [fmtBytes(r.newBytes)];
-    if (Number.isFinite(r.savedBytes)) meta.push(`${state.t('run.saved')} ${fmtBytes(r.savedBytes)}`);
-    if (r.method) meta.push(state.t(`run.method.${r.method}`) || r.method);
-    out.push({ path: r.output, meta: meta.join(' · ') });
-  } else if (key === 'pdf-to-word' && r.output) {
-    const meta = [];
-    if (r.size) meta.push(fmtBytes(r.size));
-    if (Number.isFinite(r.pages)) meta.push(pagesLabel(r.pages));
-    out.push({ path: r.output, meta: meta.join(' · ') });
-  } else if (r.output) {
-    out.push({ path: r.output, meta: r.size ? fmtBytes(r.size) : '' });
-  }
-  return { out, fails };
+/* ============================================================
+ * 3. 轻提示 / 弹窗
+ * ============================================================ */
+function toast(msg, action) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  if (!msg) { el.hidden = true; return; }
+  el.innerHTML = `<span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" data-act="toast-action">${esc(action.label)}</button>` : ''}`;
+  el.hidden = false;
+  state.toastAction = (action && action.fn) || null;
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { el.hidden = true; state.toastAction = null; }, 4600);
 }
 
-function renderResult(data) {
-  const t = state.t;
-  const { out, fails } = outputRowsOf(data);
-  const extra = data.failed ? t('run.failedPart', { n: data.failed }) : '';
-  const summary = state.lang === 'en-US'
-    ? `${data.total} ${data.total === 1 ? 'file' : 'files'}, ${data.outputs.length} ${data.outputs.length === 1 ? 'output' : 'outputs'}${extra}`
-    : t('run.summary', { n: data.total, out: data.outputs.length, extra });
-  const rows = out.map((it, i) => `
-    <div class="result-item" data-idx="${i}">
-      <div class="result-name" title="${esc(it.path)}">${esc(baseName(it.path))}</div>
-      <div class="result-meta">${esc(it.meta || '')}</div>
-      <div class="result-actions">
-        <button class="btn tiny" data-open="${esc(it.path)}">${esc(t('run.open'))}</button>
-        <button class="btn tiny ghost" data-reveal="${esc(it.path)}">${esc(t('run.reveal'))}</button>
-      </div>
-    </div>`).join('');
-  const failHtml = fails.length ? `<div class="result-fail">${esc(t('run.failureItem'))}：${esc(fails.join('；'))}</div>` : '';
-  const notesHtml = (Array.isArray(data.notes) ? data.notes : []).map((w) => {
-    if (!w || typeof w !== 'object') return '';
-    const key = 'run.warn.' + w.code;
-    const msg = t(key, { page: w.page, count: w.count });
-    return msg === key ? '' : `<div class="result-note">${esc(msg)}</div>`;
-  }).join('');
-  $('#resultBox').innerHTML = `
-    <div class="result-head">
-      <h3>${esc(t('run.done'))}</h3>
-      <span class="sum">${esc(summary)}</span>
-    </div>
-    <div class="result-section-title">${esc(t('run.outputTitle'))}</div>
-    <div class="result-list">${rows}</div>
-    ${failHtml}
-    ${notesHtml}
-    <div class="result-foot">
-      <button class="btn small" data-reveal="${esc(data.outDir)}">${esc(t('run.openFolder'))}</button>
-    </div>`;
-  $('#resultBox').hidden = false;
+function focusables(container) {
+  if (!container) return [];
+  return $$('button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', container)
+    .filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+function trapTab(e, container) {
+  const f = focusables(container);
+  if (!f.length) { e.preventDefault(); return; }
+  const first = f[0]; const last = f[f.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey) { if (active === first || !container.contains(active)) { e.preventDefault(); last.focus(); } }
+  else if (active === last) { e.preventDefault(); first.focus(); }
 }
 
-function historyView(h) {
-  const t = state.t;
-  const toolName = t(`tool.${h.tool}.name`) === `tool.${h.tool}.name` ? (h.tool || '') : t(`tool.${h.tool}.name`);
-  const time = (() => { try { return new Date(h.createdAt).toLocaleString(state.lang === 'en-US' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } })();
-  let histTitle = h.title || '';
-  if (h.tool === 'pdf-merge' && Number.isFinite(h.inputCount)) histTitle = t('history.mergeTitle', { n: h.inputCount });
-  if (h.tool === 'pdf-to-word') histTitle = state.lang === 'en-US' ? `${h.base || h.title || ''} → Word` : `${h.base || h.title || ''} 转 Word`;
-  if (['docx-compress', 'pptx-compress', 'xlsx-compress'].includes(h.tool)) histTitle = toolName;
-  if (h.tool === 'image-to-pdf' && Number.isFinite(h.inputCount)) {
-    histTitle = state.lang === 'en-US'
-      ? `${h.inputCount} ${h.inputCount === 1 ? 'image' : 'images'} to PDF`
-      : t('history.img2pdfTitle', { n: h.inputCount });
-  }
-  let histSummary = h.summary || '';
-  if (Number.isFinite(h.inputCount) && Number.isFinite(h.outputCount)) {
-    if (state.lang === 'en-US') {
-      histSummary = `${h.inputCount} ${h.inputCount === 1 ? 'file' : 'files'} · ${h.outputCount} ${h.outputCount === 1 ? 'output' : 'outputs'}`;
-      if (h.failed) histSummary += ` · ${h.failed} failed`;
-    } else {
-      histSummary = t('history.summary', { files: h.inputCount, out: h.outputCount });
-      if (h.failed) histSummary += t('history.failed', { n: h.failed });
-    }
-  }
-  return { toolName, time, title: histTitle, summary: histSummary };
+function openModal(cfg) {
+  state.lastFocus = document.activeElement;
+  state.modal = cfg;
+  renderModal();
+  const root = document.getElementById('modalRoot');
+  const target = root && (root.querySelector('[data-autofocus]') || root.querySelector('input, select, textarea') || root.querySelector('.modal-foot .btn-primary') || root.querySelector('.modal'));
+  if (target && target.focus) setTimeout(() => { try { target.focus(); } catch { /* ignore */ } }, 30);
+}
+function closeModal() {
+  if (!state.modal) return;
+  const m = state.modal;
+  state.modal = null;
+  const root = document.getElementById('modalRoot');
+  if (root) root.innerHTML = '';
+  const lf = state.lastFocus;
+  state.lastFocus = null;
+  if (m && typeof m.onClose === 'function') { try { m.onClose(); } catch { /* ignore */ } }
+  if (lf && document.contains(lf) && lf.focus) { try { lf.focus(); } catch { /* ignore */ } }
+}
+function renderModal() {
+  const root = document.getElementById('modalRoot');
+  if (!root) return;
+  const m = state.modal;
+  if (!m) { root.innerHTML = ''; return; }
+  const actions = (m.actions || []).map((a, i) => `<button type="button" class="btn ${a.cls || ''}" data-act="modal-action" data-idx="${i}" ${a.id ? `id="${esc(a.id)}" data-testid="${esc(a.id)}"` : ''} ${a.disabled ? 'disabled' : ''}>${esc(a.label)}</button>`).join('');
+  root.innerHTML = `<div class="modal-backdrop" data-act="modal-backdrop">
+    <div class="modal ${m.wide ? 'is-wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div class="modal-head"><h2 id="modalTitle">${esc(m.title || '')}</h2><button type="button" class="icon-btn" data-act="modal-close" aria-label="${esc(t('common.close'))}">✕</button></div>
+      <div class="modal-body">${m.body || ''}</div>
+      ${actions ? `<div class="modal-foot">${m.footNote ? `<span class="muted small">${m.footNote}</span><span class="spacer"></span>` : ''}${actions}</div>` : ''}
+    </div></div>`;
+  const dlg = root.querySelector('.modal');
+  if (dlg && m.dom && typeof m.dom === 'function') m.dom(dlg);
 }
 
-function renderHistory() {
-  const t = state.t;
-  const body = $('#historyBody');
-  const count = $('#historyCount');
-  if (count) count.textContent = String(state.history.length);
-  if (!state.history.length) {
-    body.innerHTML = `<div class="history-empty">${esc(t('history.empty'))}</div>`;
-    return;
-  }
-  const q = String(state.historyQuery || '').trim().toLowerCase();
-  const list = state.history.filter((h) => {
-    if (!q) return true;
-    const v = historyView(h);
-    return `${v.toolName} ${v.title} ${v.summary}`.toLowerCase().includes(q);
+function confirmModal({ title, body, confirmText, cancelText, danger = false, onConfirm, after }) {
+  openModal({
+    title,
+    body: `<p>${esc(body || '')}</p>`,
+    actions: [
+      { label: cancelText || t('common.cancel'), cls: 'btn-ghost', id: 'modal-cancel', onClick: () => closeModal() },
+      {
+        label: confirmText || t('common.confirm'), cls: danger ? 'btn-danger-solid' : 'btn-primary', id: 'modal-confirm',
+        onClick: async () => {
+          closeModal();
+          try { await onConfirm && await onConfirm(); } catch (err) { toast(errMsg(err)); }
+          if (after) after();
+        },
+      },
+    ],
   });
-  if (!list.length) {
-    body.innerHTML = `<div class="history-empty">${esc(t('history.emptySearch'))}</div>`;
-    return;
+}
+
+function promptModal({ title, label, value = '', placeholder = '', confirmText, hint = '', validate, maxlength = 80 }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; resolve(v); };
+    const submit = () => {
+      const input = document.getElementById('prompt-input');
+      const raw = input ? input.value.trim() : '';
+      const err = validate ? validate(raw) : '';
+      if (err) { const box = document.getElementById('prompt-error'); if (box) { box.textContent = err; box.hidden = false; } return; }
+      settled = true;
+      closeModal();
+      resolve(raw);
+    };
+    openModal({
+      title,
+      body: `<div><label for="prompt-input" class="small muted">${esc(label || '')}</label>
+        <input type="text" id="prompt-input" class="modal-input" data-autofocus maxlength="${Number(maxlength) > 0 ? Number(maxlength) : 80}" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off">
+        <div id="prompt-error" class="note note-danger" style="margin-top:8px" hidden></div>
+        ${hint ? `<div class="small muted" style="margin-top:6px">${esc(hint)}</div>` : ''}</div>`,
+      actions: [
+        { label: t('common.cancel'), cls: 'btn-ghost', id: 'modal-cancel', onClick: () => { closeModal(); finish(null); } },
+        { label: confirmText || t('common.confirm'), cls: 'btn-primary', id: 'modal-confirm', onClick: submit },
+      ],
+      onEnter: submit,
+      onClose: () => finish(null),
+    });
+  });
+}
+
+/* ============================================================
+ * 4. 工具 / 历史 / 预设 辅助
+ * ============================================================ */
+const toolById = (id) => state.tools.find((x) => x.id === id) || null;
+const catById = (id) => state.categories.find((x) => x.id === id) || null;
+const toolName = (tool) => l10n(tool && (tool.name || {}), lang) || (tool && tool.id) || '';
+const toolDesc = (tool) => {
+  let d = l10n(tool && (tool.desc || tool.d || {}), lang);
+  if (lang === 'zh-CN') d = String(d || '').replace(/HTML\s*文件/g, '网页文件').replace(/HTML/g, '网页');
+  return d;
+};
+const catName = (cat) => l10n(cat && (cat.name || {}), lang);
+const catTools = (catId) => state.tools.filter((x) => x.cat === catId);
+
+function defaultsFor(tool) {
+  const o = {};
+  for (const opt of (tool && tool.options) || []) {
+    let v = opt.default;
+    if (v === undefined || v === null) {
+      if (opt.type === 'switch') v = false;
+      else if (opt.type === 'number') v = opt.min != null ? opt.min : 0;
+      else if (opt.type === 'select') v = (opt.choices && opt.choices[0] && opt.choices[0].value) || '';
+      else v = '';
+    }
+    o[opt.key] = v;
   }
-  body.innerHTML = list.map((h) => {
-    const v = historyView(h);
-    const on = state.view === 'history' && state.historyItem && state.historyItem.id === h.id;
-    return `<button type="button" class="hist-item${on ? ' on' : ''}" data-hist-id="${esc(h.id)}">
-      <div class="hist-head"><span class="hist-tool">${esc(v.toolName)}</span><span class="hist-time">${esc(v.time)}</span></div>
-      <div class="hist-title" title="${esc(v.title)}">${esc(v.title)}</div>
-      <div class="hist-sum">${esc(v.summary)}</div>
-    </button>`;
+  return o;
+}
+function normalizeOptions(tool, options) {
+  const out = {};
+  for (const opt of tool.options || []) {
+    let v = options ? options[opt.key] : undefined;
+    if (v === undefined) continue;
+    if (opt.type === 'switch') v = !!v;
+    else if (opt.type === 'number') {
+      let n = Number(v);
+      if (!isFinite(n) || v === '' || v === null) n = opt.default != null ? Number(opt.default) : 0;
+      if (opt.min != null && n < opt.min) n = Number(opt.min);
+      if (opt.max != null && n > opt.max) n = Number(opt.max);
+      v = n;
+    } else v = String(v == null ? '' : v);
+    out[opt.key] = v;
+  }
+  return out;
+}
+function optionValueText(tool, key, value) {
+  const opt = (tool.options || []).find((o) => o.key === key);
+  if (!opt) return `${key}: ${value}`;
+  const label = l10n(opt.label || {}, lang) || key;
+  if (opt.type === 'switch') return `${label}: ${value ? (lang === 'zh-CN' ? '开' : 'On') : (lang === 'zh-CN' ? '关' : 'Off')}`;
+  if (opt.type === 'select') {
+    const c = (opt.choices || []).find((x) => String(x.value) === String(value));
+    if (c) return `${label}: ${l10n(c, lang) || c.value}`;
+  }
+  const v = String(value == null ? '' : value);
+  return `${label}: ${v.length > 28 ? v.slice(0, 27) + '…' : v}`;
+}
+
+function historySort(list) { return (list || []).slice().sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)); }
+function upsertHistory(item) {
+  if (!item || !item.id) return;
+  state.history = [item, ...state.history.filter((h) => h.id !== item.id)];
+  if (state.history.length > 500) state.history.length = 500;
+}
+async function reloadHistory() {
+  try { const d = await call('history-list'); const list = Array.isArray(d) ? d : (d && Array.isArray(d.items) ? d.items : []); state.history = historySort(list); } catch { /* keep previous */ }
+}
+function historyStatusClass(st) { return st === 'success' || st === 'done' ? 'ok' : st === 'partial' ? 'warn' : st === 'failed' ? 'bad' : 'muted'; }
+function historyStatusKey(st) { return st === 'success' || st === 'done' ? 'status.success' : st === 'partial' ? 'status.partial' : st === 'failed' ? 'status.failed' : st === 'cancelled' ? 'status.cancelled' : 'status.done'; }
+function historyStatusIcon(st) { return st === 'success' || st === 'done' ? '✓' : st === 'partial' ? '!' : st === 'failed' ? '✕' : '◷'; }
+function historySearchText(h) {
+  const tool = toolById(h.tool); const parts = [h.tool, tool ? tool.name.zh : '', tool ? tool.name.en : '', tool ? tool.id : '', h.title, h.base, h.summary, ...(Array.isArray(h.inputs) ? h.inputs : []), ...(h.outputs || [])];
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+function fmtDuration(ms) { const v = Number(ms) || 0; if (v < 1000) return `${Math.max(0, Math.round(v))} ms`; if (v < 60000) return `${(v / 1000).toFixed(v < 10000 ? 1 : 0)} s`; const m = Math.floor(v / 60000); const s = Math.round((v % 60000) / 1000); return `${m} min ${s} s`; }
+
+/* 预设元数据（默认 / 固定到工作台，仅本机保存） */
+function savePresetMeta() { LS.set('zj.presetMeta.v1', state.presetMeta); }
+function presetDefaultId(toolId) { return state.presetMeta.defaults && state.presetMeta.defaults[toolId]; }
+function presetIsPinned(id) { return Array.isArray(state.presetMeta.pins) && state.presetMeta.pins.includes(id); }
+function prunePresetMeta() {
+  const ids = new Set(state.presets.map((p) => p.id));
+  for (const k of Object.keys(state.presetMeta.defaults || {})) if (!ids.has(state.presetMeta.defaults[k])) delete state.presetMeta.defaults[k];
+  state.presetMeta.pins = (state.presetMeta.pins || []).filter((id) => ids.has(id)).slice(0, 3);
+  savePresetMeta();
+}
+
+/* 运行前的错误文案 */
+function errMsg(err) {
+  const code = (err && err.code) || 'GENERIC';
+  if (code === 'CANCELLED') return t('err.CANCELLED');
+  const m = (err && err.message) || '';
+  return m || t(`err.${code}`) || t('err.GENERIC');
+}
+
+/* 拖放 / 添加文件 */
+const EXT_KIND = {
+  '.png': 'images', '.jpg': 'images', '.jpeg': 'images', '.webp': 'images', '.gif': 'images', '.bmp': 'images', '.heic': 'images', '.heif': 'images', '.avif': 'images', '.tiff': 'images', '.tif': 'images', '.svg': 'images',
+  '.pdf': 'pdfs', '.doc': 'office-legacy', '.docx': 'docx', '.xls': 'office-legacy', '.xlsx': 'xlsx', '.ppt': 'office-legacy', '.pptx': 'pptx',
+  '.html': 'html', '.htm': 'html',
+};
+function recommendTools(files, kind) {
+  const kinds = new Set();
+  for (const f of files || []) { const m = /(\.[A-Za-z0-9]+)$/.exec(String(f)); if (m) { const k = EXT_KIND[m[1].toLowerCase()]; if (k) kinds.add(k); } }
+  const out = [];
+  const add = (id) => { const tl = toolById(id); if (tl && !out.includes(id)) out.push(id); };
+  if (kinds.has('images')) ['image-compress', 'image-convert', 'image-resize', 'image-to-pdf', 'ocr-recognize', 'batch-rename'].forEach(add);
+  if (kinds.has('pdfs')) ['pdf-merge', 'pdf-split', 'pdf-compress', 'pdf-to-word', 'pdf-to-images', 'ocr-recognize'].forEach(add);
+  if (kinds.has('office') || kinds.has('office-legacy')) ['office-to-pdf', 'docx-compress', 'pptx-compress', 'xlsx-compress'].forEach(add);
+  if (kinds.has('docx')) ['docx-compress', 'office-to-pdf'].forEach(add);
+  if (kinds.has('pptx')) ['pptx-compress', 'pptx-organize', 'office-to-pdf'].forEach(add);
+  if (kinds.has('xlsx')) ['xlsx-compress', 'office-to-pdf'].forEach(add);
+  if (kinds.has('html')) ['html-edit'].forEach(add);
+  if (!out.length) ['batch-rename', 'ocr-recognize', 'pdf-merge', 'image-compress'].forEach(add);
+  return out.slice(0, 8).map(toolById).filter(Boolean);
+}
+
+/* ============================================================
+ * 5. 顶部 / 导航 / 渲染分发
+ * ============================================================ */
+function updateChrome() {
+  const r = state.route;
+  const titles = { workbench: 'nav.workbench', tools: 'nav.tools', queue: 'nav.queue', history: 'nav.history', presets: 'nav.presets', settings: 'nav.settings', tool: 'tool.htmlTitle' };
+  let titleKey = titles[r.name] || 'nav.workbench';
+  if (r.name === 'tool') { const tl = toolById(r.id); titleKey = tl ? null : 'nav.tools'; }
+  const pageTitle = document.getElementById('pageTitle');
+  if (pageTitle) pageTitle.textContent = titleKey ? t(titleKey) : toolName(toolById(r.id));
+  const activeNav = r.name === 'tool' ? 'tools' : r.name;
+  $$('.nav-item[data-nav]').forEach((el) => {
+    const on = el.dataset.nav === activeNav;
+    el.classList.toggle('is-active', on);
+    if (on) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+  });
+  const badge = document.getElementById('queueBadge');
+  if (badge) {
+    const n = state.queue.filter((q) => q.status === 'running' || q.status === 'waiting').length;
+    badge.textContent = String(n);
+    badge.hidden = n === 0;
+  }
+  const sv = document.getElementById('sidebarVersion');
+  if (sv) sv.textContent = state.version ? t('foot.version', { v: state.version }) : '';
+}
+
+function navigate(route) {
+  state.route = route;
+  closePalette(true);
+  scheduleRender();
+}
+
+let renderScheduled = false;
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(() => { renderScheduled = false; try { renderNow(); } catch (err) { console.error('[render]', err); const v = document.getElementById('view'); if (v) v.innerHTML = `<div class="empty">${esc(String(err && err.message || err))}</div>`; } });
+}
+
+function renderNow() {
+  if (!state.ready) return;
+  refreshI18nIfNeeded();
+  const view = document.getElementById('view');
+  if (!view) return;
+  const r = state.route;
+  const key = JSON.stringify(r);
+  let html = '';
+  if (r.name === 'workbench') html = renderWorkbench();
+  else if (r.name === 'tools') html = renderToolsPage();
+  else if (r.name === 'tool') html = renderToolPage();
+  else if (r.name === 'queue') html = renderQueuePage();
+  else if (r.name === 'history') html = renderHistoryPage();
+  else if (r.name === 'presets') html = renderPresetsPage();
+  else if (r.name === 'settings') html = renderSettingsPage();
+  else html = renderWorkbench();
+  const changed = state.routeKey !== key;
+  state.routeKey = key;
+  if (changed || view.dataset.renderKey !== `${key}|${lang}`) {
+    view.innerHTML = html;
+    view.dataset.renderKey = `${key}|${lang}`;
+    if (changed) { view.scrollTop = 0; try { view.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  } else {
+    // 同页刷新时不覆盖用户正在输入的筛选框：仅刷新列表型区域（由各页局部刷新处理）
+    view.innerHTML = html;
+  }
+  updateChrome();
+  if (r.name === 'workbench' || r.name === 'tools') { /* 无额外处理 */ }
+  applyStatic();
+}
+
+let i18nAppliedLang = '';
+function refreshI18nIfNeeded() {
+  const want = resolveLang(state.settings.lang);
+  if (want !== i18nAppliedLang) { i18nAppliedLang = want; refreshI18n(); }
+}
+
+/* 局部刷新历史列表（筛选时不重建输入框） */
+function renderHistoryGroupsInto() {
+  const box = document.getElementById('historyGroups');
+  if (box) box.innerHTML = historyGroupsHtml();
+}
+
+/* ============================================================
+ * 6. 工作台
+ * ============================================================ */
+function renderWorkbench() {
+  const recent = historySort(state.history).slice(0, 5);
+  const reco = state.homeFiles.length ? recommendTools(state.homeFiles, 'any') : [];
+  const usedIds = [];
+  for (const h of historySort(state.history)) { if (toolById(h.tool) && !usedIds.includes(h.tool)) usedIds.push(h.tool); if (usedIds.length >= 4) break; }
+  const recentTools = usedIds.map(toolById).filter(Boolean);
+  const pinned = (state.presetMeta.pins || []).map((id) => state.presets.find((p) => p.id === id)).filter((p) => p && toolById(p.tool)).slice(0, 3);
+  const cats = state.categories.filter((c) => c.id !== 'all');
+
+  let html = `<div class="view-inner">
+    <div class="hero">
+      <h1>${esc(t('wb.title'))}</h1>
+      <p>${esc(t('wb.sub'))}</p>
+    </div>
+    <section class="dropzone" id="homeDropzone" data-testid="home-dropzone" aria-label="${esc(t('wb.drop'))}">
+      <svg class="dz-icon" viewBox="0 0 48 48" aria-hidden="true"><rect x="7" y="12" width="34" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15 23h18M15 30h11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="33" cy="12" r="9" fill="var(--panel)"/><path d="M33 16.5v-9M29.4 11l3.6-3.6L36.6 11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div class="dz-title">${esc(t('wb.drop'))}</div>
+      <div class="dz-hint">${esc(t('wb.dropHint'))}</div>
+      <div class="dz-actions">
+        <button type="button" class="btn btn-primary" id="home-pick-files" data-testid="home-pick-files" data-act="home-pick">${esc(t('wb.pickFiles'))}</button>
+        <button type="button" class="btn" id="home-pick-folder" data-testid="home-pick-folder" data-act="home-pick-folder">${esc(t('wb.pickFolder'))}</button>
+        <button type="button" class="btn" id="home-paste" data-testid="home-paste" data-act="home-paste">${esc(t('wb.paste'))}</button>
+      </div>
+      <div class="dz-privacy">${esc(t('nav.local'))}</div>
+    </section>
+    ${state.homeFiles.length ? renderHomeTray(reco) : ''}
+    <h2 class="h2">${esc(t('wb.categories'))}</h2>
+    <div class="cat-grid" id="home-categories" data-testid="home-categories">
+      ${cats.map((c) => `<button type="button" class="cat-card" data-act="open-cat" data-cat="${esc(c.id)}">
+        <span class="cat-ico">${CAT_ICON[c.id] || CAT_ICON.all}</span>
+        <span class="grow"><span class="cat-name" style="display:block">${esc(catName(c) || c.id)}</span><span class="cat-count">${esc(t('wb.catCount', { n: catTools(c.id).length }))}</span></span>
+      </button>`).join('')}
+      <button type="button" class="cat-card" data-act="goto-tools">
+        <span class="cat-ico">${CAT_ICON.all}</span>
+        <span class="grow"><span class="cat-name" style="display:block">${esc(t('wb.allTools'))}</span><span class="cat-count">${esc(t('wb.allToolsCount'))}</span></span>
+      </button>
+    </div>
+    <h2 class="h2">${esc(t('wb.allTools'))}<span class="spacer"></span><button type="button" class="link-btn" data-act="goto-tools">${esc(t('wb.viewAll'))}</button></h2>
+    <div class="tool-grid" id="tool-grid" data-testid="tool-grid">${toolCardsHtml(state.tools)}</div>
+    ${pinned.length ? `<h2 class="h2">${esc(t('presets.mine'))}</h2><div class="pin-list">${pinned.map((p) => `<button type="button" class="pin-card" data-act="preset-use" data-id="${esc(p.id)}"><span class="cat-ico" style="width:30px;height:30px">★</span><span class="grow"><span style="display:block;font-weight:600;font-size:13px" class="ellipsis">${esc(p.name)}</span><span class="small muted">${esc(toolName(toolById(p.tool)))}</span></span></button>`).join('')}</div>` : ''}
+    ${recentTools.length ? `<h2 class="h2">${esc(t('wb.recentTools'))}</h2><div class="pin-list">${recentTools.map((tl) => `<button type="button" class="pin-card" data-act="open-tool" data-id="${esc(tl.id)}"><span class="cat-ico" style="width:30px;height:30px">↻</span><span class="grow"><span style="display:block;font-weight:600;font-size:13px" class="ellipsis">${esc(toolName(tl))}</span><span class="small muted">${esc(toolDesc(tl)).slice(0, 46)}</span></span></button>`).join('')}</div>` : ''}
+    <h2 class="h2">${esc(t('wb.recent'))}<span class="spacer"></span><button type="button" class="link-btn" data-act="goto-history">${esc(t('wb.viewAll'))}</button></h2>
+    ${recent.length ? `<div class="recent-list" id="recent-list">${recent.map((h) => `<button type="button" class="recent-item" data-act="history-open" data-id="${esc(h.id)}">
+      <span class="hi-st ${historyStatusClass(h.status)}">${historyStatusIcon(h.status)}</span>
+      <span class="grow"><span class="ri-title ellipsis" style="display:block">${esc(h.title || baseName(h.base) || '')}</span><span class="ri-meta">${esc(toolName(toolById(h.tool)) || h.tool)} · ${esc(relTime(h.createdAt))}</span></span>
+      <span class="badge ${h.status === 'failed' ? 'badge-danger' : h.status === 'partial' ? 'badge-warn' : h.status === 'cancelled' ? 'badge-muted' : 'badge-ok'}">${esc(t(historyStatusKey(h.status)))}</span>
+    </button>`).join('')}</div>` : `<div class="empty">${esc(t('wb.recentEmpty'))}</div>`}
+  </div>`;
+  return html;
+}
+
+function renderHomeTray(reco) {
+  return `<section class="wb-tray" id="wb-tray" data-testid="wb-tray" aria-label="${esc(t('wb.tray', { n: state.homeFiles.length }))}">
+    <div class="wb-tray-head"><strong>${esc(t('wb.tray', { n: state.homeFiles.length }))}</strong><span class="spacer"></span><button type="button" class="link-btn" data-act="home-clear">${esc(t('wb.trayClear'))}</button></div>
+    <div class="wb-files">${state.homeFiles.map((p) => `<span class="file-chip"><span class="ellipsis" title="${esc(p)}">${esc(baseName(p))}</span><button type="button" class="x" data-act="home-remove" data-path="${esc(p)}" aria-label="${esc(t('tool.remove'))}">✕</button></span>`).join('')}</div>
+    <div class="small muted" style="margin-bottom:6px">${esc(t('wb.recommend'))}</div>
+    <div class="wb-reco">${reco.map((tl) => `<button type="button" class="reco" data-act="open-tool" data-id="${esc(tl.id)}" data-with-home="1"><span class="reco-name">${esc(toolName(tl))}</span><span class="reco-desc ellipsis">${esc(toolDesc(tl))}</span></button>`).join('')}</div>
+  </section>`;
+}
+
+const CAT_ICON = {
+  all: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="4" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="m5.5 17 4.4-4.2 3 2.8 2.3-2.2 3.3 3.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+  pdf: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3.5v4h4M8.5 13.5h7M8.5 16.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  office: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 9h8M8 13h8M8 17h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  ocr: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 9h8M8 12h8M8 15h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  web: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.2 3.9 8.5s-1.3 6.2-3.9 8.5c-2.6-2.3-3.9-5.2-3.9-8.5S9.4 5.8 12 3.5Z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+  file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5a2 2 0 0 1 2-2h4l2 2.2h6a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+};
+
+/* ============================================================
+ * 7. 全部工具页
+ * ============================================================ */
+function toolMatches(tl, q) {
+  const s = q.trim().toLowerCase();
+  if (!s) return true;
+  const cat = catById(tl.cat);
+  let hay = [tl.id, tl.num, tl.name && tl.name.zh, tl.name && tl.name.en, tl.desc && tl.desc.zh, tl.desc && tl.desc.en, tl.d && tl.d.zh, tl.d && tl.d.en, catName(cat), cat && cat.name && cat.name.en, tl.kind]
+    .concat((tl.options || []).map((o) => `${o.key} ${o.label && o.label.zh} ${o.label && o.label.en}`)).filter(Boolean).join(' ').toLowerCase();
+  const SYN = { '压缩': 'compress', '转换': 'convert', '合并': 'merge', '拆分': 'split', '裁剪': 'crop', '裁切': 'crop', '水印': 'watermark', '加密': 'encrypt password', '密码': 'password encrypt', '表格': 'excel table', '改名': 'rename', '重命名': 'rename', '文字': 'text ocr', '识别': 'recognize ocr', '图片': 'image', '照片': 'image photo', '网页': 'html web', '尺寸': 'resize', '拼接': 'stitch', '旋转': 'rotate', '修复': 'repair', '签名': 'sign', '标注': 'annotate', '页码': 'page number', '转': 'to convert' };
+  const tokens = s.split(/\s+/).filter(Boolean);
+  return tokens.every((tok) => hay.includes(tok) || (SYN[tok] && SYN[tok].split(' ').some((w) => hay.includes(w))) || (hay.includes('压缩') && tok === 'compress'));
+}
+
+function toolCardsHtml(list) {
+  return list.map((tl) => `<button type="button" class="tool-card" data-testid="tool-${esc(tl.id)}" data-act="open-tool" data-id="${esc(tl.id)}">
+    <span class="tc-top"><span class="tc-num">${esc(tl.num || '')}</span><span class="tc-name">${esc(toolName(tl))}</span></span>
+    <span class="tc-desc">${esc(toolDesc(tl))}</span>
+  </button>`).join('');
+}
+
+function toolsBodyHtml() {
+  const q = state.toolsFilter.q;
+  const cat = state.toolsFilter.cat;
+  let list = state.tools.filter((tl) => (cat === 'all' || tl.cat === cat) && toolMatches(tl, q));
+  if (!list.length) return `<div class="empty">${esc(t('tools.noResult', { q }))}</div>`;
+  const cats = state.categories.filter((c) => c.id !== 'all' && (cat === 'all' || c.id === cat));
+  return cats.map((c) => {
+    const items = list.filter((tl) => tl.cat === c.id);
+    if (!items.length) return '';
+    return `<section class="cat-section" data-cat="${esc(c.id)}"><div class="cat-section-head"><h3>${esc(catName(c) || c.id)}</h3><span class="count">${esc(t('tools.count', { n: items.length }))}</span></div>
+      <div class="tool-grid" data-testid="tool-grid-${esc(c.id)}">${toolCardsHtml(items)}</div></section>`;
   }).join('');
 }
 
-function renderHistoryDetail(h) {
-  if (!h) return;
-  const t = state.t;
-  const v = historyView(h);
-  const outs = (Array.isArray(h.outputs) ? h.outputs : []).map((p, i) => `
-    <div class="result-item" data-idx="${i}">
-      <div class="result-name" title="${esc(p)}">${esc(baseName(p))}</div>
-      <div class="result-actions">
-        <button class="btn tiny" data-hist-open="${esc(p)}">${esc(t('run.open'))}</button>
-        <button class="btn tiny ghost" data-hist-reveal="${esc(p)}">${esc(t('run.reveal'))}</button>
-      </div>
-    </div>`).join('');
-  $('#historyDetail').innerHTML = `<div class="detail-card">
-    <div class="detail-head">
-      <div>
-        <span class="hist-tool">${esc(v.toolName)}</span>
-        <h2>${esc(v.title)}</h2>
-        <p class="detail-meta">${esc(v.summary)} · ${esc(v.time)}</p>
-      </div>
-      <div class="detail-actions">
-        <button class="btn primary small" id="btnHistoryNew">${esc(t('history.useTool'))}</button>
-      </div>
+function renderToolsPage() {
+  const q = state.toolsFilter.q; const cat = state.toolsFilter.cat;
+  let list = state.tools.filter((tl) => (cat === 'all' || tl.cat === cat) && toolMatches(tl, q));
+  const cats = state.categories.filter((c) => c.id !== 'all');
+  const pendingNote = state.pendingFiles && state.pendingFiles.length ? `<div class="note note-info" style="margin-bottom:12px">${esc(t('history.retool'))}：${state.pendingFiles.length} ${esc(t('history.files'))} <button type="button" class="link-btn" data-act="clear-pending">${esc(t('common.clear'))}</button></div>` : '';
+  return `<div class="view-inner" data-testid="tools-page">
+    <div class="page-head"><div><h1>${esc(t('tools.title'))}</h1><p class="sub">${esc(t('tools.sub'))}</p></div><span class="badge badge-soft" id="toolsCount">${esc(t('tools.count', { n: list.length }))}</span></div>
+    ${pendingNote}
+    <div class="toolbar-row">
+      <div class="search-box"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input type="search" id="tools-q" data-testid="tools-search" data-input="tools-q" value="${esc(q)}" placeholder="${esc(t('tools.searchPlaceholder'))}" aria-label="${esc(t('common.search'))}" autocomplete="off"></div>
     </div>
-    <div class="result-section-title">${esc(t('run.outputTitle'))}</div>
-    <div class="result-list">${outs || `<div class="muted">${esc(t('history.detailTitle'))}</div>`}</div>
-    ${h.outDir ? `<div class="result-foot"><button class="btn small" data-hist-folder="${esc(h.outDir)}">${esc(t('history.openFolder'))}</button></div>` : ''}
+    <div class="chip-row" id="tools-cats" role="group" aria-label="${esc(t('tools.filterLabel'))}">
+      <button type="button" class="chip ${cat === 'all' ? 'is-active' : ''}" data-act="tools-cat" data-cat="all">${esc(t('cat.all'))}</button>
+      ${cats.map((c) => `<button type="button" class="chip ${cat === c.id ? 'is-active' : ''}" data-act="tools-cat" data-cat="${esc(c.id)}" data-testid="cat-filter-${esc(c.id)}">${esc(catName(c) || c.id)}</button>`).join('')}
+    </div>
+    <div id="toolsBody">${toolsBodyHtml()}</div>
   </div>`;
 }
 
-async function loadHistory() {
-  const r = await api.invoke('history-list');
-  if (!r.ok) return;
-  state.history = r.data || [];
-  if (state.historyItem) {
-    const found = state.history.find((x) => x.id === state.historyItem.id);
-    if (found) {
-      state.historyItem = found;
-      if (state.view === 'history') renderHistoryDetail(found);
-    } else if (state.view === 'history') {
-      newTask(state.tool);
-      return;
-    }
+function refreshToolsBody() {
+  const body = document.getElementById('toolsBody');
+  if (body) body.innerHTML = toolsBodyHtml();
+  const count = document.getElementById('toolsCount');
+  if (count) {
+    const q = state.toolsFilter.q; const cat = state.toolsFilter.cat;
+    const n = state.tools.filter((tl) => (cat === 'all' || tl.cat === cat) && toolMatches(tl, q)).length;
+    count.textContent = t('tools.count', { n });
   }
-  renderHistory();
+  $$('#tools-cats .chip').forEach((el) => el.classList.toggle('is-active', el.dataset.cat === state.toolsFilter.cat));
 }
 
-function closePicker() {
-  $('#toolPickerModal').hidden = true;
+/* ============================================================
+ * 8. 工具页
+ * ============================================================ */
+const KIND_KEY = { 'office-legacy': 'officeLegacy', 'images-pdf': 'imagesPdf' };
+function kindLabel(kind) { return t('kind.' + (KIND_KEY[kind] || kind || 'any')); }
+function optLabel(opt) { return l10n((opt && (opt.label || opt.name)) || {}, lang) || (opt && opt.key) || ''; }
+function optHint(opt) { return l10n((opt && (opt.hint || opt.desc || opt.description)) || {}, lang); }
+
+function activeEntryFor(toolId) {
+  const running = state.queue.find((q) => q.tool === toolId && q.status === 'running');
+  if (running) return running;
+  return state.queue.find((q) => q.tool === toolId && q.status === 'waiting') || null;
 }
 
-let pickerMode = 'new';
-function syncPickerText() {
-  const tt = $('#pickerTitle'), ss = $('#pickerSub');
-  if (tt) tt.textContent = state.t(pickerMode === 'switch' ? 'picker.switchTitle' : 'picker.title');
-  if (ss) ss.textContent = state.t(pickerMode === 'switch' ? 'picker.switchSub' : 'picker.sub');
-}
-
-function openPicker(mode = 'new') {
-  pickerMode = mode;
-  syncPickerText();
-  $('#toolPickerModal').hidden = false;
-}
-
-function newTask(tool) {
-  if (state.running) { toast(state.t('run.working')); return; }
-  if (!TOOLS[tool]) return;
-  if (htmlEditor) htmlEditor.close();
-  closePicker();
-  $('#settingsPage').hidden = true;
-  $('.topbar').hidden = false;
-  state.view = 'new';
-  state.historyItem = null;
-  state.tool = tool;
-  $('#newTaskWorkspace').hidden = false;
-  $('#historyDetail').hidden = true;
-  $('#htmlEditor').hidden = true;
-  $('#outbox').hidden = false;
-  renderTool();
-  $('#newTaskWorkspace').scrollTop = 0;
-  renderHistory();
-}
-
-async function openHistoryItem(id) {
-  const h = state.history.find((x) => x.id === id);
-  if (!h) return;
-  if (state.running) { toast(state.t('run.working')); return; }
-  if (h.tool === 'html-edit' && Array.isArray(h.outputs) && h.outputs[0]) {
-    state.view = 'editor';
-    state.historyItem = h;
-    state.tool = 'html-edit';
-    state.files = [h.outputs[0]];
-    $('#settingsPage').hidden = true;
-    $('.topbar').hidden = false;
-    renderTool({ keepFiles: true });
-    const ok = await htmlEditor.open(h.outputs[0]);
-    if (ok) { renderHistory(); return; }
-  }
-  if (htmlEditor) htmlEditor.close();
-  state.view = 'history';
-  state.historyItem = h;
-  $('#settingsPage').hidden = true;
-  $('.topbar').hidden = false;
-  state.tool = TOOLS[h.tool] ? h.tool : state.tool;
-  state.files = [];
-  clearOutputsUI();
-  renderTool({ keepFiles: true });
-  $('#newTaskWorkspace').hidden = true;
-  $('#historyDetail').hidden = true;
-  $('#htmlEditor').hidden = true;
-  $('#outbox').hidden = true;
-  $('#historyDetail').hidden = false;
-  renderHistoryDetail(h);
-  renderHistory();
-  $('#historyDetail').scrollTop = 0;
-}
-
-async function openPath(target, mode) {
-  if (!target) return;
-  const r = await api.invoke('open-path', { target, mode });
-  if (!r.ok) toast(formatError(r.error));
-}
-
-function renderSettingsState() {
-  const s = state.settings;
-  $('#selLang').value = ['system', 'zh-CN', 'en-US'].includes(s.lang) ? s.lang : 'system';
-  $('#selTheme').value = ['system', 'light', 'dark'].includes(s.theme) ? s.theme : 'system';
-  $('#setOutDir').value = s.outputDir || '';
-  $('#setOutDir').title = s.outputDir || '';
-  $('#aboutVersion').textContent = state.version || '—';
-  $('#aboutName').textContent = state.t('app.name');
-  $('#btnSetOutClear').hidden = !s.outputDir;
-  const chkUsage = $('#chkUsage');
-  if (chkUsage) {
-    chkUsage.checked = s.usage !== false;
-    chkUsage.disabled = !!state.usageLocked;
-    const lockHint = $('#usageLockedHint');
-    if (lockHint) lockHint.hidden = !state.usageLocked;
-  }
-  updateOutbox();
-}
-
-function renderUpdateBox() {
-  const box = $('#updateBox');
-  const r = state.lastUpdate;
-  if (!r) { box.hidden = true; box.innerHTML = ''; return; }
-  const t = state.t;
-  box.hidden = false;
-  if (!r.ok) {
-    box.innerHTML = `<div>${esc(t('about.failed'))}</div>`;
-    return;
-  }
-  if (!r.newer) {
-    box.innerHTML = `<div>${esc(t('about.latestWith', { v: r.latest }))}</div>`;
-    return;
-  }
-  const notes = state.lang === 'en-US' ? (r.notesEn || r.notes || '') : (r.notes || '');
-  box.innerHTML = `<div><strong>${esc(t('about.available', { v: r.latest }))}</strong></div>
-    ${notes ? `<pre>${esc(notes)}</pre>` : ''}
-    <div class="update-actions">
-      <button class="btn primary small" data-open-url="${esc(r.pageUrl)}">${esc(t('about.download'))}</button>
+function renderToolPage() {
+  const tl = toolById(state.route.id);
+  if (!tl) return `<div class="view-inner"><div class="empty">${esc(t('tools.noResult', { q: state.route.id || '' }))}</div></div>`;
+  const ts = state.tool;
+  const isHtml = tl.editor === 'html' || tl.id === 'html-edit';
+  const entry = activeEntryFor(tl.id);
+  const result = ts.result || null;
+  let html = `<div class="view-inner" data-testid="tool-page" data-tool="${esc(tl.id)}">
+    <div class="tool-head">
+      <button type="button" class="btn btn-sm btn-ghost back-btn" data-act="goto-tools">← ${esc(t('tool.back'))}</button>
+      <div class="tool-title-wrap"><span class="tool-cat-chip">${esc(catName(catById(tl.cat)) || '')}</span><h1 class="tool-title" id="toolTitle">${esc(toolName(tl))}</h1><p class="tool-desc">${esc(toolDesc(tl))}</p></div>
     </div>`;
+  if (isHtml) {
+    html += renderHtmlEntry(tl);
+  } else {
+    html += `<div class="tool-cols"><div class="tool-main">
+      ${renderFilesPanel(tl)}
+      ${renderOptionsPanel(tl)}
+      ${renderRunPanel(tl, entry)}
+      ${result ? renderResultCard(tl, result) : ''}
+      ${renderToolRecent(tl)}
+    </div><div class="tool-side">
+      ${renderPresetPanel(tl)}
+      <div class="panel" id="toolOutPanel"><div class="panel-title">${esc(t('tool.output'))}</div>
+        <div class="tool-outdir" id="toolOutDir" data-testid="tool-outdir" style="margin-top:8px;word-break:break-all;font-size:12.5px;color:var(--text-2)">${esc(ts.outDir || t('tool.outputDefault'))}</div>
+        <div class="out-actions">
+          <button type="button" class="btn btn-sm" id="outDirChoose" data-testid="tool-outdir-choose" data-act="choose-out">${ts.outDir ? esc(t('tool.outputChange')) : esc(t('wb.pickFolder'))}</button>
+          ${ts.outDir ? `<button type="button" class="btn btn-sm btn-ghost" data-act="reset-out">${esc(t('tool.outputRestore'))}</button>` : ''}
+        </div>
+      </div>
+    </div></div>`;
+  }
+  html += `</div>`;
+  return html;
 }
 
-async function saveSettings(patch) {
-  const r = await api.invoke('save-settings', { patch });
-  if (!r.ok) { toast(formatError(r.error)); return false; }
-  state.settings = { ...state.settings, ...r.data };
-  renderSettingsState();
+function renderFilesPanel(tl) {
+  const ts = state.tool; const n = ts.files.length;
+  const min = Math.max(1, Number(tl.min) || 1);
+  const rows = ts.files.map((p, i) => `<div class="file-row">
+    <span class="fi-order">${i + 1}</span>
+    <span class="fi-name" title="${esc(p)}">${esc(baseName(p))}</span>
+    <button type="button" class="fi-btn" data-act="file-up" data-idx="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('tool.moveUp'))}" title="${esc(t('tool.moveUp'))}">↑</button>
+    <button type="button" class="fi-btn" data-act="file-down" data-idx="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="${esc(t('tool.moveDown'))}" title="${esc(t('tool.moveDown'))}">↓</button>
+    <button type="button" class="fi-btn danger" data-act="file-remove" data-idx="${i}" aria-label="${esc(t('tool.remove'))}" title="${esc(t('tool.remove'))}">✕</button>
+  </div>`).join('');
+  return `<section class="panel" id="filesPanel">
+    <div class="panel-head"><div><div class="panel-title">${esc(t('tool.files'))}</div>
+      <div class="panel-sub">${esc(t('tool.filesInfo', { n }))} · ${esc(t('tool.accept', { kind: kindLabel(tl.kind) }))}</div></div></div>
+    <div class="toolbar-row">
+      <button type="button" class="btn btn-primary" id="pick-files-btn" data-testid="file-input-${esc(tl.kind)}" data-act="pick-files" data-kind="${esc(tl.kind)}" data-multiple="${tl.multiple ? '1' : '0'}">${esc(t('tool.addFiles'))}</button>
+      <button type="button" class="btn" id="pick-folder-btn" data-act="pick-folder" data-kind="${esc(tl.kind)}">${esc(t('tool.addFolder'))}</button>
+      <button type="button" class="btn" id="paste-files-btn" data-act="paste-files">${esc(t('wb.paste'))}</button>
+      <span class="spacer"></span>
+      ${n ? `<button type="button" class="link-btn" data-act="clear-files">${esc(t('tool.clearFiles'))}</button>` : ''}
+    </div>
+    ${n ? `<div class="file-list" id="tool-files" data-testid="tool-files">${rows}</div>` : `<div class="file-drop-mini" id="toolDropMini" data-testid="tool-drop">${esc(t('tool.dropFiles'))}</div>`}
+    <div class="small muted" style="margin-top:8px">${esc(t('tool.filesHint'))}</div>
+  </section>`;
+}
+
+function renderOption(tl, opt, val) {
+  const id = `opt-${tl.id}-${opt.key}`;
+  const label = optLabel(opt);
+  const hint = optHint(opt);
+  const dis = opt.disabled ? 'disabled' : '';
+  const attrs = `id="${esc(id)}" data-change="opt" data-opt="${esc(opt.key)}" data-opt-type="${esc(opt.type || 'text')}" ${dis}`;
+  const hintHtml = hint ? `<div class="opt-row-hint">${esc(hint)}</div>` : '';
+  if (opt.type === 'switch') {
+    return `<div class="opt-field opt-switch-row" data-opt-row="${esc(opt.key)}">
+      <label class="opt-label" for="${esc(id)}">${esc(label)}</label>
+      <div class="opt-control"><label class="switch"><input type="checkbox" ${attrs} ${val ? 'checked' : ''} aria-label="${esc(label)}"><span class="track" aria-hidden="true"></span></label></div>
+      ${hintHtml}
+    </div>`;
+  }
+  let ctl = '';
+  if (opt.type === 'select') {
+    const choices = opt.choices || opt.options || [];
+    ctl = `<select ${attrs}>${choices.map((c) => {
+      const v = (c && typeof c === 'object' && c.value !== undefined) ? c.value : c;
+      const l = (c && typeof c === 'object') ? (l10n(c.label || c.name || {}, lang) || String(v)) : String(c);
+      return `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`;
+    }).join('')}</select>`;
+  } else if (opt.type === 'number') {
+    const min = opt.min != null ? `min="${esc(opt.min)}"` : '';
+    const max = opt.max != null ? `max="${esc(opt.max)}"` : '';
+    const step = opt.step != null ? `step="${esc(opt.step)}"` : 'step="1"';
+    ctl = `<input type="number" ${attrs} ${min} ${max} ${step} value="${esc(val == null ? '' : val)}">${opt.unit ? `<span class="opt-unit">${esc(opt.unit)}</span>` : ''}`;
+  } else if (opt.type === 'textarea') {
+    ctl = `<textarea ${attrs} rows="3" placeholder="${esc(opt.placeholder || '')}">${esc(val == null ? '' : val)}</textarea>`;
+  } else {
+    ctl = `<input type="text" ${attrs} value="${esc(val == null ? '' : val)}" placeholder="${esc(opt.placeholder || '')}" autocomplete="off">`;
+  }
+  return `<div class="opt-field" data-opt-row="${esc(opt.key)}">
+    <label class="opt-label" for="${esc(id)}">${esc(label)}</label>
+    <div class="opt-control">${ctl}</div>
+    ${hintHtml}
+  </div>`;
+}
+
+function renderOptionsPanel(tl) {
+  const ts = state.tool;
+  const opts = tl.options || [];
+  return `<section class="panel" id="optionsPanel" data-testid="options-panel">
+    <div class="panel-head"><div class="panel-title">${esc(t('tool.options'))}</div>
+      ${opts.length ? `<button type="button" class="link-btn" data-act="reset-options">${esc(t('tool.reset'))}</button>` : ''}</div>
+    ${opts.length ? `<div class="opt-list">${opts.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div>` : `<div class="small muted">${esc(t('tool.noOptions'))}</div>`}
+  </section>`;
+}
+
+function renderRunPanel(tl, entry) {
+  const ts = state.tool; const n = ts.files.length;
+  const min = Math.max(1, Number(tl.min) || 1);
+  if (entry && entry.status === 'running') {
+    const shown = Math.max(1, Math.min(entry.current || 0, entry.total || 1));
+    const pct = entry.total > 0 ? Math.max(0, Math.min(100, Math.round((shown / entry.total) * 100))) : 0;
+    return `<div class="run-box" id="runBox" data-testid="run-panel">
+      <div class="run-note" id="runState">${esc(t('tool.running'))}</div>
+      <div class="progress" role="progressbar" aria-label="${esc(t('queue.progressLabel'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i id="runBar" style="width:${pct}%"></i></div>
+      <div class="progress-label"><span id="runProgressText">${esc(t('queue.currentStep', { c: shown, t: entry.total || 0 }))}</span><span class="ellipsis" id="runProgressFile">${esc(baseName(entry.file || ''))}</span></div>
+      <button type="button" class="btn btn-danger run-btn" id="cancel-button" data-testid="cancel-button" data-act="cancel-entry" data-key="${esc(entry.id)}" ${entry.cancelling ? 'disabled' : ''}>${esc(entry.cancelling ? t('tool.cancelling') : t('tool.cancel'))}</button>
+    </div>`;
+  }
+  const busy = state.processing;
+  const queued = entry && entry.status === 'waiting';
+  let hint = '';
+  if (n < min) hint = n === 0 ? t('tool.needFile') : t('tool.needMore', { n: min, m: min - n });
+  const label = busy ? t('tool.enqueue', { n }) : t('tool.run', { n });
+  return `<div class="run-box" id="runBox" data-testid="run-panel">
+    <button type="button" class="btn btn-primary run-btn" id="run-button" data-testid="run-button" data-act="run">${esc(label)}</button>
+    ${queued ? `<div class="run-note">${esc(t('tool.queuedBehind', { n: state.queue.filter((q) => q.status === 'waiting' && q.id !== entry.id).length }))}</div>` : ''}
+    ${hint ? `<div class="run-hint is-warn">${esc(hint)}</div>` : `<div class="run-hint">${esc(t('queue.sub'))}</div>`}
+  </div>`;
+}
+
+function notesTexts(res) {
+  const arr = (res && (res.notes || (res.result && (res.result.notes || res.result.warnings)))) || [];
+  const out = [];
+  for (const n of Array.isArray(arr) ? arr : [arr]) {
+    let s = '';
+    if (typeof n === 'string') s = n;
+    else if (n && typeof n === 'object') s = n.message || n.msg || n.text || n.code || '';
+    if (s) out.push(String(s));
+  }
+  return uniq(out).slice(0, 12);
+}
+
+function outcomeKind(res) {
+  if (res.cancelled || (res.error && res.error.code === 'CANCELLED')) return 'cancelled';
+  if (!res.ok) return 'failed';
+  const d = res.data || {}; const result = d.result || {};
+  const failed = Number(d.failed) || 0;
+  const total = Number(d.total) || 0;
+  const outputs = d.outputs || [];
+  let missed = 0;
+  if (result.missed != null) missed = Number(result.missed) || 0;
+  else if (Array.isArray(result.targets)) missed = result.targets.filter((x) => x && (x.ok === false || x.met === false || x.reached === false)).length;
+  if (failed > 0 && (outputs.length === 0 || (total > 0 && failed >= total))) return 'allFailed';
+  if (failed > 0) return 'someFailed';
+  if (missed > 0) return 'partial';
+  return 'success';
+}
+
+function renderOutputRows(outputs, outDir, showAll) {
+  const list = outputs || [];
+  const shown = showAll ? list : list.slice(0, 14);
+  return `<div class="output-list">${shown.map((p) => `<div class="output-row" data-testid="result-output">
+      <span class="oname" title="${esc(p)}">${esc(baseName(p))}</span>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="open-output" data-path="${esc(p)}">${esc(t('result.open'))}</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="reveal-output" data-path="${esc(p)}" title="${esc(t('common.reveal'))}" aria-label="${esc(t('common.reveal'))}${esc(baseName(p))}">${esc(t('common.reveal'))}</button>
+    </div>`).join('')}</div>
+    ${!showAll && list.length > shown.length ? `<button type="button" class="link-btn" data-act="result-more">${esc(t('result.moreOutputs', { n: list.length - shown.length }))}</button>` : ''}`;
+}
+
+function renderResultCard(tl, res) {
+  const ts = state.tool;
+  const kind = outcomeKind(res);
+  const d = res.data || {};
+  const result = d.result || {};
+  const outputs = Array.isArray(d.outputs) ? d.outputs : [];
+  const outDir = d.outDir || '';
+  const failed = Number(d.failed) || 0;
+  if (kind === 'failed' || kind === 'cancelled' || (res.error && res.error.code === 'CANCELLED')) {
+    const cancelled = kind === 'cancelled';
+    const err = res.error || {};
+    const title = cancelled ? t('result.titleCancelled', { n: outputs.length }) : t('err.title');
+    const msg = cancelled ? t('err.CANCELLED') : errMsg({ code: err.code || 'GENERIC', message: err.message });
+    const cls = cancelled ? 'is-warn' : 'is-bad';
+    return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${cancelled ? 'cancelled' : 'failed'}">
+      <div class="result-head"><span class="r-ico" aria-hidden="true">${cancelled ? '◷' : '✕'}</span><div class="result-title" id="resultTitle">${esc(title)}</div></div>
+      <div class="result-out">${esc(msg)}</div>
+      ${outputs.length ? `<div class="result-out">${esc(t('result.savedIn', { dir: outDir }))}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs)}` : ''}
+      ${!cancelled && err.code ? `<details class="err-details"><summary>${esc(t('err.details'))}</summary><pre>${esc(t('err.code', { code: err.code }) + (err.detail ? '\n' + err.detail : ''))}</pre></details>` : ''}
+      <div class="result-actions">
+        ${outDir ? `<button type="button" class="btn btn-sm" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
+        <button type="button" class="btn btn-sm btn-ghost" data-act="result-close">${esc(t('result.close'))}</button>
+      </div>
+    </section>`;
+  }
+  const notes = notesTexts(res);
+  let title = ''; let cls = 'is-ok'; let ico = '✓'; const counts = [];
+  const total = Number(d.total) || 0;
+  if (kind === 'success') {
+    title = t('result.titleSuccess', { n: outputs.length });
+  } else if (kind === 'partial') {
+    cls = 'is-warn'; ico = '!';
+    const missed = result.missed != null ? Number(result.missed) || 0 : (Array.isArray(result.targets) ? result.targets.filter((x) => x && (x.ok === false || x.met === false || x.reached === false)).length : 0);
+    title = t('result.titlePartial', { n: missed });
+  } else if (kind === 'someFailed') {
+    cls = 'is-warn'; ico = '!';
+    title = t('result.titleSomeFailed', { n: failed });
+  } else {
+    cls = 'is-bad'; ico = '✕';
+    title = t('result.titleAllFailed');
+  }
+  counts.push(`<span class="result-count">${esc(t('result.inputs', { n: total }))}</span>`);
+  counts.push(`<span class="result-count">${esc(t('result.generated', { m: outputs.length }))}</span>`);
+  if (failed > 0) counts.push(`<span class="result-count bad">${esc(t('result.failed', { k: failed }))}</span>`);
+  const skipped = Array.isArray(result.skipped) ? result.skipped.length : (Number(result.skipped) || 0);
+  if (skipped > 0) counts.push(`<span class="result-count warn">${esc(t('result.skipped', { k: skipped }))}</span>`);
+  const notStarted = Array.isArray(result.notStarted) ? result.notStarted.length : (Number(result.notStarted) || 0);
+  if (notStarted > 0) counts.push(`<span class="result-count warn">${esc(t('result.notStarted', { k: notStarted }))}</span>`);
+  return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${esc(kind)}" aria-live="polite">
+    <div class="result-head"><span class="r-ico" aria-hidden="true">${ico}</span><div class="result-title" id="resultTitle">${esc(title)}</div></div>
+    <div class="result-counts" data-testid="result-counts">${counts.join('')}</div>
+    ${outDir ? `<div class="result-out">${esc(t('result.savedIn', { dir: outDir }))}</div>` : ''}
+    ${outputs.length ? renderOutputRows(outputs, outDir, ts.showAllOutputs) : `<div class="small muted">${esc(t('result.noOutputs'))}</div>`}
+    ${notes.length ? `<div class="result-notes"><div style="font-weight:600;margin-bottom:2px">${esc(t('result.notes'))}</div><ul>${notes.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}
+    <div class="result-actions">
+      ${outDir ? `<button type="button" class="btn btn-sm" id="open-out-folder" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
+      <button type="button" class="btn btn-sm btn-ghost" data-act="result-close">${esc(t('result.close'))}</button>
+    </div>
+  </section>`;
+}
+
+function renderToolRecent(tl) {
+  const list = historySort(state.history).filter((h) => h.tool === tl.id).slice(0, 4);
+  if (!list.length) return '';
+  return `<section class="panel" id="toolRecent"><div class="panel-head"><div class="panel-title">${esc(t('tool.recentRuns'))}</div>
+      <button type="button" class="link-btn" data-act="goto-history">${esc(t('wb.viewAll'))}</button></div>
+    <div class="hist-list">${list.map((h) => `<button type="button" class="hist-item" data-act="history-open" data-id="${esc(h.id)}">
+      <span class="hi-st ${historyStatusClass(h.status)}">${historyStatusIcon(h.status)}</span>
+      <span class="hi-main"><span class="hi-title">${esc(h.title || baseName(h.base) || '')}</span><span class="hi-sub">${esc(t('history.when'))} ${esc(fmtDateTime(h.createdAt))}</span></span>
+    </button>`).join('')}</div></section>`;
+}
+
+function renderPresetPanel(tl) {
+  const ts = state.tool;
+  const list = state.presets.filter((p) => p.tool === tl.id);
+  const cur = ts.pickedPreset && list.some((p) => p.id === ts.pickedPreset) ? ts.pickedPreset : '';
+  const def = presetDefaultId(tl.id);
+  return `<div class="panel" id="presetPanel" data-testid="tool-presets">
+    <div class="panel-title">${esc(t('tool.preset'))}</div>
+    <div class="preset-row" style="margin-top:8px">
+      <label class="sr-only" for="toolPresetSelect">${esc(t('presets.selectLabel'))}</label>
+      <select id="toolPresetSelect" data-testid="tool-preset-select" data-change="tool-preset">
+        <option value="">${esc(t('tool.presetNone'))}</option>
+        ${list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.id === def ? ' · ' + esc(t('presets.defaultOn')) : ''}</option>`).join('')}
+      </select>
+    </div>
+    <div class="out-actions" style="margin-top:0">
+      <button type="button" class="btn btn-sm" id="presetSaveBtn" data-testid="preset-save" data-act="save-preset">${esc(t('tool.presetSave'))}</button>
+      ${cur ? `<button type="button" class="btn btn-sm btn-ghost" data-act="preset-set-default" data-id="${esc(cur)}" ${cur === def ? 'disabled' : ''}>${cur === def ? esc(t('presets.defaultOn')) : esc(t('presets.default'))}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-act="preset-delete-tool" data-id="${esc(cur)}">${esc(t('common.delete'))}</button>` : ''}
+    </div>
+    ${cur && cur === def ? `<div class="panel-sub" style="margin-top:8px">${esc(t('presets.defaultNote'))}</div>` : ''}
+  </div>`;
+}
+
+function renderHtmlEntry(tl) {
+  let draft = null;
+  try { draft = window.ZJHtmlEditor && window.ZJHtmlEditor.draftInfo ? window.ZJHtmlEditor.draftInfo() : null; } catch { draft = null; }
+  return `<div class="tool-cols"><div class="tool-main">
+    <section class="panel" id="htmlEntry"><div class="html-entry">
+      <span class="cat-ico" style="width:44px;height:44px">${CAT_ICON.web}</span>
+      <div style="min-width:0"><h2 class="h2" style="margin:0">${esc(t('tool.htmlTitle'))}</h2><p class="muted small" style="margin:4px 0 0;line-height:1.6">${esc(t('tool.htmlDesc'))}</p></div>
+      <div class="dz-actions" style="margin-top:4px">
+        <button type="button" class="btn btn-primary" id="html-open-pick" data-testid="html-open-pick" data-act="html-pick">${esc(t('tool.htmlOpen'))}</button>
+        <button type="button" class="btn" id="html-open-url" data-testid="html-open-url" data-act="html-url">${esc(t('tool.htmlOpenUrl'))}</button>
+        <button type="button" class="btn" id="html-new" data-testid="html-new" data-act="html-new">${esc(t('tool.htmlNew'))}</button>
+        ${draft ? `<button type="button" class="btn" id="html-resume" data-testid="html-resume" data-act="html-resume">${esc(t('tool.htmlResume'))}</button>` : ''}
+      </div>
+      ${draft ? `<div class="small muted">${esc(t('tool.htmlDraftNote'))} ${esc(draft.name || baseName(draft.path || ''))}${draft.savedAt ? ` · ${esc(fmtDateTime(draft.savedAt))}` : ''}</div>` : ''}
+      <div class="small muted" style="line-height:1.7">${esc(t('tool.htmlUnsupported'))}</div>
+    </div></section>
+    <section class="panel"><div class="panel-title" style="margin-bottom:6px">${esc(t('he.boundTitle') || t('tool.optionsTitle'))}</div><div class="small muted" style="line-height:1.8">${esc(t('he.boundNote'))}</div></section>
+  </div><div class="tool-side"></div></div>`;
+}
+
+/* ---------- 打开工具 / 文件 ---------- */
+function applyPresetToTool(pid) {
+  const ts = state.tool; const tool = toolById(ts.id);
+  if (!pid || !tool) { ts.pickedPreset = ''; return false; }
+  const p = state.presets.find((x) => x.id === pid);
+  if (!p) { ts.pickedPreset = ''; return false; }
+  ts.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, p.options || {}));
+  ts.pickedPreset = p.id;
   return true;
 }
 
-function bindEvents() {
-  // New task picker / tool list
-  $('#btnNewTask').addEventListener('click', () => openPicker('new'));
-  $('#btnSwitchTool').addEventListener('click', () => openPicker('switch'));
-  $('#btnClosePicker').addEventListener('click', closePicker);
-  $('#toolPickerModal').addEventListener('click', (e) => { if (e.target === $('#toolPickerModal')) closePicker(); });
-  $('#toolsNav').addEventListener('click', (e) => {
-    const b = e.target.closest('.tool-btn');
-    if (!b || state.running) return;
-    newTask(b.dataset.tool);
-  });
-  // Drop zone
-  $('#btnPick').addEventListener('click', pickFiles);
-  $('#btnPickFolder').addEventListener('click', pickFolder);
-  $('#btnAdd').addEventListener('click', pickFiles);
-  $('#btnClearFiles').addEventListener('click', () => {
-    if (state.running) return;
-    state.files = [];
-    clearOutputsUI();
-    renderFiles();
-  });
-  $('#fileList').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-act]');
-    if (!btn || state.running) return;
-    const li = btn.closest('.file-item');
-    const idx = Number(li && li.dataset.idx);
-    if (!Number.isInteger(idx)) return;
-    const act = btn.dataset.act;
-    if (act === 'remove') state.files.splice(idx, 1);
-    if (act === 'up' && idx > 0) [state.files[idx - 1], state.files[idx]] = [state.files[idx], state.files[idx - 1]];
-    if (act === 'down' && idx < state.files.length - 1) [state.files[idx + 1], state.files[idx]] = [state.files[idx], state.files[idx + 1]];
-    clearOutputsUI();
-    renderFiles();
-  });
-
-  // Global drag and drop
-  let dragDepth = 0;
-  document.addEventListener('dragenter', (e) => {
-    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
-    e.preventDefault();
-    dragDepth += 1;
-    document.body.classList.add('dragging');
-  });
-  document.addEventListener('dragover', (e) => {
-    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
-    e.preventDefault();
-    document.body.classList.add('dragging');
-  });
-  document.addEventListener('dragleave', (e) => {
-    if (!e.dataTransfer) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) document.body.classList.remove('dragging');
-  });
-  document.addEventListener('drop', async (e) => {
-    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
-    e.preventDefault();
-    dragDepth = 0;
-    document.body.classList.remove('dragging');
-    if (state.running) return;
-    const paths = [];
-    for (const f of Array.from(e.dataTransfer.files)) {
-      try {
-        const p = api.pathForFile(f);
-        if (p) paths.push(p);
-      } catch {}
-    }
-    if (paths.length) await addPaths(paths);
-  });
-
-  // Paste files or screenshots (⌘V / Ctrl+V). The main process intercepts the
-  // shortcut (Chromium does not fire paste on non-editable documents) and reads
-  // Finder file URLs / clipboard images.
-  async function pasteFromClipboard() {
-    if (state.running) return;
-    const r = await api.invoke('import-clipboard');
-    if (r && r.ok && Array.isArray(r.data) && r.data.length) await addPaths(r.data);
+function openTool(id, opts = {}) {
+  const tool = toolById(id);
+  if (!tool) return;
+  if (state.tool.id !== id) {
+    state.tool = { id, files: [], options: defaultsFor(tool), outDir: '', result: (state.lastResultByTool && state.lastResultByTool[id]) || null, pickedPreset: '', showAllOutputs: false };
+    const defId = presetDefaultId(id);
+    const defP = defId ? state.presets.find((p) => p.id === defId && p.tool === id) : null;
+    if (defP) { state.tool.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, defP.options || {})); state.tool.pickedPreset = defP.id; }
   }
-  if (api.onPasteClipboard) api.onPasteClipboard(() => { pasteFromClipboard(); });
-  window.addEventListener('paste', async (e) => {
-    if (state.running) return;
-    const dt = e.clipboardData;
-    if (!dt) return;
-    if (Array.from(dt.files || []).length || Array.from(dt.items || []).some((it) => it.type && it.type.startsWith('image/'))) {
-      e.preventDefault();
-      await pasteFromClipboard();
-    }
+  const ts = state.tool;
+  const incoming = [];
+  if (Array.isArray(opts.files)) incoming.push(...opts.files);
+  if (opts.home && state.homeFiles.length) incoming.push(...state.homeFiles);
+  if (state.pendingFiles && state.pendingFiles.length) { incoming.push(...state.pendingFiles); state.pendingFiles = null; }
+  if (incoming.length) {
+    const seen = new Set(ts.files);
+    for (const p of incoming) { const s = String(p); if (seen.has(s)) continue; if (ts.files.length >= 300) { toast(t('tool.overLimit')); break; } seen.add(s); ts.files.push(s); }
+  }
+  navigate({ name: 'tool', id });
+}
+
+function openEditor(path, initial) {
+  let root = document.getElementById('htmlEditor');
+  if (!root) { root = document.getElementById('editorRoot'); }
+  if (!root) { root = document.createElement('div'); root.id = 'htmlEditor'; root.setAttribute('data-testid', 'html-editor'); document.body.appendChild(root); }
+  root.hidden = false;
+  if (!window.ZJHtmlEditor || typeof window.ZJHtmlEditor.mount !== 'function') { toast(t('err.GENERIC')); return; }
+  if (state.editor) { try { state.editor.focus(); } catch { /* ignore */ } return; }
+  root.innerHTML = '';
+  const init = (initial && typeof initial === 'object') ? initial : {};
+  const ctrl = window.ZJHtmlEditor.mount(root, {
+    path: path || '',
+    html: typeof init.html === 'string' ? init.html : undefined,
+    name: typeof init.name === 'string' ? init.name : undefined,
+    baseUrl: typeof init.baseUrl === 'string' ? init.baseUrl : undefined,
+    lang: () => lang,
+    t: (k, vars) => t(k, vars),
+    invoke: (action, payload) => call(action, payload),
+    toast: (m) => toast(m),
+    confirm: (opts) => askConfirm(Object.assign({ title: t('he.unsavedTitle') }, opts || {})),
+    onClose: () => { root.innerHTML = ''; root.hidden = true; state.editor = null; scheduleRender(); },
   });
+  state.editor = ctrl || { focus: () => {} };
+}
 
-  $('#btnPaste').addEventListener('click', () => { pasteFromClipboard(); });
+/* ---------- 文件添加 ---------- */
+async function pickPaths(kind, multiple) {
+  let first;
+  try { first = await call('choose-files', { kind, multiple: !!multiple }); }
+  catch (err) { toast(errMsg(err)); return null; }
+  const paths = Array.isArray(first) ? first : (first ? [first] : []);
+  if (!paths.length) return [];
+  let list;
+  try { list = await call('expand', { kind: kind || 'any', paths }); }
+  catch (err) { toast(errMsg(err)); return null; }
+  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  if (!arr.length) { toast(t('tool.expandEmpty')); return []; }
+  return arr.map(String);
+}
 
-  // Options changes
-  $('#optionsPanel').addEventListener('input', (e) => {
-    const el = e.target.closest('[data-opt]');
-    if (!el) return;
-    const k = el.dataset.opt;
-    curOpts()[k] = el.type === 'checkbox' ? el.checked : el.value;
-  });
-  $('#optionsPanel').addEventListener('change', (e) => {
-    const el = e.target.closest('[data-opt]');
-    if (!el) return;
-    const k = el.dataset.opt;
-    curOpts()[k] = el.type === 'checkbox' ? el.checked : el.value;
-    if (k === 'mode') syncOptionVisibility();
-    if (k === 'wordMode') { const n = $('#optionsPanel .opt-note'); if (n) n.textContent = state.t(el.value === 'editable' ? 'opt.wordNote.editable' : 'opt.wordNote.layout'); }
-  });
+async function addPathsToTool(paths) {
+  if (!paths || !paths.length) return 0;
+  const ts = state.tool;
+  const seen = new Set(ts.files);
+  let added = 0; let over = false;
+  for (const p of paths) {
+    const s = String(p);
+    if (seen.has(s)) continue;
+    if (ts.files.length >= 300) { over = true; break; }
+    seen.add(s); ts.files.push(s); added += 1;
+  }
+  if (added) { ts.result = ts.result; toast(t('wb.tray', { n: added })); }
+  if (over) toast(t('tool.overLimit'));
+  return added;
+}
 
-  // Output dir
-  $('#btnOutChange').addEventListener('click', async () => {
-    const r = await api.invoke('choose-out-dir', { current: state.settings.outputDir || '' });
-    if (!r.ok) { toast(formatError(r.error)); return; }
-    if (!r.data) return;
-    await saveSettings({ outputDir: r.data });
-  });
-  $('#outPath').style.cursor = 'pointer';
-  $('#outPath').title = state.t('out.label');
-  $('#outPath').addEventListener('click', () => $('#btnOutChange').click());
-  $('#btnOutReset').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
+async function addFilesToTool(kind) {
+  const tl = toolById(state.tool.id);
+  if (!tl) return;
+  if (kind === 'html') {
+    let ps;
+    try { ps = await call('choose-files', { kind: 'html', multiple: false }); } catch (err) { toast(errMsg(err)); return; }
+    const arr = Array.isArray(ps) ? ps : (ps ? [ps] : []);
+    if (arr.length) openEditor(String(arr[0]));
+    return;
+  }
+  const paths = await pickPaths(kind || tl.kind || 'any', tl.multiple !== false);
+  if (paths && paths.length) { await addPathsToTool(paths); scheduleRender(); }
+}
 
-  // Run
-  $('#btnRun').addEventListener('click', runTool);
+async function addFolderToTool(kind) {
+  let dir;
+  try { dir = await call('choose-folder', { title: t('tool.addFolder'), current: '' }); } catch (err) { toast(errMsg(err)); return; }
+  const d = typeof dir === 'string' ? dir : (dir && (dir.path || dir.dir)) || '';
+  if (!d) return;
+  let list;
+  try { list = await call('expand', { kind: kind || 'any', paths: [d] }); } catch (err) { toast(errMsg(err)); return; }
+  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  if (!arr.length) { toast(t('tool.expandEmpty')); return; }
+  const added = await addPathsToTool(arr.map(String));
+  if (added) scheduleRender();
+}
 
-  // Result actions
-  $('#resultBox').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-open], [data-reveal]');
-    if (!b) return;
-    if (b.dataset.open) openPath(b.dataset.open, 'open');
-    else openPath(b.dataset.reveal, 'reveal');
-  });
+/* ---------- 工作台文件 ---------- */
+function homeMerge(paths) {
+  const seen = new Set(state.homeFiles);
+  let added = 0;
+  for (const p of paths || []) { const s = String(p); if (seen.has(s)) continue; if (state.homeFiles.length >= 300) { toast(t('tool.overLimit')); break; } seen.add(s); state.homeFiles.push(s); added += 1; }
+  return added;
+}
 
-  // Settings page (main-area page, not a modal)
-  const openSettings = () => {
-    if (!$('#toolPickerModal').hidden) closePicker();
-    $('.app').classList.add('settings-open');
-    renderSettingsState();
-    state.lastUpdate = null;
-    renderUpdateBox();
-    $('#settingsPage').hidden = false;
-    $('.topbar').hidden = true;
-    $('#newTaskWorkspace').hidden = true;
-    $('#historyDetail').hidden = true;
-    $('#htmlEditor').hidden = true;
-    $$('.settings-tab').forEach((b) => b.classList.toggle('on', b.dataset.stab === 'general'));
-    $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== 'general'; });
+async function homeAddFiles() {
+  const paths = await pickPaths('any', true);
+  if (paths && paths.length) { homeMerge(paths); scheduleRender(); }
+}
+
+async function homeAddFolder() {
+  let dir;
+  try { dir = await call('choose-folder', { title: t('wb.pickFolder'), current: '' }); } catch (err) { toast(errMsg(err)); return; }
+  const d = typeof dir === 'string' ? dir : (dir && (dir.path || dir.dir)) || '';
+  if (!d) return;
+  let list;
+  try { list = await call('expand', { kind: 'any', paths: [d] }); } catch (err) { toast(errMsg(err)); return; }
+  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  if (!arr.length) { toast(t('tool.expandEmpty')); return; }
+  if (homeMerge(arr.map(String))) scheduleRender();
+}
+
+async function homePaste() {
+  try {
+    const res = await call('import-clipboard');
+    const arr = Array.isArray(res) ? res : (res && Array.isArray(res.paths) ? res.paths : []);
+    if (!arr.length) { toast(t('tool.expandEmpty')); return; }
+    if (homeMerge(arr.map(String))) scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+/* ---------- 运行 / 入队 ---------- */
+/* Part 2 结束：队列逻辑与视图在下一段 */
+/* ============================================================
+ * 9. 任务队列（渲染层串行：一次只派发一个 run）
+ * ============================================================ */
+function missingComps() { return (state.components || []).filter((c) => c && c.status === 'missing'); }
+function reminderOn() { return LS.get('zj.reminder.v1', true) !== false; }
+
+function enqueueRun() {
+  const tl = toolById(state.tool.id);
+  if (!tl) return;
+  const ts = state.tool; const n = ts.files.length;
+  const min = Math.max(1, Number(tl.min) || 1);
+  if (n === 0) { toast(t('tool.needFile')); return; }
+  if (n < min) { toast(t('tool.needMore', { n: min, m: min - n })); return; }
+  if (Date.now() - (state.enqueueAt || 0) < 350) return;
+  state.enqueueAt = Date.now();
+  const options = normalizeOptions(tl, ts.options);
+  if (ts.outDir) options.outDir = ts.outDir;
+  const entry = {
+    id: uid('task'), tool: tl.id, files: ts.files.slice(), options, outDir: ts.outDir || '',
+    status: 'waiting', current: 0, total: n, file: '', stage: '', cancelling: false,
+    createdAt: Date.now(), result: null, userOptions: JSON.parse(JSON.stringify(ts.options || {})),
   };
-  const closeSettings = () => {
-    $('.app').classList.remove('settings-open');
-    $('#settingsPage').hidden = true;
-    $('.topbar').hidden = false;
-    if (htmlEditor && htmlEditor.sourcePath) {
-      $('#htmlEditor').hidden = false;
-      $('#newTaskWorkspace').hidden = true;
-      $('#historyDetail').hidden = true;
-      $('#outbox').hidden = true;
-    } else if (state.view === 'history' && state.historyItem) {
-      $('#newTaskWorkspace').hidden = true;
-      $('#historyDetail').hidden = false;
-      $('#outbox').hidden = true;
-    } else {
-      $('#newTaskWorkspace').hidden = false;
-      $('#historyDetail').hidden = true;
-      $('#outbox').hidden = curMeta().kind === 'html';
+  state.queue.push(entry);
+  state.paused = false;
+  toast(t('tool.addedToQueue'), { label: t('queue.viewResult'), fn: () => navigate({ name: 'queue' }) });
+  updateChrome();
+  if (!state.processing) startNext(); else scheduleRender();
+}
+
+async function startNext() {
+  if (state.processing) return;
+  const entry = state.queue.find((q) => q.status === 'waiting');
+  if (!entry) { state.processing = false; state.activeKey = null; updateChrome(); return; }
+  state.processing = true; state.activeKey = entry.id; state.paused = false;
+  entry.status = 'running'; entry.startedAt = Date.now(); entry.current = 0; entry.cancelling = false;
+  updateChrome(); scheduleRender();
+  let res = null;
+  try {
+    const data = await call('run', { taskKey: entry.id, tool: entry.tool, files: entry.files, options: entry.options });
+    res = { ok: true, data: data || {} };
+  } catch (err) {
+    const code = (err && err.code) || 'GENERIC';
+    const error = { code, message: (err && err.message) || '', detail: (err && err.detail) || '' };
+    const hist = err && err.historyItem;
+    res = { ok: false, error, cancelled: code === 'CANCELLED', historyItem: hist || null };
+  }
+  const d = res.data || {};
+  entry.status = res.ok ? (outcomeKind(res) === 'success' ? 'success' : 'partial') : (res.cancelled ? 'cancelled' : 'failed');
+  entry.finishedAt = Date.now();
+  entry.current = entry.total;
+  entry.result = res;
+  const histItem = (res.ok && d.historyItem) || res.historyItem || null;
+  if (histItem) upsertHistory(histItem); else reloadHistory();
+  state.lastResultByTool = state.lastResultByTool || {};
+  state.lastResultByTool[entry.tool] = res;
+  if (state.tool.id === entry.tool && state.route.name === 'tool') { state.tool.result = res; state.tool.showAllOutputs = false; }
+  state.processing = false; state.activeKey = null;
+  try {
+    if (res.ok && entry.status !== 'success' && reminderOn() && document.hidden && typeof Notification === 'function') {
+      new Notification(t('app.name'), { body: t('result.titlePartial', { n: Number(d.failed) || 0 }), silent: true });
+    } else if (res.ok && reminderOn() && document.hidden && typeof Notification === 'function') {
+      new Notification(t('app.name'), { body: t('result.titleSuccess', { n: (d.outputs || []).length }), silent: true });
     }
+  } catch { /* 通知不可用时静默 */ }
+  const waiting = state.queue.filter((q) => q.status === 'waiting').length;
+  if (!res.ok && res.cancelled && waiting > 0) {
+    state.paused = true;
+    toast(t('queue.cancelledPaused', { n: waiting }), { label: t('queue.startNext'), fn: () => resumeQueue() });
+  }
+  updateChrome(); scheduleRender();
+  if (waiting > 0 && !state.paused) setTimeout(() => { startNext(); }, 60);
+}
+
+function resumeQueue() {
+  state.paused = false;
+  updateChrome(); scheduleRender();
+  startNext();
+}
+
+async function cancelEntry(id) {
+  const e = state.queue.find((q) => q.id === id);
+  if (!e) return;
+  if (e.status === 'waiting') {
+    state.queue = state.queue.filter((q) => q.id !== id);
+    if (!state.processing) state.paused = false;
+    toast(t('queue.removed'));
+    updateChrome(); scheduleRender();
+    return;
+  }
+  if (e.status !== 'running' || e.cancelling) return;
+  e.cancelling = true;
+  updateProgressDom(e); scheduleRender();
+  try { await call('task-cancel', { taskKey: e.id }); }
+  catch (err) { e.cancelling = false; toast(errMsg(err)); scheduleRender(); }
+}
+
+function handleProgress(info) {
+  if (!info) return;
+  const e = state.queue.find((q) => q.id === info.taskKey);
+  if (!e) return;
+  if (typeof info.total === 'number' && info.total > 0) e.total = info.total;
+  if (typeof info.current === 'number' && info.current >= 0) e.current = Math.min(e.total || info.current, info.current);
+  if (info.file) e.file = String(info.file);
+  if (info.stage) e.stage = String(info.stage);
+  if (state.route.name === 'queue') { scheduleRender(); }
+  else if (state.route.name === 'tool' && state.tool.id === e.tool) updateProgressDom(e);
+}
+
+function updateProgressDom(e) {
+  if (!e) return;
+  const shown = Math.max(1, Math.min(e.current || 0, e.total || 1));
+  const pct = e.total > 0 ? Math.max(0, Math.min(100, Math.round(((e.current || 0) / e.total) * 100))) : 0;
+  const bar = document.getElementById('runBar');
+  if (bar) bar.style.width = pct + '%';
+  const pb = document.querySelector('#runBox .progress');
+  if (pb) { pb.setAttribute('aria-valuenow', String(pct)); }
+  const txt = document.getElementById('runProgressText');
+  if (txt) txt.textContent = t('queue.currentStep', { c: shown, t: e.total || 0 });
+  const f = document.getElementById('runProgressFile');
+  if (f) f.textContent = baseName(e.file || '');
+  const st = document.getElementById('runState');
+  if (st) st.textContent = e.cancelling ? t('tool.cancelling') : t('tool.running');
+  const cb = document.getElementById('cancel-button');
+  if (cb && e.cancelling) { cb.disabled = true; cb.textContent = t('tool.cancelling'); }
+}
+
+function queueStatusKey(st) {
+  if (st === 'running') return 'queue.running';
+  if (st === 'waiting') return 'queue.waiting';
+  if (st === 'success') return 'queue.done';
+  if (st === 'partial') return 'queue.partial';
+  if (st === 'failed') return 'queue.failed';
+  if (st === 'cancelled') return 'queue.cancelled';
+  return 'queue.done';
+}
+function queueStatusTone(st) {
+  if (st === 'running') return 'badge-info';
+  if (st === 'success') return 'badge-ok';
+  if (st === 'partial') return 'badge-warn';
+  if (st === 'failed') return 'badge-danger';
+  if (st === 'cancelled') return 'badge-muted';
+  return 'badge-soft';
+}
+
+function renderQueueItem(q, list) {
+  const tl = toolById(q.tool);
+  const name = tl ? toolName(tl) : q.tool;
+  const base = q.files && q.files.length ? baseName(q.files[0]) : '';
+  const more = q.files.length > 1 ? ` +${q.files.length - 1}` : '';
+  const waitingList = list.filter((x) => x.status === 'waiting');
+  const idx = q.status === 'waiting' ? waitingList.findIndex((x) => x.id === q.id) + 1 : 0;
+  const shown = Math.max(1, Math.min(q.current || 0, q.total || 1));
+  const pct = q.total > 0 ? Math.max(0, Math.min(100, Math.round(((q.current || 0) / q.total) * 100))) : 0;
+  const canCancel = q.status === 'running' || q.status === 'waiting';
+  let bar = '';
+  if (q.status === 'running') {
+    bar = `<div class="progress" role="progressbar" aria-label="${esc(t('queue.progressLabel'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
+      <div class="qi-progress-text small muted" id="qiProgress-${esc(q.id)}">${esc(t('queue.currentStep', { c: shown, t: q.total || 0 }))} · ${esc(baseName(q.file || ''))}</div>`;
+  } else if (q.status === 'partial' || q.status === 'success') {
+    const d = (q.result && q.result.data) || {};
+    bar = `<div class="qi-progress-text small muted">${esc(t('result.generated', { m: (d.outputs || []).length }))}</div>`;
+  }
+  return `<div class="queue-item ${q.status === 'running' ? 'is-running' : ''}" data-qi="${esc(q.id)}" data-testid="queue-item" data-status="${esc(q.status)}">
+    <div class="qi-head">
+      <span class="qi-title"><strong>${esc(name)}</strong>${base ? ` · <span class="ellipsis">${esc(base)}${esc(more)}</span>` : ''}</span>
+      <span class="spacer"></span>
+      ${q.status === 'waiting' && idx ? `<span class="badge badge-muted">${esc(t('queue.position', { n: idx }))}</span>` : ''}
+      <span class="badge ${queueStatusTone(q.status)}">${esc(q.cancelling ? t('queue.cancelling') : t(queueStatusKey(q.status)))}</span>
+    </div>
+    <div class="qi-meta small muted">${esc(t('queue.filesCount', { n: q.files.length }))}${q.stage && q.status === 'running' ? ` · ${esc(t('queue.stage', { stage: q.stage }))}` : ''}</div>
+    ${bar}
+    <div class="qi-actions">
+      ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-act="cancel-entry" data-key="${esc(q.id)}" ${q.cancelling ? 'disabled' : ''}>${esc(q.status === 'waiting' ? t('queue.cancelWaiting') : (q.cancelling ? t('tool.cancelling') : t('tool.cancel')))}</button>` : ''}
+      ${q.status !== 'running' && q.status !== 'waiting' && q.result ? `<button type="button" class="btn btn-sm" data-act="queue-result" data-key="${esc(q.id)}">${esc(t('queue.viewResult'))}</button>` : ''}
+      ${q.status !== 'running' && q.status !== 'waiting' ? `<button type="button" class="btn btn-sm btn-ghost" data-act="goto-history">${esc(t('queue.goHistory'))}</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderQueuePage() {
+  const list = state.queue;
+  const waiting = list.filter((q) => q.status === 'waiting').length;
+  const paused = !!state.paused && waiting > 0 && !state.processing;
+  let html = `<div class="view-inner" data-testid="queue-page">
+    <div class="page-head"><div><h1>${esc(t('queue.title'))}</h1><p class="sub">${esc(t('queue.sub'))}</p></div>
+      ${!state.processing && waiting > 0 ? `<button type="button" class="btn btn-primary" id="queueStartNext" data-testid="queue-start-next" data-act="queue-start-next">${esc(t('queue.startNext'))}</button>` : ''}
+    </div>
+    <div id="queuePanel" data-testid="queue-panel">
+      ${paused ? `<div class="note note-warn" style="margin-bottom:12px">${esc(t('queue.cancelledPaused', { n: waiting }))}</div>` : ''}`;
+  if (!list.length) html += `<div class="empty">${esc(t('queue.empty'))}</div>`;
+  else html += `<div class="queue-list">${list.map((q) => renderQueueItem(q, list)).join('')}</div>`;
+  html += `</div></div>`;
+  return html;
+}
+
+function showQueueResult(id) {
+  const q = state.queue.find((x) => x.id === id);
+  if (!q || !q.result) return;
+  const tl = toolById(q.tool);
+  if (!tl) { navigate({ name: 'history' }); return; }
+  if (tl.editor === 'html' || tl.id === 'html-edit') { navigate({ name: 'history' }); return; }
+  state.lastResultByTool = state.lastResultByTool || {};
+  state.lastResultByTool[q.tool] = q.result;
+  if (state.tool.id !== q.tool) {
+    state.tool = { id: q.tool, files: q.files.slice(), options: Object.assign(defaultsFor(tl), q.userOptions || normalizeOptions(tl, q.options || {})), outDir: q.outDir || '', result: q.result, pickedPreset: '', showAllOutputs: false };
+  } else {
+    state.tool.result = q.result; state.tool.showAllOutputs = false;
+  }
+  navigate({ name: 'tool', id: q.tool });
+  setTimeout(() => { const el = document.getElementById('resultCard'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); }, 80);
+}
+
+/* ============================================================
+ * 10. 历史记录
+ * ============================================================ */
+function statusBucket(st) {
+  const k = historyStatusKey(st);
+  return k.replace('status.', '');
+}
+
+function historyFiltered() {
+  const f = state.historyFilter || { q: '', status: '', cat: '' };
+  const q = String(f.q || '').trim().toLowerCase();
+  return historySort(state.history).filter((h) => {
+    if (f.status && f.status !== 'all' && statusBucket(h.status) !== f.status) return false;
+    if (f.cat && f.cat !== 'all') { const tl = toolById(h.tool); if (!tl || tl.cat !== f.cat) return false; }
+    if (q) {
+      const txt = [historySearchText(h), toolName(toolById(h.tool)) || '', h.title || '', h.base || ''].join(' ').toLowerCase();
+      if (!txt.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function historyItemHtml(h) {
+  const tl = toolById(h.tool);
+  const name = tl ? toolName(tl) : (h.tool || '');
+  const first = (Array.isArray(h.inputs) && h.inputs.length) ? (typeof h.inputs[0] === 'string' ? h.inputs[0] : (h.inputs[0] && (h.inputs[0].path || h.inputs[0].file)) || '') : '';
+  const fileLabel = (first ? baseName(first) : '') + (Number(h.inputCount) > 1 ? ` +${Number(h.inputCount) - 1}` : '');
+  const sub = [h.summary || '', t('history.inputCount', { n: Number(h.inputCount) || 0, m: Number(h.outputCount) || 0 })].filter(Boolean).join(' · ');
+  return `<div class="hist-item" role="button" tabindex="0" data-act="history-open" data-id="${esc(h.id)}" data-testid="history-item" data-status="${esc(h.status || '')}">
+    <span class="hi-st ${historyStatusClass(h.status)}" aria-hidden="true">${historyStatusIcon(h.status)}</span>
+    <div class="hi-main">
+      <div class="hi-title">${esc(name)}${fileLabel ? ` · ${esc(fileLabel)}` : ''}</div>
+      <div class="hi-sub small muted">${esc(sub)}</div>
+    </div>
+    <span class="hi-when small muted">${esc(relTime(h.createdAt))}</span>
+    <div class="hi-actions">
+      <button type="button" class="icon-btn fi-btn" data-act="history-delete" data-id="${esc(h.id)}" title="${esc(t('common.delete'))}" aria-label="${esc(t('history.deleteTitle'))}">✕</button>
+    </div>
+  </div>`;
+}
+
+function historyGroupsHtml() {
+  const list = historyFiltered();
+  if (!list.length) {
+    return `<div class="empty" data-testid="history-empty">${esc(state.history.length ? t('history.noMatch') : t('history.empty'))}</div>`;
+  }
+  const today = dayStart(Date.now());
+  const yest = today - 86400000;
+  const groups = { today: [], yesterday: [], earlier: [] };
+  for (const h of list) {
+    const d0 = dayStart(h.createdAt || 0);
+    if (d0 >= today) groups.today.push(h); else if (d0 >= yest) groups.yesterday.push(h); else groups.earlier.push(h);
+  }
+  const out = [];
+  for (const [k, labelKey] of [['today', 'history.today'], ['yesterday', 'history.yesterday'], ['earlier', 'history.earlier']]) {
+    if (!groups[k].length) continue;
+    out.push(`<div class="hist-group" data-group="${k}"><div class="hist-group-title">${esc(t(labelKey))}</div><div class="hist-list">${groups[k].map(historyItemHtml).join('')}</div></div>`);
+  }
+  return out.join('');
+}
+
+function renderHistoryPage() {
+  const f = state.historyFilter || { q: '', status: '', cat: '' };
+  const statusOpts = [['', 'history.statusAll'], ['success', 'history.statusSuccess'], ['partial', 'history.statusPartial'], ['failed', 'history.statusFailed'], ['cancelled', 'history.statusCancelled']];
+  const cats = state.categories || [];
+  return `<div class="view-inner" data-testid="history-page">
+    <div class="page-head"><div><h1>${esc(t('history.title'))}</h1><p class="sub">${esc(t('history.sub'))}</p></div>
+      ${state.history.length ? `<button type="button" class="btn btn-sm btn-ghost" id="historyClear" data-testid="history-clear" data-act="history-clear">${esc(t('history.clear'))}</button>` : ''}
+    </div>
+    <div class="hist-toolbar">
+      <div class="search-box">
+        <input type="text" id="historySearch" data-testid="history-search" data-input="history-q" value="${esc(f.q || '')}" placeholder="${esc(t('history.searchPlaceholder'))}" aria-label="${esc(t('history.searchPlaceholder'))}" autocomplete="off" spellcheck="false">
+      </div>
+      <select id="historyStatus" data-testid="history-status" data-change="history-status" aria-label="${esc(t('history.statusAll'))}">
+        ${statusOpts.map(([v, k]) => `<option value="${v}" ${(f.status || '') === v ? 'selected' : ''}>${esc(t(k))}</option>`).join('')}
+      </select>
+      <select id="historyCat" data-testid="history-cat" data-change="history-cat" aria-label="${esc(t('tools.filterLabel'))}">
+        <option value="">${esc(t('history.catAll'))}</option>
+        ${cats.filter((c) => c.id !== 'all').map((c) => `<option value="${esc(c.id)}" ${f.cat === c.id ? 'selected' : ''}>${esc(catName(c))}</option>`).join('')}
+      </select>
+    </div>
+    <div id="historyGroups" data-testid="history-list">${historyGroupsHtml()}</div>
+  </div>`;
+}
+
+function historyDetailHtml(h) {
+  const tl = toolById(h.tool);
+  const name = tl ? toolName(tl) : (h.tool || '');
+  const inputs = Array.isArray(h.inputs) ? h.inputs : [];
+  const outputs = Array.isArray(h.outputs) ? h.outputs : [];
+  const fails = Array.isArray(h.failed) ? h.failed : [];
+  const optKeys = h.options && typeof h.options === 'object' ? Object.keys(h.options) : [];
+  const pathOf = (x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '');
+  const rowsFor = (list, withOpen) => `<div class="output-list">${list.map((x) => {
+    const p = pathOf(x);
+    return `<div class="output-row"><span class="oname ellipsis" title="${esc(p)}">${esc(baseName(p))}</span><span class="small muted ellipsis grow" title="${esc(p)}">${esc(shortPath(dirName(p), 34))}</span>${withOpen ? `<button type="button" class="btn btn-sm btn-ghost" data-act="open-output" data-path="${esc(p)}">${esc(t('result.open'))}</button>` : ''}<button type="button" class="btn btn-sm btn-ghost" data-act="reveal-output" data-path="${esc(p)}" aria-label="${esc(t('common.reveal'))}">${esc(t('common.reveal'))}</button></div>`;
+  }).join('')}</div>`;
+  return `<div class="hist-detail">
+    <div class="row"><strong>${esc(name)}</strong><span class="badge badge-${historyStatusClass(h.status) === 'ok' ? 'ok' : historyStatusClass(h.status) === 'warn' ? 'warn' : historyStatusClass(h.status) === 'bad' ? 'danger' : 'muted'}">${esc(t(historyStatusKey(h.status)))}</span></div>
+    <div class="small muted">${esc(t('history.when'))}：${esc(fmtDateTime(h.createdAt))} · ${esc(t('history.duration'))}：${esc(fmtDuration(h.durationMs))}</div>
+    <div class="settings-section"><div class="panel-title">${esc(t('history.inputs'))}</div>${inputs.length ? rowsFor(inputs, false) : `<p class="small muted">${esc(t('history.noInputs'))}</p>`}</div>
+    <div class="settings-section"><div class="panel-title">${esc(t('history.outputs'))}</div>${outputs.length ? rowsFor(outputs, true) : `<p class="small muted">${esc(t('history.noOutputs'))}</p>`}</div>
+    <div class="settings-section"><div class="panel-title">${esc(t('history.options'))}</div>${optKeys.length ? `<div class="output-list">${optKeys.map((k) => `<div class="output-row"><span class="oname">${esc(tl ? optLabel((tl.options || []).find((o) => o.key === k) || { key: k }) : k)}</span><span class="small muted">${esc(tl ? optionValueText(tl, k, h.options[k]) : String(h.options[k]))}</span></div>`).join('')}</div>` : `<p class="small muted">${esc(t('history.noOptions'))}</p>`}</div>
+    ${fails.length ? `<div class="settings-section"><div class="panel-title">${esc(t('history.failedList'))}</div><div class="output-list">${fails.map((x) => `<div class="output-row"><span class="oname">${esc(baseName(pathOf(x) || (x && x.name) || ''))}</span><span class="small muted">${esc(String((x && (x.message || x.error || x.reason || x.code)) || x || ''))}</span></div>`).join('')}</div></div>` : ''}
+    ${h.summary ? `<p class="small muted" style="margin-top:8px">${esc(String(h.summary))}</p>` : ''}
+  </div>`;
+}
+
+function startToolWith(tl, paths, options) {
+  if (!tl) return;
+  const useOpts = options && typeof options === 'object' ? normalizeOptions(tl, options) : null;
+  state.tool = {
+    id: tl.id, files: uniq(paths || []).slice(0, 300),
+    options: useOpts ? Object.assign(defaultsFor(tl), useOpts) : defaultsFor(tl),
+    outDir: '', result: null, pickedPreset: '', showAllOutputs: false,
   };
-  $('#btnSettings').addEventListener('click', openSettings);
-  $('#btnSettingsBack').addEventListener('click', closeSettings);
-  $$('.settings-tab').forEach((b) => b.addEventListener('click', () => {
-    const tab = b.dataset.stab;
-    $$('.settings-tab').forEach((x) => x.classList.toggle('on', x === b));
-    $$('[data-spane]').forEach((el) => { el.hidden = el.dataset.spane !== tab; });
-  }));
+  if (!useOpts) {
+    const defP = state.presets.find((p) => p.id === presetDefaultId(tl.id) && p.tool === tl.id);
+    if (defP) { state.tool.options = Object.assign(defaultsFor(tl), normalizeOptions(tl, defP.options || {})); state.tool.pickedPreset = defP.id; }
+  }
+  navigate({ name: 'tool', id: tl.id });
+}
 
-  $('#selLang').addEventListener('change', async (e) => {
-    const lang = e.target.value;
-    if (await saveSettings({ lang })) applyLang();
-  });
-  $('#selTheme').addEventListener('change', async (e) => {
-    const theme = e.target.value;
-    if (await saveSettings({ theme })) applyTheme();
-  });
-  $('#btnSetOutDir').addEventListener('click', async () => {
-    const r = await api.invoke('choose-out-dir', { current: state.settings.outputDir || '' });
-    if (!r.ok) { toast(formatError(r.error)); return; }
-    if (!r.data) return;
-    await saveSettings({ outputDir: r.data });
-    const box = $('#updateBox');
-    if (box) box.hidden = box.hidden;
-  });
-  $('#btnSetOutClear').addEventListener('click', async () => { await saveSettings({ outputDir: '' }); });
-  $('#chkUsage').addEventListener('change', async (e) => {
-    const want = !!e.target.checked;
-    const ok = await saveSettings({ usage: want });
-    if (!ok) { e.target.checked = !want; return; }
-    toast(state.t(want ? 'about.usageOn' : 'about.usageOff'));
-  });
+function retryHistory(h, mode) {
+  const tl = toolById(h.tool);
+  if (!tl) { toast(t('presets.unknownTool', { id: h.tool })); navigate({ name: 'tools' }); return; }
+  const inputs = (Array.isArray(h.inputs) ? h.inputs : []).map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '')).filter(Boolean);
+  if (tl.editor === 'html' || tl.id === 'html-edit') {
+    if (inputs.length) openEditor(inputs[0]); else navigate({ name: 'tool', id: tl.id });
+    return;
+  }
+  if (mode === 'same') {
+    if (!h.options || !Object.keys(h.options).length) toast(t('history.againDefaults'));
+    startToolWith(tl, inputs, h.options || null);
+  } else {
+    state.pendingFiles = inputs;
+    state.toolsFilter = { q: '', cat: tl.cat || 'all' };
+    navigate({ name: 'tools' });
+  }
+}
 
-  // Check update
-  $('#btnCheckUpdate').addEventListener('click', async () => {
-    const btn = $('#btnCheckUpdate');
-    btn.disabled = true;
-    btn.textContent = state.t('about.checking');
-    try {
-      const r = await api.invoke('check-update');
-      if (!r.ok) state.lastUpdate = { ok: false };
-      else state.lastUpdate = r.data;
-      renderUpdateBox();
-    } catch {
-      state.lastUpdate = { ok: false };
-      renderUpdateBox();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = state.t('about.check');
-    }
+function openHistoryDetail(id) {
+  const h = state.history.find((x) => x.id === id);
+  if (!h) return;
+  openModal({
+    title: t('history.detail'), wide: true,
+    body: historyDetailHtml(h),
+    actions: [
+      { label: t('common.close'), cls: 'btn-ghost', id: 'history-close', onClick: () => closeModal() },
+      { label: t('history.retool'), cls: 'btn-ghost', id: 'history-retool', onClick: () => { closeModal(); retryHistory(h, 'other'); } },
+      { label: t('history.again'), cls: 'btn-primary', id: 'history-again', onClick: () => { closeModal(); retryHistory(h, 'same'); } },
+    ],
   });
-  $('#updateBox').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-open-url]');
-    if (!b) return;
-    const r = await api.invoke('open-url', { url: b.dataset.openUrl });
-    if (!r.ok) toast(formatError(r.error));
-  });
-  $('#btnOfficial').addEventListener('click', async () => {
-    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/app/zhijian?c=zhijian' });
-    if (!r.ok) toast(formatError(r.error));
-  });
-  $('#btnFeedback').addEventListener('click', async () => {
-    const r = await api.invoke('open-url', { url: 'https://www.jianqingteng.com/qingtengfang/feedback?c=zhijian' });
-    if (!r.ok) toast(formatError(r.error));
-  });
+}
 
-  // History (always visible left sidebar)
-  $('#historySearch').addEventListener('input', (e) => {
-    state.historyQuery = e.target.value || '';
-    renderHistory();
+function askConfirm(cfg) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; resolve(v); };
+    openModal({
+      title: cfg.title || '',
+      body: `<p>${esc(cfg.body || '')}</p>`,
+      actions: [
+        { label: cfg.cancelText || t('common.cancel'), cls: 'btn-ghost', id: 'modal-cancel', onClick: () => { finish(false); closeModal(); } },
+        { label: cfg.confirmText || t('common.confirm'), cls: cfg.danger ? 'btn-danger-solid' : 'btn-primary', id: 'modal-confirm', onClick: () => { finish(true); closeModal(); } },
+      ],
+      onClose: () => finish(false),
+    });
   });
-  $('#btnClearHistory').addEventListener('click', async () => {
-    if (!state.history.length) return;
-    if (!window.confirm(state.t('history.clearConfirm'))) return;
-    const r = await api.invoke('history-clear');
-    if (!r.ok) { toast(formatError(r.error)); return; }
+}
+
+async function deleteHistoryItem(id) {
+  const h = state.history.find((x) => x.id === id);
+  if (!h) return;
+  const ok = await askConfirm({ title: t('history.deleteTitle'), body: t('history.deleteDesc'), confirmText: t('common.delete'), danger: true });
+  if (!ok) return;
+  try {
+    await call('history-delete', { id });
+    state.history = state.history.filter((x) => x.id !== id);
+    toast(t('history.deleted'));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function clearHistoryAll() {
+  if (!state.history.length) return;
+  const ok = await askConfirm({ title: t('history.clearTitle'), body: t('history.clearDesc'), confirmText: t('history.clear'), danger: true });
+  if (!ok) return;
+  try {
+    await call('history-clear');
     state.history = [];
-    state.historyItem = null;
-    if (state.view === 'history') newTask(state.tool);
-    else renderHistory();
-  });
-  $('#historyBody').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-hist-id]');
-    if (b) openHistoryItem(b.dataset.histId);
-  });
-  $('#historyDetail').addEventListener('click', (e) => {
-    const b = e.target.closest('#btnHistoryNew, [data-hist-open], [data-hist-reveal], [data-hist-folder]');
-    if (!b) return;
-    if (b.id === 'btnHistoryNew') { newTask(state.historyItem ? state.historyItem.tool : state.tool); return; }
-    if (b.dataset.histOpen) openPath(b.dataset.histOpen, 'open');
-    else if (b.dataset.histReveal) openPath(b.dataset.histReveal, 'reveal');
-    else if (b.dataset.histFolder) openPath(b.dataset.histFolder, 'open');
-  });
-  // Escape closes modals
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      if (!$('#settingsPage').hidden) closeSettings();
-      if (!$('#toolPickerModal').hidden) closePicker();
+    toast(t('history.cleared'));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+/* ============================================================
+ * 11. 我的预设
+ * ============================================================ */
+function presetSummary(p) {
+  const tl = toolById(p.tool);
+  if (!tl) return [];
+  const vals = normalizeOptions(tl, p.options || {});
+  const out = [];
+  for (const opt of (tl.options || [])) {
+    const v = vals[opt.key];
+    if (v === undefined || v === null || v === '') continue;
+    out.push(`${optLabel(opt)}：${optionValueText(tl, opt.key, v)}`);
+  }
+  return out;
+}
+
+function presetCardHtml(p) {
+  const tl = toolById(p.tool);
+  const name = tl ? toolName(tl) : t('presets.unknownTool', { id: p.tool });
+  const opts = presetSummary(p);
+  const def = presetDefaultId(p.tool) === p.id;
+  return `<div class="preset-card" data-testid="preset-card" data-id="${esc(p.id)}" data-tool="${esc(p.tool)}">
+    <div class="pc-head">
+      <span class="pc-name" title="${esc(p.name)}">${esc(p.name)}</span>
+      ${def ? `<span class="badge badge-ok">${esc(t('presets.defaultOn'))}</span>` : ''}
+    </div>
+    <div class="pc-tool">${esc(t('presets.tool'))}：${esc(name)}</div>
+    ${opts.length ? `<div class="pc-opts">${opts.slice(0, 6).map((s) => `<span class="pc-opt" title="${esc(s)}">${esc(s)}</span>`).join('')}${opts.length > 6 ? `<span class="pc-opt">+${opts.length - 6}</span>` : ''}</div>` : ''}
+    <div class="pc-actions">
+      <button type="button" class="btn btn-sm btn-primary" data-act="preset-use" data-id="${esc(p.id)}" data-testid="preset-use">${esc(t('presets.use'))}</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="preset-pin" data-id="${esc(p.id)}" aria-pressed="${presetIsPinned(p.id) ? 'true' : 'false'}">${esc(presetIsPinned(p.id) ? t('presets.unpin') : t('presets.pin'))}</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="preset-default" data-id="${esc(p.id)}" ${def ? 'disabled' : ''}>${esc(def ? t('presets.defaultOn') : t('presets.default'))}</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="preset-delete" data-id="${esc(p.id)}" aria-label="${esc(t('presets.deleteTitle', { name: p.name }))}">${esc(t('common.delete'))}</button>
+    </div>
+  </div>`;
+}
+
+function renderPresetsPage() {
+  const list = state.presets.slice();
+  const toolIds = uniq(list.map((p) => p.tool));
+  let filter = state.presetFilter || 'all';
+  if (filter !== 'all' && !toolIds.includes(filter)) filter = 'all';
+  const shown = filter === 'all' ? list : list.filter((p) => p.tool === filter);
+  shown.sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+  return `<div class="view-inner" data-testid="presets-page">
+    <div class="page-head"><div><h1>${esc(t('presets.title'))}</h1><p class="sub">${esc(t('presets.sub'))}</p></div></div>
+    <div class="preset-toolbar">
+      <select id="presetFilter" data-testid="preset-filter" data-change="preset-filter" aria-label="${esc(t('tools.filterLabel'))}">
+        <option value="all" ${filter === 'all' ? 'selected' : ''}>${esc(t('presets.filterAll'))}</option>
+        ${toolIds.map((id) => `<option value="${esc(id)}" ${filter === id ? 'selected' : ''}>${esc(toolName(toolById(id)) || id)}</option>`).join('')}
+      </select>
+      <span class="small muted">${esc(t('presets.newHint'))}</span>
+    </div>
+    ${!list.length
+      ? `<div class="empty" data-testid="presets-empty">${esc(t('presets.empty'))}</div>`
+      : (shown.length ? `<div class="preset-grid" id="presetsGrid">${shown.map(presetCardHtml).join('')}</div>` : `<div class="empty">${esc(t('presets.emptyFor'))}</div>`)}
+  </div>`;
+}
+
+function usePreset(id) {
+  const p = state.presets.find((x) => x.id === id);
+  if (!p) return;
+  const tl = toolById(p.tool);
+  if (!tl) { toast(t('presets.unknownTool', { id: p.tool })); return; }
+  if (tl.editor === 'html' || tl.id === 'html-edit') { navigate({ name: 'tool', id: tl.id }); return; }
+  startToolWith(tl, [], p.options || {});
+  state.tool.pickedPreset = p.id;
+  scheduleRender();
+}
+
+function togglePresetDefault(id, stayOnTool) {
+  const p = state.presets.find((x) => x.id === id);
+  if (!p) return;
+  const m = state.presetMeta || (state.presetMeta = { defaults: {}, pins: [] });
+  if (!m.defaults) m.defaults = {};
+  if (m.defaults[p.tool] === p.id) delete m.defaults[p.tool]; else m.defaults[p.tool] = p.id;
+  savePresetMeta();
+  if (stayOnTool && state.tool.id === p.tool) {
+    if (m.defaults[p.tool] === p.id) state.tool.pickedPreset = p.id;
+    else if (state.tool.pickedPreset === p.id) state.tool.pickedPreset = '';
+  }
+  toast(t('presets.default') + '：' + p.name);
+  scheduleRender();
+}
+
+async function deletePreset(id, stayOnTool) {
+  const p = state.presets.find((x) => x.id === id);
+  if (!p) return;
+  const ok = await askConfirm({ title: t('presets.deleteTitle', { name: p.name }), body: t('presets.deleteDesc'), confirmText: t('presets.delete'), danger: true });
+  if (!ok) return;
+  try {
+    const next = await call('preset-delete', { id });
+    state.presets = Array.isArray(next) ? next : state.presets.filter((x) => x.id !== id);
+    prunePresetMeta();
+    if (stayOnTool && state.tool.id === p.tool) {
+      if (state.tool.pickedPreset === id) state.tool.pickedPreset = '';
     }
+    toast(t('presets.deleted'));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function savePreset() {
+  const ts = state.tool;
+  const tl = toolById(ts.id);
+  if (!tl) return;
+  const name = await promptModal({
+    title: t('tool.presetSave'), label: t('tool.presetNamePrompt'), placeholder: t('tool.presetNamePh'),
+    confirmText: t('tool.presetSave'), hint: t('presets.sub'),
+    validate: (v) => {
+      if (!v) return t('tool.presetNameRequired');
+      if (state.presets.some((p) => p.tool === ts.id && p.name === v)) return t('tool.presetSameName');
+      return '';
+    },
   });
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    if ((state.settings.theme || 'system') === 'system') applyTheme();
+  if (name == null) return;
+  try {
+    const next = await call('preset-save', { name, tool: ts.id, options: JSON.parse(JSON.stringify(normalizeOptions(tl, ts.options))) });
+    state.presets = Array.isArray(next) ? next : state.presets;
+    prunePresetMeta();
+    const created = state.presets.filter((p) => p.tool === ts.id && p.name === name).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))[0];
+    if (created) ts.pickedPreset = created.id;
+    toast(t('tool.presetSaved', { name }));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err) === 'BAD_PRESET' ? t('tool.presetNameRequired') : errMsg(err)); }
+}
+
+/* ============================================================
+ * 12. 设置
+ * ============================================================ */
+function compText(c, field) {
+  const k = `comp.${c.id}.${field}`;
+  const v = t(k);
+  if (v && v !== k) return v;
+  if (field === 'name') return c.name || c.id;
+  if (field === 'desc') return c.detail || c.desc || '';
+  return '';
+}
+
+function openSite(url) {
+  if (!safeUrl(url)) return;
+  logNet('website', url);
+  call('open-url', { url }).catch((err) => toast(errMsg(err)));
+}
+
+function logNet(kind, detail) {
+  state.netLog = state.netLog || [];
+  state.netLog.unshift({ kind, detail: String(detail || ''), at: Date.now() });
+  if (state.netLog.length > 30) state.netLog.length = 30;
+}
+
+function netKindLabel(kind) {
+  const k = 'settings.net.' + kind;
+  const v = t(k);
+  return v && v !== k ? v : (kind || '');
+}
+
+function renderGeneralPanel() {
+  const s = state.settings;
+  const theme = s.theme || 'system';
+  const langV = s.lang || 'system';
+  const outHint = state.defaultOutHint || '';
+  const reminder = reminderOn();
+  const notifOk = typeof Notification !== 'undefined';
+  return `<div class="settings-panel" data-testid="settings-general" id="settingsGeneral">
+    <h2>${esc(t('settings.generalTitle'))}</h2>
+    <div class="settings-card">
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.language'))}</div><div class="sl-hint">${esc(t('settings.languageHint'))}</div></div>
+        <div class="set-control">
+          <select id="settingLang" data-testid="setting-lang" data-change="setting-lang" aria-label="${esc(t('settings.language'))}">
+            <option value="system" ${langV === 'system' ? 'selected' : ''}>${esc(t('settings.langSystem'))}</option>
+            <option value="zh-CN" ${langV === 'zh-CN' ? 'selected' : ''}>简体中文</option>
+            <option value="en-US" ${langV === 'en-US' ? 'selected' : ''}>English</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.theme'))}</div><div class="sl-hint">${esc(t('settings.themeHint'))}</div></div>
+        <div class="set-control">
+          <select id="settingTheme" data-testid="setting-theme" data-change="setting-theme" aria-label="${esc(t('settings.theme'))}">
+            <option value="system" ${theme === 'system' ? 'selected' : ''}>${esc(t('top.themeSystem'))}</option>
+            <option value="light" ${theme === 'light' ? 'selected' : ''}>${esc(t('top.themeLight'))}</option>
+            <option value="dark" ${theme === 'dark' ? 'selected' : ''}>${esc(t('top.themeDark'))}</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.outDir'))}</div><div class="sl-hint">${esc(t('settings.outDirHint'))}</div></div>
+        <div class="set-control">
+          <div class="outdir-box" id="settingsOutDir" data-testid="settings-outdir">${esc(s.outputDir || outHint || t('settings.outDirNotSet'))}</div>
+          <div class="row" style="flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="settingsOutDirChoose" data-act="settings-outdir-choose">${esc(t('settings.outDirChoose'))}</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="settingsOutDirReset" data-act="settings-outdir-reset" ${s.outputDir ? '' : 'disabled'}>${esc(t('settings.outDirReset'))}</button>
+          </div>
+          <div class="small muted">${esc(t('settings.outDirDefault'))}</div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.reminder'))}</div><div class="sl-hint">${esc(t('settings.reminderHint'))}</div></div>
+        <div class="set-control">
+          <label class="opt-switch"><input type="checkbox" id="settingReminder" data-testid="setting-reminder" data-change="setting-reminder" ${reminder && notifOk ? 'checked' : ''}><span>${esc(t('settings.reminderOn'))}</span></label>
+          ${!notifOk ? `<div class="small muted">${esc(t('settings.reminderUnsupported'))}</div>` : ''}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.tour'))}</div></div>
+        <div class="set-control"><div><button type="button" class="btn btn-sm" id="settingsTour" data-act="settings-tour">${esc(t('settings.tourBtn'))}</button></div></div>
+      </div>
+    </div>
+    <p class="about-foot">${esc(t('settings.doneNote'))} · ${esc(t('settings.langInstant'))} ${esc(t('settings.themeInstant'))}</p>
+  </div>`;
+}
+
+function renderComponentsPanel() {
+  const list = state.components || [];
+  const ready = list.filter((c) => c.status === 'ready').length;
+  const missing = list.filter((c) => c.status === 'missing').length;
+  return `<div class="settings-panel" data-testid="settings-components" id="settingsComponents">
+    <h2>${esc(t('settings.componentsTitle'))}</h2>
+    <p class="muted" style="font-size:13px;line-height:1.7;margin-bottom:10px">${esc(t('settings.componentsLead'))}</p>
+    <div class="comp-summary">
+      <span class="badge badge-ok">${esc(t('settings.compReady', { n: ready }))}</span>
+      ${missing ? `<span class="badge badge-warn">${esc(t('settings.compMissing', { m: missing }))}</span>` : ''}
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-sm" id="compRecheck" data-testid="comp-recheck" data-act="comp-recheck">${esc(t('settings.compRecheck'))}</button>
+    </div>
+    <div class="comp-list" data-testid="comp-list">
+      ${list.map((c) => {
+        const isReady = c.status === 'ready';
+        const desc = compText(c, 'desc');
+        const size = compText(c, 'size');
+        return `<div class="comp-card" data-comp="${esc(c.id)}" data-status="${esc(c.status)}">
+          <div class="cc-icon">${esc(c.id)}</div>
+          <div class="cc-main">
+            <div class="cc-name">${esc(compText(c, 'name'))} <span class="badge ${isReady ? 'badge-ok' : 'badge-warn'}">${esc(isReady ? t('settings.compReadyLabel') : t('settings.compMissingLabel'))}</span></div>
+            ${desc ? `<div class="cc-desc">${esc(desc)}</div>` : ''}
+            ${size ? `<div class="cc-size">${esc(size)}</div>` : ''}
+            ${!isReady ? `<div class="cc-size">${esc(c.detail || '')}</div>` : ''}
+          </div>
+          <div class="cc-actions">
+            ${isReady ? '' : `<button type="button" class="btn btn-sm btn-primary" data-act="comp-install" data-id="${esc(c.id)}" data-testid="comp-install">${esc(t('settings.compInstall'))}</button>`}
+            <button type="button" class="btn btn-sm btn-ghost" data-act="open-url" data-url="${esc(SITE_APP)}">${esc(t('settings.compMore'))}</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+    ${missing ? `<div class="note note-info" style="margin-top:10px;line-height:1.7">${esc(t('settings.compInstallNote'))}</div>` : ''}
+    <div class="settings-section"><h3>${esc(t('settings.compBasicsTitle'))}</h3><div class="settings-card small muted" style="line-height:1.7">${esc(t('settings.compBasics'))}</div></div>
+  </div>`;
+}
+
+function renderPrivacyPanel() {
+  const s = state.settings;
+  const consent = s.usageConsent === 'granted';
+  const locked = !!state.usageLocked;
+  let draftCount = 0;
+  try { const d = window.ZJHtmlEditor && window.ZJHtmlEditor.drafts ? window.ZJHtmlEditor.drafts() : []; draftCount = Array.isArray(d) ? d.length : 0; } catch { draftCount = 0; }
+  const logs = state.netLog || [];
+  return `<div class="settings-panel" data-testid="settings-privacy" id="settingsPrivacy">
+    <h2>${esc(t('settings.privacyTitle'))}</h2>
+    <ul class="privacy-lead">
+      <li>${esc(t('settings.privacyPrinciple'))}</li>
+      <li>${esc(t('settings.privacyPrinciple2'))}</li>
+      <li>${esc(t('settings.privacyPrinciple3'))}</li>
+    </ul>
+    <div class="settings-section" style="margin-top:0">
+      <h3>${esc(t('settings.privacyListTitle'))}</h3>
+      <ol class="privacy-list">
+        <li>${esc(t('settings.privacy1'))}</li>
+        <li>${esc(t('settings.privacy2'))}</li>
+        <li>${esc(t('settings.privacy3'))}</li>
+        <li>${esc(t('settings.privacy4'))}</li>
+        <li>${esc(t('settings.privacy5'))}</li>
+        <li>${esc(t('settings.privacy6'))}</li>
+      </ol>
+    </div>
+    <div class="settings-section">
+      <h3>${esc(t('settings.privacyNeverTitle'))}</h3>
+      <p class="small muted" style="line-height:1.7">${esc(t('settings.privacyNever'))}</p>
+    </div>
+    <div class="settings-section" id="usageSection" data-testid="settings-usage">
+      <h3>${esc(t('settings.usageTitle'))}</h3>
+      <div class="usage-row">
+        <div class="ur-text">
+          <div class="ur-title">${esc(t('settings.usageLead'))}</div>
+          <div class="ur-state ${consent ? '' : 'muted'}">${esc(locked ? t('settings.usageLocked') : (consent ? t('settings.usageOn') : t('settings.usageOff')))}</div>
+        </div>
+        <label class="switch" title="${esc(t('settings.usageSwitch'))}"><input type="checkbox" id="usageConsent" data-testid="usage-consent" data-change="usage-consent" aria-label="${esc(t('settings.usageSwitch'))}" ${consent ? 'checked' : ''} ${locked ? 'disabled' : ''}><span class="track" aria-hidden="true"></span></label>
+      </div>
+      <div class="privacy-details">
+        <details><summary>${esc(t('settings.usageSendsTitle'))}</summary><p style="margin-top:6px">${esc(t('settings.usageSends'))}</p><p>${esc(t('settings.usageNever'))}</p></details>
+      </div>
+    </div>
+    <div class="settings-section">
+      <h3>${esc(t('settings.draftsTitle'))}</h3>
+      <div class="settings-card row" style="justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <span class="small muted">${esc(draftCount ? t('settings.draftsCount', { n: draftCount }) : t('settings.draftsNone'))}</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-act="drafts-clear" ${draftCount ? '' : 'disabled'}>${esc(t('settings.draftsClear'))}</button>
+      </div>
+    </div>
+    <div class="settings-section">
+      <h3>${esc(t('settings.netRecent'))}</h3>
+      <div class="settings-card">
+        ${logs.length
+          ? `<div class="output-list">${logs.map((l) => `<div class="output-row"><span class="oname">${esc(netKindLabel(l.kind))}</span><span class="small muted grow ellipsis" title="${esc(l.detail)}">${esc(l.detail)}</span><span class="small muted">${esc(fmtClock(l.at))}</span></div>`).join('')}</div>`
+          : `<div class="small muted">${esc(t('settings.netNone'))}</div>`}
+        <div class="small muted" style="margin-top:8px">${esc(t('settings.noNetLog'))}</div>
+      </div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:6px">
+        <button type="button" class="btn btn-sm" data-act="open-privacy">${esc(t('settings.aboutPrivacy'))}</button>
+        <button type="button" class="btn btn-sm" data-act="open-url" data-url="${esc(SITE_FEEDBACK)}">${esc(t('settings.netFeedback'))}</button>
+        <button type="button" class="btn btn-sm" data-act="open-url" data-url="${esc(SITE_APP)}">${esc(t('settings.netSite'))}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderShortcutsPanel() {
+  const mac = state.isMac || /Mac/i.test(state.platform || '');
+  const MOD = mac ? '⌘' : 'Ctrl';
+  const rows = [
+    [['onboarding.sc.palette'], [MOD, 'K']],
+    [['onboarding.sc.run'], [MOD, '↵']],
+    [['onboarding.sc.esc'], ['Esc']],
+    [['onboarding.sc.find'], [MOD, 'F']],
+    [['onboarding.sc.saveDraft'], [MOD, 'S']],
+    [['onboarding.sc.undo'], [MOD, 'Z']],
+    [['onboarding.sc.redo'], [MOD, mac ? '⇧' : 'Shift', 'Z']],
+    [['onboarding.sc.copy'], [MOD, 'C']],
+    [['onboarding.sc.paste'], [MOD, 'V']],
+    [['onboarding.sc.del'], ['Delete']],
+    [['onboarding.sc.group'], [MOD, 'G']],
+    [['onboarding.sc.move'], ['↑', '↓', '←', '→']],
+  ];
+  const labelOf = (k) => { let v = k; if (k === 'onboarding.sc.palette') v = t('settings.sc.palette'); return v; };
+  // 设置里的键是 settings.sc.*，这里用同一批键，缺键时退回键名。
+  const scRows = [
+    ['settings.sc.palette', [MOD, 'K']],
+    ['settings.sc.tools', [MOD, '1']],
+    ['settings.sc.settings', [MOD, ',']],
+    ['settings.sc.run', [MOD, '↵']],
+    ['settings.sc.cancel', ['Esc']],
+    ['settings.sc.esc', ['Esc']],
+    ['settings.sc.find', [MOD, 'F']],
+    ['settings.sc.saveDraft', [MOD, 'S']],
+    ['settings.sc.undo', [MOD, 'Z']],
+    ['settings.sc.redo', [MOD, mac ? '⇧' : 'Shift', 'Z']],
+    ['settings.sc.del', ['Del']],
+    ['settings.sc.copy', [MOD, 'C']],
+    ['settings.sc.paste', [MOD, 'V']],
+    ['settings.sc.group', [MOD, 'g']],
+    ['settings.sc.move', ['↑', '↓', '←', '→']],
+  ];
+  return `<div class="settings-panel" data-testid="settings-shortcuts" id="settingsShortcuts">
+    <h2>${esc(t('settings.shortcutsTitle'))}</h2>
+    <p class="small muted" style="line-height:1.7;margin-bottom:10px">${esc(t('settings.shortcutsLead'))}</p>
+    <div class="settings-card" style="padding:6px 10px">
+      <table class="sc-table"><tbody>
+        ${scRows.map(([k, keys]) => `<tr><td>${esc(t(k))}</td><td style="width:40%"><div class="sc-keys">${keys.map((x) => `<kbd>${esc(x)}</kbd>`).join('')}</div></td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <p class="small muted" style="margin-top:10px;line-height:1.7">${esc(t('settings.shortcutsInEditor'))}</p>
+  </div>`;
+}
+
+function renderUpdateBox() {
+  const u = state.updateState;
+  const last = state.lastChecked ? settingsTime(state.lastChecked) : t('settings.lastCheckNever');
+  const atNote = `<div class="small muted">${esc(state.lastChecked ? t('settings.updateOkAt', { t: last }) : t('settings.lastCheckNever'))}</div>`;
+  if (!u) return `<div class="update-box" id="updateBox" data-testid="update-box">${atNote}</div>`;
+  if (u.status === 'checking') return `<div class="update-box" id="updateBox" data-testid="update-box"><div class="up-title">${esc(t('settings.updateChecking'))}</div>${atNote}</div>`;
+  if (u.status === 'error') return `<div class="update-box" id="updateBox" data-testid="update-box"><div class="up-title">${esc(t('settings.updateFailed'))}</div>${state.lastChecked ? `<div class="small muted">${esc(t('settings.updateFailedAt', { t: last }))}</div>` : ''}</div>`;
+  const d = u.data || {};
+  const cur = d.current || state.version;
+  const newer = d.newer === true;
+  if (!newer) {
+    return `<div class="update-box" id="updateBox" data-testid="update-box"><div class="up-title">${esc(t('settings.updateLatest', { v: cur, t: last }))}</div></div>`;
+  }
+  const lang2 = lang.startsWith('en') ? 'en' : 'zh';
+  let notes = lang2 === 'en' ? (d.notesEn || d.notes) : d.notes;
+  if (!Array.isArray(notes)) notes = notes ? String(notes).split(/\r?\n/).filter(Boolean) : [];
+  const notesText = notes.map((n) => String(n).replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
+  return `<div class="update-box" id="updateBox" data-testid="update-box">
+    <div class="up-title">${esc(t('settings.updateAvailable', { v: d.latest || '' }))}</div>
+    ${d.size ? `<div class="small muted">${esc(t('settings.updateSize', { s: fmtBytes(d.size) }))}</div>` : ''}
+    ${notesText.length ? `<div class="small muted">${esc(notesText.length === 1 ? t('settings.updateOne') : t('settings.updateNotes'))}</div><ul>${notesText.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      <button type="button" class="btn btn-sm btn-primary" data-act="update-download">${esc(t('settings.updateDownload'))}</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-act="update-later">${esc(t('settings.updateLater'))}</button>
+    </div>
+    <div class="small muted">${esc(t('settings.updateNewerHint'))}</div>
+  </div>`;
+}
+
+function renderAboutPanel() {
+  let draftCount = 0;
+  return `<div class="settings-panel" data-testid="settings-about" id="settingsAbout">
+    <h2>${esc(t('settings.aboutTitle'))}</h2>
+    <div class="about-hero">
+      <span class="ah-logo">${LOGO_SMALL}</span>
+      <div><div class="about-name">${esc(t('app.name'))}</div><div class="about-ver">${esc(t('settings.aboutVersion', { v: state.version || '' }))}</div></div>
+    </div>
+    <p class="muted" style="font-size:13px;line-height:1.7">${esc(t('settings.aboutTagline'))}</p>
+    <p class="small" style="color:var(--ok-text);margin-top:6px">${esc(t('settings.aboutPromise'))}</p>
+    <div class="about-links">
+      <button type="button" class="btn btn-sm" data-act="open-url" data-url="${esc(SITE_APP)}">${esc(t('settings.aboutSite'))}</button>
+      <button type="button" class="btn btn-sm" data-act="open-url" data-url="${esc(SITE_FEEDBACK)}">${esc(t('settings.aboutFeedback'))}</button>
+      <button type="button" class="btn btn-sm" data-act="open-privacy">${esc(t('settings.aboutPrivacy'))}</button>
+      <button type="button" class="btn btn-sm" data-act="open-license">${esc(t('settings.aboutLicense'))}</button>
+    </div>
+    <div class="settings-section" style="margin-top:16px">
+      <h3>${esc(t('settings.aboutUpdate'))}</h3>
+      <div><button type="button" class="btn btn-sm btn-primary" id="checkUpdate" data-testid="check-update" data-act="check-update">${esc(t('settings.aboutUpdate'))}</button></div>
+      ${renderUpdateBox()}
+    </div>
+    <p class="about-foot">${esc(t('foot.version', { v: state.version || '' }))} · ${esc(state.isMac ? 'macOS' : 'Windows')}</p>
+  </div>`;
+}
+
+function renderSettingsPage() {
+  const tabs = [['general', 'settings.tab.general'], ['components', 'settings.tab.components'], ['privacy', 'settings.tab.privacy'], ['shortcuts', 'settings.tab.shortcuts'], ['about', 'settings.tab.about']];
+  const cur = state.settingsTab || 'general';
+  let panel = '';
+  if (cur === 'components') panel = renderComponentsPanel();
+  else if (cur === 'privacy') panel = renderPrivacyPanel();
+  else if (cur === 'shortcuts') panel = renderShortcutsPanel();
+  else if (cur === 'about') panel = renderAboutPanel();
+  else panel = renderGeneralPanel();
+  return `<div class="view-inner" data-testid="settings-page">
+    <div class="page-head"><div><h1>${esc(t('settings.title'))}</h1></div></div>
+    <div class="settings-layout">
+      <div class="settings-tabs" role="tablist" aria-label="${esc(t('settings.title'))}">
+        ${tabs.map(([id, k]) => `<button type="button" class="settings-tab ${cur === id ? 'is-active' : ''}" role="tab" aria-selected="${cur === id ? 'true' : 'false'}" data-testid="settings-tab-${id}" id="settingsTab-${id}" data-act="settings-tab" data-tab="${id}">${esc(t(k))}</button>`).join('')}
+      </div>
+      ${panel}
+    </div>
+  </div>`;
+}
+
+async function saveSetting(patch) {
+  try {
+    const next = await call('save-settings', { patch });
+    if (next && typeof next === 'object') applySettings(next);
+    return next;
+  } catch (err) {
+    toast(errMsg(err));
+    return null;
+  }
+}
+
+async function chooseAppOutDir() {
+  try {
+    const r = await call('choose-out-dir', { current: state.settings.outputDir || '' });
+    if (r && typeof r === 'string') {
+      const next = await saveSetting({ outputDir: r });
+      if (next) { state.defaultOutHint = next.outputDir || state.defaultOutHint; toast(t('settings.outDirSet', { dir: r })); scheduleRender(); }
+    }
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function resetAppOutDir() {
+  const next = await saveSetting({ outputDir: '' });
+  if (next) { toast(t('settings.outDirResetDone')); scheduleRender(); }
+}
+
+async function refreshComponents(showToast) {
+  try {
+    const list = await call('components');
+    state.components = Array.isArray(list) ? list : state.components;
+    if (showToast !== false) toast(t('settings.compChecked'));
+    scheduleRender();
+  } catch (err) { toast(t('settings.compFailed')); }
+}
+
+async function installComponent(id) {
+  const c = (state.components || []).find((x) => x.id === id);
+  logNet('component', id);
+  let message = t('settings.compInstallNote');
+  try {
+    await call('component-install', { id });
+    // 主进程若未来支持安装，会返回成功；此时刷新状态
+    await refreshComponents(false);
+    toast(t('settings.compChecked'));
+    return;
+  } catch (err) {
+    if (err && err.code === 'COMPONENT_INSTALL_UNSUPPORTED') message = err.message || message;
+    else if (err && err.message) message = err.message;
+  }
+  openModal({
+    title: t('settings.compInstallModalTitle'),
+    body: `<p>${esc(message)}</p><p class="small muted">${esc(t('settings.compInstallNote'))}</p>`,
+    actions: [
+      { label: t('common.close'), cls: 'btn-ghost', onClick: () => closeModal() },
+      { label: t('settings.compOfficial'), cls: 'btn-primary', id: 'comp-official', onClick: () => { closeModal(); openSite(SITE_APP); } },
+    ],
   });
+}
+
+async function checkUpdateNow() {
+  if (state.updateState && state.updateState.status === 'checking') return;
+  state.updateState = { status: 'checking' };
+  if (state.route.name === 'settings' && state.settingsTab === 'about') scheduleRender();
+  const ts = Date.now(); state.lastChecked = ts; LS.set('zj.lastCheck.v1', ts);
+  logNet('update', SITE_APP);
+  let data = null; let ok = true;
+  try { data = await call('check-update'); if (data && data.ok === false) ok = false; }
+  catch (err) { ok = false; data = { error: errMsg(err) }; }
+  state.updateState = ok ? { status: 'done', data: data || {}, at: ts } : { status: 'error', at: ts };
+  scheduleRender();
+}
+
+function openPrivacyModal() {
+  openModal({
+    title: t('settings.privacyModalTitle'),
+    body: `<p>${esc(t('settings.privacyModalBody'))}</p><p class="small muted"><button type="button" class="link-btn" data-act="open-url" data-url="${esc(SITE_PRIVACY)}">${esc(t('settings.aboutPrivacy'))}</button></p>`,
+    actions: [{ label: t('common.close'), cls: 'btn-primary', onClick: () => closeModal() }],
+  });
+}
+
+function openLicenseModal() {
+  openModal({
+    title: t('settings.licenseTitle'),
+    body: `<p>${esc(t('settings.licenseBody'))}</p>
+      <ul><li>Electron — MIT License</li><li>Chromium — BSD 3-Clause License</li><li>Node.js — MIT License</li><li>以及其他直接或间接依赖的开源组件，许可文本随应用一同分发。</li></ul>
+      <p class="small muted">完整许可文本可在应用安装目录的许可文件中查看。</p>`,
+    actions: [{ label: t('common.close'), cls: btnPrimarySafe(), onClick: () => closeModal() }],
+  });
+}
+function btnPrimarySafe() { return 'btn-primary'; }
+
+/* ============================================================
+ * 13. ⌘K 搜索
+ * ============================================================ */
+function recentToolIds() {
+  const ids = [];
+  for (const h of historySort(state.history)) { if (toolById(h.tool) && !ids.includes(h.tool)) ids.push(h.tool); if (ids.length >= 5) break; }
+  return ids;
+}
+
+function paletteToolItem(tl) {
+  return { kind: 'tool', id: tl.id, name: toolName(tl), desc: toolDesc(tl), cat: catName(catById(tl.cat)) };
+}
+
+function buildPaletteGroups(q) {
+  const ql = String(q || '').trim().toLowerCase();
+  const groups = []; const flat = [];
+  const push = (title, items) => {
+    if (!items.length) return;
+    const list = items.map((it) => { flat.push(it); return it; });
+    groups.push({ title, items: list });
+  };
+  if (!ql) {
+    const rec = recentToolIds().map(toolById).filter(Boolean);
+    push(t('palette.recent'), rec.map(paletteToolItem));
+    for (const c of state.categories) {
+      if (c.id === 'all') continue;
+      push(catName(c) || c.id, catTools(c.id).map(paletteToolItem));
+    }
+    push(t('palette.tools'), []);
+  } else {
+    const tools = state.tools.filter((tl) => {
+      const hay = [toolName(tl), toolDesc(tl), l10n(tl.name || {}, 'en-US'), l10n(tl.desc || {}, 'en-US'), l10n(tl.name || {}, 'zh-CN'), l10n(tl.desc || {}, 'zh-CN'), tl.id, catName(catById(tl.cat))].join(' ').toLowerCase();
+      return hay.includes(ql);
+    });
+    push(t('palette.tools'), tools.map(paletteToolItem));
+    const cmds = [
+      { kind: 'cmd', id: 'cmd:tools', name: t('wb.allTools'), desc: t('tools.sub'), go: () => navigate({ name: 'tools' }) },
+      { kind: 'cmd', id: 'cmd:queue', name: t('nav.queue'), desc: t('queue.sub'), go: () => navigate({ name: 'queue' }) },
+      { kind: 'cmd', id: 'cmd:history', name: t('nav.history'), desc: t('history.sub'), go: () => navigate({ name: 'history' }) },
+      { kind: 'cmd', id: 'cmd:presets', name: t('nav.presets'), desc: t('presets.sub'), go: () => navigate({ name: 'presets' }) },
+      { kind: 'cmd', id: 'cmd:settings', name: t('nav.settings'), desc: t('settings.tab.general'), go: () => navigate({ name: 'settings' }) },
+    ].filter((c) => (c.name + ' ' + c.desc).toLowerCase().includes(ql) || ql.length === 1);
+    push(t('palette.openAll'), cmds);
+  }
+  return { groups, flat };
+}
+
+function renderPalette() {
+  const root = document.getElementById('palette');
+  if (!root) return;
+  if (!state.palette.open) { root.hidden = true; return; }
+  root.hidden = false;
+  const inp = document.getElementById('palette-input');
+  if (inp && inp.value !== state.palette.query) inp.value = state.palette.query;
+  const built = buildPaletteGroups(state.palette.query);
+  let flat = built.flat;
+  // 无关键词时，把全部工具也放进可选项（按当前语言排序：按类别顺序）
+  if (!String(state.palette.query || '').trim()) {
+    const all = []; for (const c of state.categories) { if (c.id === 'all') continue; all.push(...catTools(c.id)); }
+    const seenIds = new Set(flat.filter((x) => x.kind === 'tool').map((x) => x.id));
+    for (const tl of all) if (!seenIds.has(tl.id)) flat.push(paletteToolItem(tl));
+    built.groups = built.groups.filter((g) => g.items.length);
+    built.groups.push({ title: t('palette.categories'), items: flat.filter((x) => x.kind === 'tool' && !recentToolIds().includes(x.id)) });
+  }
+  // 去掉空组并重新计算顺序
+  const groups = built.groups.filter((g) => g.items.length);
+  flat = [];
+  for (const g of groups) for (const it of g.items) if (!flat.includes(it)) flat.push(it);
+  state.palette.flat = flat;
+  const active = Math.max(0, Math.min(state.palette.active || 0, flat.length - 1));
+  state.palette.active = active;
+  const list = document.getElementById('paletteList');
+  if (!list) return;
+  if (!flat.length) {
+    list.innerHTML = `<div class="palette-empty" data-testid="palette-empty">${esc(t('palette.noResult', { q: state.palette.query }))}</div>`;
+  } else {
+    let idx = -1;
+    list.innerHTML = groups.map((g) => `<div class="palette-group-title">${esc(g.title)}</div>${g.items.map((it) => {
+      if (!flat.includes(it)) return '';
+      idx = flat.indexOf(it);
+      const isActive = idx === active;
+      const ico = it.kind === 'tool' ? (CAT_ICON[(catById((toolById(it.id) || {}).cat) || {}).id] || CAT_ICON.all) : '';
+      return `<button type="button" class="palette-item ${isActive ? 'is-active' : ''}" role="option" aria-selected="${isActive ? 'true' : 'false'}" id="palItem${idx}" data-pidx="${idx}" data-testid="palette-item-${esc(it.id)}" tabindex="-1">
+        ${ico ? `<span class="cat-ico" style="width:28px;height:28px">${ico}</span>` : `<span class="cat-ico" style="width:28px;height:28px">⌘</span>`}
+        <span class="pi-main"><span class="pi-name" style="display:block">${esc(it.name)}</span><span class="pi-desc" style="display:block">${esc(it.desc || '')}</span></span>
+        ${it.cat ? `<span class="pi-cat">${esc(it.cat)}</span>` : ''}
+      </button>`;
+    }).join('')}`).join('');
+  }
+  if (inp) inp.setAttribute('aria-activedescendant', flat.length ? `palItem${active}` : '');
+  const foot = document.querySelector('.palette-foot');
+  if (foot) foot.hidden = !flat.length;
+}
+
+function openPalette() {
+  if (!state.ready || state.editor) return;
+  state.palette = { open: true, query: '', active: 0, flat: [] };
+  state.lastFocus = document.activeElement;
+  renderPalette();
+  requestAnimationFrame(() => { const inp = document.getElementById('palette-input'); if (inp) { inp.focus(); if (inp.select) inp.select(); } });
+}
+
+function closePalette(keepFocus) {
+  const was = state.palette.open;
+  state.palette.open = false;
+  const root = document.getElementById('palette');
+  if (root) root.hidden = true;
+  if (was && !keepFocus) {
+    const lf = state.lastFocus;
+    state.lastFocus = null;
+    if (lf && document.contains(lf) && lf.focus) { try { lf.focus(); } catch { /* ignore */ } }
+  }
+}
+
+function movePalette(delta) {
+  const flat = state.palette.flat || [];
+  if (!flat.length) return;
+  state.palette.active = (state.palette.active + delta + flat.length) % flat.length;
+  const list = document.getElementById('paletteList');
+  if (!list) return;
+  $$('.palette-item', list).forEach((el) => {
+    const on = Number(el.dataset.pidx) === state.palette.active;
+    el.classList.toggle('is-active', on);
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  });
+  const inp = document.getElementById('palette-input');
+  if (inp) inp.setAttribute('aria-activedescendant', `palItem${state.palette.active}`);
+}
+
+function runPaletteItem(idx) {
+  const it = (state.palette.flat || [])[idx];
+  if (!it) return;
+  closePalette(true);
+  if (it.kind === 'tool') openTool(it.id);
+  else if (typeof it.go === 'function') it.go();
+}
+
+/* ============================================================
+ * 14. 首启欢迎 / 入门
+ * ============================================================ */
+function onboardConsentChecked() {
+  if (state.onboardConsent != null) return !!state.onboardConsent;
+  return state.settings.usageConsent === 'granted';
+}
+
+function renderOnboarding() {
+  const ob = document.getElementById('onboarding');
+  if (!ob) return;
+  if (!state.onboardOpen) { ob.hidden = true; ob.innerHTML = ''; return; }
+  ob.hidden = false;
+  const langV = state.settings.lang || 'system';
+  const checked = onboardConsentChecked();
+  const tourOnly = state.settings.onboarded === true;
+  ob.innerHTML = `<div class="onboard-card" id="onboardCard" role="dialog" aria-modal="true" aria-labelledby="obTitle" tabindex="-1">
+    <div class="onboard-top">
+      <span class="ah-logo" style="width:46px;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;background:var(--accent-soft)">${LOGO_SMALL}</span>
+      <div><div class="onboard-title" id="obTitle">${esc(t(tourOnly ? 'onboarding.welcomeBack' : 'onboarding.welcome'))}</div><div class="small muted">${esc(t('app.tagline'))}</div></div>
+    </div>
+    <p class="onboard-lead">${esc(t('onboarding.lead'))}</p>
+    <div class="onboard-steps">
+    </div>
+    <div class="onboard-lang">
+      <label class="small muted" for="onboardLang">${esc(t('onboarding.lang'))}</label>
+      <select id="onboardLang" data-change="onboard-lang" aria-label="${esc(t('onboarding.lang'))}">
+        <option value="system" ${langV === 'system' ? 'selected' : ''}>${esc(t('settings.langSystem'))}</option>
+        <option value="zh-CN" ${langV === 'zh-CN' ? 'selected' : ''}>简体中文</option>
+        <option value="en-US" ${langV === 'en-US' ? 'selected' : ''}>English</option>
+      </select>
+    </div>
+    <div class="consent-box">
+      <div class="consent-title">
+        <span class="ct-main">${esc(t('onboarding.consentTitle'))}</span>
+        <label class="switch"><input type="checkbox" id="onboardConsent" data-testid="onboarding-consent" data-change="onboard-consent" aria-label="${esc(t('onboarding.consentSwitch'))}" ${checked ? 'checked' : ''}><span class="track" aria-hidden="true"></span></label>
+      </div>
+      <div class="consent-desc">${esc(t('onboarding.consentFull'))}</div>
+    </div>
+    <div class="onboard-privacy">${esc(t('onboarding.privacy'))} <button type="button" class="link-btn" data-act="open-privacy">${esc(t('onboarding.privacyLink'))}</button></div>
+    <div class="onboard-foot">
+      <button type="button" class="btn btn-primary" id="onboardConfirm" data-testid="onboarding-confirm" data-act="onboarding-confirm">${esc(t('onboarding.start'))}</button>
+      ${tourOnly ? `<button type="button" class="btn btn-ghost" id="onboardCancel" data-testid="onboarding-cancel" data-act="onboarding-cancel">${esc(t('common.close'))}</button>` : ''}
+      <span class="small muted">${esc(t('onboarding.note'))}</span>
+    </div>
+  </div>`;
+  if (!state.onboardFocusDone) {
+    state.onboardFocusDone = true;
+    setTimeout(() => { const el = document.getElementById('onboardConfirm'); if (el && el.focus) { try { el.focus(); } catch { /* ignore */ } } }, 40);
+  }
+}
+
+function openOnboarding(isTour) {
+  if (isTour) { state.settings.onboarded = true; }
+  state.onboardOpen = true; state.onboardConsent = null; state.onboardFocusDone = false;
+  renderOnboarding();
+}
+
+function closeOnboarding() {
+  if (state.settings.onboarded !== true) return;
+  state.onboardOpen = false; state.onboardConsent = null;
+  renderOnboarding();
+}
+
+async function onboardingConfirm() {
+  const granted = onboardConsentChecked();
+  const next = await saveSetting({ onboarded: true, usageConsent: granted ? 'granted' : 'declined' });
+  if (!next) return;
+  applySettings(next);
+  state.onboardOpen = false; state.onboardConsent = null;
+  renderOnboarding();
+  scheduleRender();
+}
+
+/* ============================================================
+ * 15. 拖放 / 剪贴板 / 事件绑定
+ * ============================================================ */
+function editorActive() {
+  if (state.editor) return true;
+  const el = document.getElementById('htmlEditor');
+  return !!(el && !el.hidden);
+}
+
+function showDragOverlay() { const o = document.getElementById('dragOverlay'); if (o) o.hidden = false; }
+function hideDragOverlay() { const o = document.getElementById('dragOverlay'); if (o) o.hidden = true; }
+
+function dataTransferHasFiles(e) {
+  const dt = e.dataTransfer; if (!dt) return false;
+  if (dt.types) { for (let i = 0; i < dt.types.length; i++) { if (dt.types[i] === 'Files') return true; } }
+  return !!(dt.files && dt.files.length);
+}
+
+function pathsFromDrop(e) {
+  const out = [];
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  for (const f of files) {
+    try {
+      const p = (window.zhijian && typeof window.zhijian.pathForFile === 'function') ? window.zhijian.pathForFile(f) : (f.path || '');
+      if (p) out.push(String(p));
+    } catch { /* ignore */ }
+  }
+  return out;
+}
+
+async function handleDroppedPaths(paths) {
+  if (!paths || !paths.length) return;
+  if (state.route.name === 'tool') {
+    const tl = toolById(state.tool.id);
+    if (!tl) return;
+    if (tl.editor === 'html' || tl.id === 'html-edit') { if (paths[0]) openEditor(paths[0]); return; }
+    const added = await addPathsToTool(paths);
+    if (added) scheduleRender();
+  } else if (state.route.name === 'tools') {
+    state.pendingFiles = uniq([...(state.pendingFiles || []), ...paths]);
+    scheduleRender();
+  } else {
+    homeMerge(paths);
+    navigate({ name: 'workbench' });
+  }
+}
+
+function handleClipboardPaths(paths) {
+  if (editorActive()) return;
+  const arr = Array.isArray(paths) ? paths : [];
+  if (!arr.length) return;
+  if (state.route.name === 'tool') { addPathsToTool(arr).then((n) => { if (n) scheduleRender(); }); }
+  else if (state.route.name === 'tools') { state.pendingFiles = uniq([...(state.pendingFiles || []), ...arr]); scheduleRender(); }
+  else { homeMerge(arr); navigate({ name: 'workbench' }); }
+}
+
+async function openOutput(path, mode) {
+  if (!path) return;
+  try { await call('open-path', { target: path, mode: mode || 'open' }); }
+  catch (err) { toast(errMsg(err)); }
+}
+
+async function chooseToolOutDir() {
+  let r;
+  try { r = await call('choose-out-dir', { current: state.tool.outDir || '' }); } catch (err) { toast(errMsg(err)); return; }
+  const d = typeof r === 'string' ? r : (r && (r.path || r.dir)) || '';
+  if (d) { state.tool.outDir = d; toast(t('tool.outOverridden', { dir: d })); scheduleRender(); }
+}
+
+function togglePresetPin(id) {
+  const p = state.presets.find((x) => x.id === id);
+  if (!p) return;
+  const m = state.presetMeta || (state.presetMeta = { defaults: {}, pins: [] });
+  if (!Array.isArray(m.pins)) m.pins = [];
+  const i = m.pins.indexOf(id);
+  if (i >= 0) { m.pins.splice(i, 1); toast(t('presets.unpinned')); }
+  else {
+    if (m.pins.length >= 3) { toast(t('presets.pinFull')); return; }
+    m.pins.push(id); toast(t('presets.pinned'));
+  }
+  savePresetMeta();
+  scheduleRender();
+}
+
+async function pickHtmlAndOpen() {
+  let ps;
+  try { ps = await call('choose-files', { kind: 'html', multiple: false }); } catch (err) { toast(errMsg(err)); return; }
+  const arr = Array.isArray(ps) ? ps : (ps ? [ps] : []);
+  const first = arr.map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '')).filter(Boolean)[0];
+  if (first) openEditor(first);
+}
+
+// 从网址打开：主进程联网读取网页内容，再交给编辑器；不把原网址当文件路径。
+async function openHtmlFromUrl() {
+  if (state.editor) return;
+  const bad = t('he.urlBad');
+  const url = await promptModal({
+    title: t('he.urlTitle'),
+    label: t('he.urlLabel'),
+    value: '',
+    placeholder: 'https://',
+    confirmText: t('he.urlGo'),
+    hint: t('he.urlHint'),
+    maxlength: 2000,
+    validate: (raw) => (!raw || !/^https?:\/\/[^\s]+$/i.test(raw) ? bad : ''),
+  });
+  if (!url) return;
+  const target = String(url).trim();
+  let d = null;
+  try { d = await call('html-open-url', { url: target }); } catch (err) { d = null; }
+  if (!d || typeof d.html !== 'string' || !d.html) { toast(t('he.urlFailed')); return; }
+  openEditor('', { html: d.html, name: d.name || t('he.newPageName'), baseUrl: d.baseUrl || target });
+}
+
+const HTML_NEW_TEMPLATES = [
+  ['blank', 'he.newTplBlank', 'he.newTplBlankDesc'],
+  ['onepage', 'he.newTplOnepage', 'he.newTplOnepageDesc'],
+  ['event', 'he.newTplEvent', 'he.newTplEventDesc'],
+  ['resume', 'he.newTplResume', 'he.newTplResumeDesc'],
+  ['portfolio', 'he.newTplPortfolio', 'he.newTplPortfolioDesc'],
+];
+
+// 新建网页：选一个模板，主进程给出初始页面内容，直接进编辑器改。
+function openHtmlNewPicker() {
+  if (state.editor) return;
+  let busy = false;
+  const body = '<p class="muted small" style="margin:0 0 10px">' + esc(t('he.newHint')) + '</p>' +
+    HTML_NEW_TEMPLATES.map(([k, lk, dk]) =>
+      '<button type="button" class="btn" data-html-new-tpl="' + k + '" data-testid="html-new-' + k + '" style="display:block;width:100%;text-align:left;margin-bottom:8px;white-space:normal">' +
+      '<span style="font-weight:600">' + esc(t(lk)) + '</span><span class="small muted" style="display:block;margin-top:2px;font-weight:400">' + esc(t(dk)) + '</span></button>').join('');
+  openModal({
+    title: t('he.newTitle'),
+    body: '<div data-html-new-picker>' + body + '</div>',
+    actions: [
+      { label: t('common.cancel'), cls: 'btn-ghost', id: 'modal-cancel', onClick: () => closeModal() },
+    ],
+    dom: (dlg) => {
+      dlg.querySelectorAll('[data-html-new-tpl]').forEach((b) => b.addEventListener('click', async () => {
+        if (busy) return;
+        const template = b.getAttribute('data-html-new-tpl');
+        busy = true;
+        dlg.querySelectorAll('[data-html-new-tpl]').forEach((x) => { x.disabled = true; });
+        let d = null;
+        try { d = await call('html-new', { template }); } catch (err) { d = null; }
+        busy = false;
+        if (!d || typeof d.html !== 'string' || !d.html) {
+          dlg.querySelectorAll('[data-html-new-tpl]').forEach((x) => { x.disabled = false; });
+          toast(t('he.newFailed'));
+          return;
+        }
+        closeModal();
+        openEditor('', { html: d.html, name: d.name || t('he.newPageName') });
+      }));
+    },
+  });
+}
+
+async function clearAllDrafts() {
+  const ok = await askConfirm({ title: t('settings.draftsClearTitle'), body: t('settings.draftsClearDesc'), confirmText: t('settings.draftsClear'), danger: true });
+  if (!ok) return;
+  try {
+    if (window.ZJHtmlEditor && typeof window.ZJHtmlEditor.clearDrafts === 'function') window.ZJHtmlEditor.clearDrafts();
+    toast(t('settings.draftsCleared'));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function onAction(act, el, e) {
+  const ds = el.dataset || {};
+  switch (act) {
+    case 'cancel-entry': await cancelEntry(ds.key); break;
+    case 'queue-start-next': resumeQueue(); break;
+    case 'queue-result': showQueueResult(ds.key); break;
+    case 'run': enqueueRun(); break;
+    case 'choose-out': await chooseToolOutDir(); break;
+    case 'reset-out': state.tool.outDir = ''; toast(t('tool.outputRestore')); scheduleRender(); break;
+    case 'reset-options': { const tl = toolById(state.tool.id); if (tl) { state.tool.options = defaultsFor(tl); state.tool.pickedPreset = ''; toast(t('tool.resetDone')); scheduleRender(); } break; }
+    case 'clear-files': state.tool.files = []; scheduleRender(); break;
+    case 'clear-pending': state.pendingFiles = null; scheduleRender(); break;
+    case 'file-up': { const f = state.tool.files; const i = Number(ds.idx); if (i > 0) { [f[i - 1], f[i]] = [f[i], f[i - 1]]; scheduleRender(); } break; }
+    case 'file-down': { const f = state.tool.files; const i = Number(ds.idx); if (i < f.length - 1) { [f[i + 1], f[i]] = [f[i], f[i + 1]]; scheduleRender(); } break; }
+    case 'file-remove': { const i = Number(ds.idx); if (i >= 0) { state.tool.files.splice(i, 1); scheduleRender(); } break; }
+    case 'pick-files': await addFilesToTool(ds.kind || state.tool.kind || 'any'); scheduleRender(); break;
+    case 'pick-folder': await addFolderToTool(ds.kind || state.tool.kind || 'any'); scheduleRender(); break;
+    case 'paste-files': {
+      if (state.route.name === 'tool') {
+        try { const res = await call('import-clipboard'); const arr = Array.isArray(res) ? res : (res && Array.isArray(res.paths) ? res.paths : []); if (!arr.length) { toast(t('tool.expandEmpty')); break; } const n = await addPathsToTool(arr.map(String)); if (n) scheduleRender(); }
+        catch (err) { toast(errMsg(err)); }
+      } else await homePaste();
+      break;
+    }
+    case 'home-pick': await homeAddFiles(); break;
+    case 'home-pick-folder': await homeAddFolder(); break;
+    case 'home-paste': await homePaste(); break;
+    case 'home-clear': state.homeFiles = []; scheduleRender(); break;
+    case 'home-remove': state.homeFiles = state.homeFiles.filter((p) => p !== ds.path); scheduleRender(); break;
+    case 'goto-tools': navigate({ name: 'tools' }); break;
+    case 'goto-history': navigate({ name: 'history' }); break;
+    case 'goto-comp': state.settingsTab = 'components'; navigate({ name: 'settings' }); break;
+    case 'open-cat': state.toolsFilter = { q: '', cat: ds.cat || 'all' }; navigate({ name: 'tools' }); break;
+    case 'tools-cat': state.toolsFilter.cat = ds.cat || 'all'; refreshToolsBody(); break;
+    case 'open-tool': openTool(ds.id, { home: ds.withHome === '1' }); break;
+    case 'open-output': await openOutput(ds.path, 'open'); break;
+    case 'reveal-output': await openOutput(ds.path, 'reveal'); break;
+    case 'result-close': { const ts = state.tool; ts.result = null; ts.showAllOutputs = false; if (state.lastResultByTool) delete state.lastResultByTool[ts.id]; scheduleRender(); break; }
+    case 'result-more': state.tool.showAllOutputs = true; scheduleRender(); break;
+    case 'save-preset': await savePreset(); break;
+    case 'preset-use': usePreset(ds.id); break;
+    case 'preset-default': togglePresetDefault(ds.id, false); break;
+    case 'preset-set-default': togglePresetDefault(ds.id, true); break;
+    case 'preset-pin': togglePresetPin(ds.id); break;
+    case 'preset-delete': await deletePreset(ds.id, false); break;
+    case 'preset-delete-tool': await deletePreset(ds.id, true); break;
+    case 'history-open': openHistoryDetail(ds.id); break;
+    case 'history-delete': await deleteHistoryItem(ds.id); break;
+    case 'history-clear': await clearHistoryAll(); break;
+    case 'html-pick': await pickHtmlAndOpen(); break;
+    case 'html-url': await openHtmlFromUrl(); break;
+    case 'html-new': openHtmlNewPicker(); break;
+    case 'html-resume': openEditor(''); break;
+    case 'settings-tab': state.settingsTab = ds.tab || 'general'; scheduleRender(); break;
+    case 'settings-outdir-choose': await chooseAppOutDir(); break;
+    case 'settings-outdir-reset': await resetAppOutDir(); break;
+    case 'settings-tour': openOnboarding(true); break;
+    case 'comp-recheck': await refreshComponents(); break;
+    case 'comp-install': if (ds.id) await installComponent(ds.id); break;
+    case 'drafts-clear': await clearAllDrafts(); break;
+    case 'open-privacy': openPrivacyModal(); break;
+    case 'open-license': openLicenseModal(); break;
+    case 'check-update': await checkUpdateNow(); break;
+    case 'update-download': {
+      const d = (state.updateState && state.updateState.data) || {};
+      const url = safeUrl(d.pageUrl) ? d.pageUrl : (safeUrl(d.downloadUrl) ? SITE_APP : SITE_APP);
+      openSite(url);
+      toast(t('settings.updateOpened'));
+      break;
+    }
+    case 'update-later': state.updateState = null; scheduleRender(); break;
+    case 'open-url': openSite(ds.url); break;
+    case 'onboarding-confirm': await onboardingConfirm(); break;
+    case 'onboarding-cancel': closeOnboarding(); break;
+    case 'modal-action': { const m = state.modal; const a = m && m.actions && m.actions[Number(ds.idx)]; if (a && typeof a.onClick === 'function') { try { await a.onClick(); } catch (err) { toast(errMsg(err)); } } break; }
+    case 'modal-close': closeModal(); break;
+    case 'modal-backdrop': if (e.target === el) closeModal(); break;
+    case 'toast-action': { const fn = state.toastAction; const el2 = document.getElementById('toast'); if (el2) el2.hidden = true; state.toastAction = null; if (fn) { try { fn(); } catch { /* ignore */ } } break; }
+    default: break;
+  }
+}
+
+function onChange(e) {
+  const el = e.target;
+  if (!el || !el.dataset) return;
+  const kind = el.dataset.change;
+  if (!kind) return;
+  if (kind === 'opt') {
+    const key = el.dataset.opt; const type = el.dataset.optType || 'text';
+    const ts = state.tool;
+    if (!key) return;
+    if (type === 'switch') ts.options[key] = !!el.checked;
+    else if (type === 'number') { const v = el.value === '' ? '' : Number(el.value); ts.options[key] = Number.isNaN(v) ? '' : v; }
+    else ts.options[key] = el.value;
+    if (ts.pickedPreset) { ts.pickedPreset = ''; const sel = document.getElementById('toolPresetSelect'); if (sel) sel.value = ''; }
+    return;
+  }
+  switch (kind) {
+    case 'tool-preset': {
+      const pid = el.value;
+      const ok = applyPresetToTool(pid);
+      if (ok) { const p = state.presets.find((x) => x.id === pid); if (p) toast(t('tool.presetApplied', { name: p.name })); }
+      scheduleRender();
+      break;
+    }
+    case 'history-status': state.historyFilter.status = el.value; renderHistoryGroupsInto(); break;
+    case 'history-cat': state.historyFilter.cat = el.value; renderHistoryGroupsInto(); break;
+    case 'preset-filter': state.presetFilter = el.value; scheduleRender(); break;
+    case 'setting-lang': saveSetting({ lang: el.value }).then((next) => { if (next) scheduleRender(); }); break;
+    case 'setting-theme': saveSetting({ theme: el.value }).then((next) => { if (next) { applyTheme(); scheduleRender(); } }); break;
+    case 'setting-reminder': {
+      const on = !!el.checked;
+      LS.set('zj.reminder.v1', on);
+      if (on && typeof Notification !== 'undefined') {
+        try { if (Notification.permission === 'default' && Notification.requestPermission) Notification.requestPermission(); } catch { /* ignore */ }
+      }
+      toast(on ? t('settings.reminderOn') : t('settings.reminderHint'));
+      if (on && typeof Notification === 'undefined') toast(t('settings.reminderUnsupported'));
+      break;
+    }
+    case 'usage-consent': {
+      if (state.usageLocked) { el.checked = state.settings.usageConsent === 'granted'; break; }
+      const on = !!el.checked;
+      call('save-settings', { patch: { usageConsent: on ? 'granted' : 'declined' } }).then((next) => {
+        if (next && typeof next === 'object') { applySettings(next); toast(on ? t('settings.usageToggledOn') : t('settings.usageToggledOff')); if (on) logNet('stats', ''); scheduleRender(); }
+        else { el.checked = !on; toast(t('settings.usageFailed')); }
+      }).catch(() => { el.checked = !on; toast(t('settings.usageFailed')); });
+      break;
+    }
+    case 'onboard-lang': saveSetting({ lang: el.value }).then((next) => { if (next) { renderOnboarding(); } }); break;
+    case 'onboard-consent': state.onboardConsent = !!el.checked; break;
+    default: break;
+  }
+}
+
+function onInput(e) {
+  const el = e.target;
+  if (!el || !el.dataset) return;
+  const kind = el.dataset.input;
+  if (!kind) return;
+  if (kind === 'tools-q') { state.toolsFilter.q = el.value; refreshToolsBody(); }
+  else if (kind === 'history-q') { state.historyFilter.q = el.value; renderHistoryGroupsInto(); }
+}
+
+function onKeydown(e) {
+  const key = e.key;
+  const mod = (state.isMac ? e.metaKey : e.ctrlKey) && !e.altKey;
+  // 模态优先级：模态 > 搜索面板 > 欢迎
+  const modalRoot = document.getElementById('modalRoot');
+  const modalOpen = !!(state.modal && modalRoot && modalRoot.querySelector('.modal'));
+  if (modalOpen) {
+    if (key === 'Escape') { e.preventDefault(); closeModal(); return; }
+    if (key === 'Tab') { trapTab(e, modalRoot.querySelector('.modal')); return; }
+    if (key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      const tg = e.target;
+      const tag = tg && tg.tagName ? tg.tagName.toLowerCase() : '';
+      const inModal = tg && modalRoot.contains(tg);
+      if (inModal && state.modal && typeof state.modal.onEnter === 'function' && tag !== 'textarea' && tag !== 'button') { e.preventDefault(); state.modal.onEnter(); return; }
+    }
+    return;
+  }
+  if (state.palette.open) {
+    if (key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); return; }
+    if (key === 'Tab') { const dlg = document.getElementById('paletteDialog'); if (dlg) trapTab(e, dlg); return; }
+    if (key === 'ArrowDown') { e.preventDefault(); movePalette(1); return; }
+    if (key === 'ArrowUp') { e.preventDefault(); movePalette(-1); return; }
+    if (key === 'Enter' && !e.isComposing) { e.preventDefault(); runPaletteItem(state.palette.active); return; }
+    return;
+  }
+  if (state.onboardOpen) {
+    if (key === 'Escape' && state.settings.onboarded === true) { e.preventDefault(); closeOnboarding(); return; }
+    if (key === 'Tab') { const card = document.getElementById('onboardCard'); if (card) trapTab(e, card); return; }
+  }
+  if (editorActive()) {
+    // 编辑网页有独立的全屏快捷键处理（html-editor.js）；这里只响应 ⌘K 以外的全局键
+    if (key === 'Escape' && !state.palette.open) { const ed = state.editor; if (ed && typeof ed.handleEscape === 'function') { try { ed.handleEscape(); } catch { /* ignore */ } } return; }
+    return;
+  }
+  if (mod && (key === 'k' || key === 'K')) { e.preventDefault(); openPalette(); return; }
+  if (mod && (key === '1')) { e.preventDefault(); navigate({ name: 'tools' }); return; }
+  if (mod && (key === ',')) { e.preventDefault(); navigate({ name: 'settings' }); return; }
+  if (key === 'Escape' && state.onboardOpen && state.settings.onboarded === true) { e.preventDefault(); closeOnboarding(); return; }
+  if (key === 'Enter' || key === ' ') {
+    const tg = e.target;
+    if (tg && tg.getAttribute && tg.getAttribute('role') === 'button' && !tg.disabled) { e.preventDefault(); tg.click(); }
+  }
+}
+
+function bindEventsOnce() {
+  if (state.bound) return; state.bound = true;
+  document.addEventListener('click', (e) => {
+    const pi = e.target.closest && e.target.closest('.palette-item');
+    if (pi) { e.preventDefault(); runPaletteItem(Number(pi.dataset.pidx)); return; }
+    const el = e.target.closest && e.target.closest('[data-act]');
+    if (!el) return;
+    if (el.disabled) return;
+    const act = el.getAttribute('data-act');
+    e.preventDefault();
+    Promise.resolve(onAction(act, el, e)).catch((err) => { console.error(err); toast(errMsg(err)); });
+  });
+  document.addEventListener('change', onChange);
+  document.addEventListener('input', onInput);
+  document.addEventListener('keydown', onKeydown);
+  const palInp = document.getElementById('palette-input');
+  if (palInp) {
+    palInp.addEventListener('input', () => {
+      state.palette.query = palInp.value;
+      state.palette.active = 0;
+      renderPalette();
+      const inp = document.getElementById('palette-input'); if (inp && document.activeElement !== inp) inp.focus();
+    });
+  }
+  const navMap = { 'nav-workbench': { name: 'workbench' }, 'nav-tools': { name: 'tools' }, 'nav-queue': { name: 'queue' }, 'nav-history': { name: 'history' }, 'nav-presets': { name: 'presets' }, 'nav-settings': { name: 'settings' }, 'nav-new-task': { name: 'workbench' } };
+  for (const [id, route] of Object.entries(navMap)) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', () => { if (id === 'nav-new-task') { navigate({ name: 'workbench' }); requestAnimationFrame(() => { const dz = document.getElementById('home-pick-files'); if (dz && dz.focus) dz.focus(); }); } else navigate(route); });
+  }
+  const topSearch = document.getElementById('topSearch');
+  if (topSearch) topSearch.addEventListener('click', openPalette);
+  const themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) themeBtn.addEventListener('click', async () => {
+    const cur = effectiveTheme();
+    const next = cur === 'dark' ? 'light' : 'dark';
+    const saved = await saveSetting({ theme: next });
+    if (saved) { applyTheme(); toast(next === 'dark' ? t('top.themeDark') : t('top.themeLight')); scheduleRender(); }
+  });
+  // 拖放
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (editorActive() || !dataTransferHasFiles(e)) return;
+    e.preventDefault(); dragDepth += 1; showDragOverlay();
+  });
+  window.addEventListener('dragover', (e) => {
+    if (editorActive() || !dataTransferHasFiles(e)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+    showDragOverlay();
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (editorActive()) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) hideDragOverlay();
+  });
+  window.addEventListener('drop', (e) => {
+    dragDepth = 0; hideDragOverlay();
+    if (editorActive() || !dataTransferHasFiles(e)) return;
+    e.preventDefault();
+    const paths = pathsFromDrop(e);
+    if (!paths.length) return;
+    Promise.resolve(handleDroppedPaths(paths)).catch((err) => toast(errMsg(err)));
+  });
+  // 欢迎/引导层内的拖放不触发全局添加
+  const ob = document.getElementById('onboarding');
+  if (ob) { ['dragenter', 'dragover', 'drop'].forEach((ev) => ob.addEventListener(ev, (e) => { if (ev === 'drop') e.preventDefault(); e.stopPropagation(); })); }
+  // 窗口失焦时收起拖放提示
+  window.addEventListener('blur', () => { dragDepth = 0; hideDragOverlay(); });
+}
+
+function attachBridge() {
+  const api = window.zhijian;
+  if (!api || state.bridgeAttached) return;
+  state.bridgeAttached = true;
+  try {
+    if (typeof api.onProgress === 'function') api.onProgress((info) => handleProgress(info));
+    else if (typeof api.on === 'function') api.on('progress', (info) => handleProgress(info));
+  } catch (err) { console.error('[progress]', err); }
+  try {
+    if (typeof api.onPasteClipboard === 'function') api.onPasteClipboard((paths) => handleClipboardPaths(paths));
+  } catch (err) { console.error('[paste]', err); }
+}
+
+let bootTries = 0;
+function waitBridgeOnce() {
+  return !!(window.zhijian && typeof window.zhijian.invoke === 'function');
 }
 
 async function boot() {
-  bindEvents();
-  try {
-    const r = await api.invoke('state');
-    if (r.ok) {
-      state.version = r.data.version;
-      state.platform = r.data.platform;
-      state.isMac = !!r.data.isMac;
-      state.usageLocked = !!r.data.usageLocked;
-      state.settings = { ...state.settings, ...(r.data.settings || {}) };
-      document.body.classList.toggle('is-mac', state.isMac);
+  bindEventsOnce();
+  if (!state.ready) {
+    if (!waitBridgeOnce()) {
+      bootTries += 1;
+      if (bootTries === 1 || bootTries % 20 === 0) {
+        const view = document.getElementById('view');
+        if (view) view.innerHTML = `<div class="empty">${esc(t('common.loading'))}</div>`;
+      }
+      setTimeout(boot, 120);
+      return;
     }
-  } catch {}
-  htmlEditor = createHtmlEditor({
-    invoke: (action, payload) => api.invoke(action, payload),
-    getT: () => state.t,
-    toast,
-    onOpen: (source) => {
-      state.view = 'editor';
-      state.files = [source];
-      $('#newTaskWorkspace').hidden = true;
-      $('#historyDetail').hidden = true;
-      $('#outbox').hidden = true;
-      $('#htmlEditor').hidden = false;
-    },
-    onSaved: () => { loadHistory(); },
-  });
+  }
+  if (state.booting) return;
+  state.booting = true;
+  attachBridge();
+  let s;
+  try { s = await call('state'); }
+  catch (err) {
+    state.booting = false;
+    const view = document.getElementById('view');
+    if (view) view.innerHTML = `<div class="view-inner"><div class="empty">${esc(errMsg(err))}</div><div class="row" style="justify-content:center;margin-top:10px"><button type="button" class="btn btn-primary" id="bootRetry" data-testid="boot-retry">${esc(t('common.retry'))}</button></div></div>`;
+    const rb = document.getElementById('bootRetry');
+    if (rb) rb.addEventListener('click', () => { state.booting = false; boot(); });
+    return;
+  }
+  s = s || {};
+  state.version = s.version || '';
+  state.platform = s.platform || '';
+  state.isMac = s.isMac != null ? !!s.isMac : /Mac/i.test(String(s.platform || navigator.platform || ''));
+  state.categories = Array.isArray(s.categories) ? s.categories : [];
+  state.tools = Array.isArray(s.tools) ? s.tools : [];
+  state.presets = Array.isArray(s.presets) ? s.presets : [];
+  state.components = Array.isArray(s.components) ? s.components : [];
+  state.defaultOutHint = s.defaultOutHint || '';
+  state.usageLocked = !!s.usageLocked;
+  state.settings = Object.assign({}, state.settings, s.settings || {});
+  state.tool = { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false };
+  document.body.classList.toggle('is-mac', state.isMac);
+  prunePresetMeta();
+  refreshI18n();
   applyTheme();
-  state.lang = resolveLang(state.settings.lang);
-  state.t = makeT(state.lang);
-  document.documentElement.lang = state.lang === 'en-US' ? 'en' : 'zh-CN';
-  applyStaticI18n();
-  renderTool();
-  renderSettingsState();
-  await loadHistory();
-  api.onProgress(handleProgress);
+  await reloadHistory();
+  state.ready = true; state.booting = false;
+  updateChrome();
+  renderNow();
+  if (!state.settings.onboarded) {
+    state.onboardOpen = true; state.onboardConsent = null; state.onboardFocusDone = false;
+    renderOnboarding();
+  }
 }
 
+/* 供自动化测试/调试使用（只读） */
+window.ZJApp = {
+  state,
+  navigate,
+  openTool,
+  openPalette,
+  get lang() { return lang; },
+  t: (k, vars) => t(k, vars),
+};
+
 boot();
+

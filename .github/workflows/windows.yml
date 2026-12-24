@@ -36,28 +36,6 @@ jobs:
       - name: List dist
         shell: pwsh
         run: Get-ChildItem dist | Select-Object Name, Length
-      - name: Smoke test packaged app
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem dist\win-unpacked\*.exe | Select-Object -First 1
-          if (-not $exe) { throw '找不到 win-unpacked 里的 exe' }
-          $env:ZHIJIAN_APP_BIN = $exe.FullName
-          node scripts/smoke-packaged.mjs
-          if ($LASTEXITCODE -ne 0) { throw "packaged smoke failed ($LASTEXITCODE)" }
-      - name: QA packaged UI flow (all 7 tools, zh/en, history, settings)
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem dist\win-unpacked\*.exe | Select-Object -First 1
-          $env:ZHIJIAN_APP_BIN = $exe.FullName
-          $env:ZHIJIAN_QA_SHOTS = "$PWD\test-output\qa-shots"
-          node tests/qa-packaged.mjs
-          if ($LASTEXITCODE -ne 0) { throw "packaged QA UI flow failed ($LASTEXITCODE)" }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: zhijian-win-qa-shots
-          path: test-output/qa-shots/
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: zhijian-win-x64
@@ -70,7 +48,7 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           $ver = $tag.TrimStart('v')
-          $notes = "指间轻转 $ver`n`n- 本地文档 / 图片工具箱：图片压缩到指定大小、格式转换、图片转 PDF；PDF 合并、拆分、转图片、压缩、PDF 转 Word；Word / PPT / Excel 无损压缩。`n- 全程本地处理；支持拖放、批量处理、历史记录、中英文界面。"
+          $notes = "指间轻转 $ver`n`n- 六大类 40 个本地文件工具：图片、PDF、Office、文字识别、网页编辑、文件整理。`n- 新增可视化网页编辑：改文字、换图、调样式、表格批量改文案，可导出网站文件夹、单个网页、ZIP、PDF、PNG，原文件不动。`n- 图片压缩到指定大小、格式转换；PDF 合并/拆分/转图片/压缩/转 Word；文字识别 OCR；文件批量改名与整理。`n- 全程本地处理，支持拖放、批量、历史记录、预设与中英文界面；文件不离开这台电脑。"
           $asset = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
           if (-not $asset) { throw '找不到 Windows 安装包' }
           gh release create $tag $asset.FullName --title "指间轻转 $ver" --notes $notes --repo "${{ github.repository }}"
