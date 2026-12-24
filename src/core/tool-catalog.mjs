@@ -293,7 +293,7 @@ export const TOOLS = [
     options: [],
   }),
   C('xlsx-compress', 'office', 'O03', 'Excel 压缩', 'Compress Excel', 'xlsx', true, {
-    d: '无损重新打包 Excel 工作簿，不改数据与公式。', ed: 'Losslessly repack an Excel workbook.',
+    d: '无损重新打包 Excel 工作簿，不改里面的数据。', ed: 'Losslessly repack an Excel workbook without touching your data.',
     options: [],
   }),
   C('office-to-pdf', 'office', 'O04', 'Office 转 PDF', 'Office to PDF', 'office', true, {
@@ -334,7 +334,7 @@ export const TOOLS = [
   }),
   // ───────── Web 1 ─────────
   C('html-edit', 'web', 'W01', '编辑网页', 'Edit webpage', 'html', false, {
-    d: '打开 HTML 文件，可视化改文字/换图后另存新文件；原文件不动。', ed: 'Open an HTML file and visually edit text/images, saving a new copy.',
+    d: '可视化编辑本地网页、文件夹或压缩包：改文字、换图、调样式后另存新文件；原文件不动。', ed: 'Visually edit a local page, folder or archive: change text, images and styles, then save a new copy. Your original stays untouched.',
     editor: 'html',
   }),
   // ───────── File 1 ─────────

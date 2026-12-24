@@ -944,6 +944,7 @@ function renderHtmlEntry(tl) {
       <div style="min-width:0"><h2 class="h2" style="margin:0">${esc(t('tool.htmlTitle'))}</h2><p class="muted small" style="margin:4px 0 0;line-height:1.6">${esc(t('tool.htmlDesc'))}</p></div>
       <div class="dz-actions" style="margin-top:4px">
         <button type="button" class="btn btn-primary" id="html-open-pick" data-testid="html-open-pick" data-act="html-pick">${esc(t('tool.htmlOpen'))}</button>
+        <button type="button" class="btn" id="html-open-folder" data-testid="html-open-folder" data-act="html-pick-folder">${esc(t('tool.htmlOpenFolder'))}</button>
         <button type="button" class="btn" id="html-open-url" data-testid="html-open-url" data-act="html-url">${esc(t('tool.htmlOpenUrl'))}</button>
         <button type="button" class="btn" id="html-new" data-testid="html-new" data-act="html-new">${esc(t('tool.htmlNew'))}</button>
         ${draft ? `<button type="button" class="btn" id="html-resume" data-testid="html-resume" data-act="html-resume">${esc(t('tool.htmlResume'))}</button>` : ''}
@@ -2401,6 +2402,12 @@ async function pickHtmlAndOpen() {
   if (first) openEditor(first);
 }
 
+async function pickHtmlFolderAndOpen() {
+  let dir = '';
+  try { dir = await call('choose-folder', { title: '选择包含网页的文件夹', current: '' }); } catch (err) { toast(errMsg(err)); return; }
+  if (dir) openEditor(String(dir));
+}
+
 // 从网址打开：主进程联网读取网页内容，再交给编辑器；不把原网址当文件路径。
 async function openHtmlFromUrl() {
   if (state.editor) return;
@@ -2526,6 +2533,7 @@ async function onAction(act, el, e) {
     case 'history-delete': await deleteHistoryItem(ds.id); break;
     case 'history-clear': await clearHistoryAll(); break;
     case 'html-pick': await pickHtmlAndOpen(); break;
+    case 'html-pick-folder': await pickHtmlFolderAndOpen(); break;
     case 'html-url': await openHtmlFromUrl(); break;
     case 'html-new': openHtmlNewPicker(); break;
     case 'html-resume': openEditor(''); break;
@@ -2834,4 +2842,3 @@ window.ZJApp = {
 };
 
 boot();
-

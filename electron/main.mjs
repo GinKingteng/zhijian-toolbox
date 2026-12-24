@@ -259,7 +259,7 @@ function filtersFor(kind) {
     case 'office': return [{ name: 'Office 文档', extensions: ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'] }];
     case 'office-legacy': return [{ name: '旧版 Office 文档', extensions: ['doc', 'xls', 'ppt'] }];
     case 'images-pdf': return [{ name: '图片与 PDF', extensions: [...IMG, 'pdf'] }];
-    case 'html': return [{ name: 'HTML 网页', extensions: ['html', 'htm'] }];
+    case 'html': return [{ name: '网页与压缩包', extensions: ['html', 'htm', 'zip'] }];
     case 'any': return [{ name: '所有文件', extensions: ['*'] }];
     default: return [{ name: '图片', extensions: IMG }];
   }
@@ -273,7 +273,7 @@ function pickTitleFor(kind) {
     case 'office': return '选择 Office 文档';
     case 'office-legacy': return '选择旧版 Office 文档';
     case 'images-pdf': return '选择图片或 PDF 文件';
-    case 'html': return '选择 HTML 文件';
+    case 'html': return '选择网页文件或压缩包';
     case 'any': return '选择文件';
     default: return '选择图片';
   }
@@ -322,7 +322,7 @@ async function expandFilesForKind(kind, rawPaths, opts = {}) {
     for (const fp of paths) {
       try {
         const st = await fsp.stat(fp);
-        if (st.isFile() && isHtmlFile(fp)) files.push(fp);
+        if (st.isDirectory() || /\.zip$/i.test(fp) || (st.isFile() && isHtmlFile(fp))) files.push(fp);
       } catch {}
     }
     return files.slice(0, 1);
@@ -962,7 +962,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
 
     if (action === 'html-load') {
       const target = typeof p.path === 'string' ? p.path.trim() : '';
-      if (!target) throw new UserError('BAD_HTML', '请选择 .html 或 .htm 文件');
+      if (!target) throw new UserError('BAD_HTML', '请选择网页文件、文件夹或压缩包');
       const data = await loadHtmlEntry(target, { tempRoot: app.getPath('temp') });
       return { ok: true, data };
     }
@@ -1103,7 +1103,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       });
       const docs = documentsDir();
       let data;
-      if (format === 'html') data = await exportHtmlFile({ html, outputPath: out });
+      if (format === 'html') data = await exportHtmlFile({ html, outputPath: out, sourcePath: source, documentsDir: docs });
       else if (format === 'folder') data = await exportFolder({ html, sourcePath: source, outputPath: out, documentsDir: docs });
       else if (format === 'zip') data = await exportZip({ html, sourcePath: source, outputPath: out, documentsDir: docs });
       else if (format === 'png') data = await exportPng({ html, sourcePath: source, outputPath: out, width: p.width, height: p.height, BrowserWindow });

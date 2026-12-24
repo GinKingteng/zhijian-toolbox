@@ -303,6 +303,29 @@ test('exportHtmlFile：写入 html 文件并返回 path/outDir/name/size', async
   await assert.rejects(() => exportHtmlFile({ html: 'x', outputPath: '' }), (e) => e.code === 'BAD_PATH');
 });
 
+test('exportHtmlFile：给来源路径时把本地样式、图片、脚本内联，单网页可独立打开', async (t) => {
+  const dir = mkTmp(t);
+  const srcDir = path.join(dir, 'site');
+  const srcPath = path.join(srcDir, 'index.html');
+  write(path.join(srcDir, 'assets', 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  write(path.join(srcDir, 'assets', 'a.css'), '.a{background:url("pic.png")}');
+  write(path.join(srcDir, 'app.js'), 'window.__hello=1;');
+  const html = '<!doctype html><html><head><link rel="stylesheet" href="assets/a.css"></head><body><h1>Hi</h1><img src="assets/pic.png"><script src="app.js"></script></body></html>';
+  write(srcPath, html);
+  const out = path.join(dir, 'single.html');
+  const r = await exportHtmlFile({ html, outputPath: out, sourcePath: srcPath });
+  const saved = fs.readFileSync(out, 'utf8');
+  assert.equal(r.size, Buffer.byteLength(saved, 'utf8'));
+  assert.ok(saved.includes('data:image/png;base64,'), '图片没内联');
+  assert.ok(saved.includes('data:image/png;base64,'), 'CSS 图片没内联');
+  assert.ok(saved.includes('background:url("data:image/png;base64,'), 'CSS url 没内联');
+  assert.ok(saved.includes('window.__hello=1;'), '脚本没内联');
+  assert.ok(!saved.includes('src="assets/pic.png"'));
+  assert.ok(!saved.includes('href="assets/a.css"'));
+  assert.ok(!saved.includes('src="app.js"'));
+  assert.ok(!saved.includes('file://'));
+});
+
 test('exportFolder：写入口 + 被引用本地资源，返回 files 为写入文件总数，不复制整个目录', async (t) => {
   const { root, srcDir, srcPath, html } = buildSiteFixture(t);
   const out = path.join(srcDir, EXPORT_DIR_NAME, 'page-已修改');
@@ -567,6 +590,7 @@ test('loadHtmlEntry：html 文件、含 index.html 的目录、仅一个 html �
   fs.writeFileSync(file, html);
   const r1 = await loadHtmlEntry(file);
   assert.equal(r1.path, path.resolve(file));
+  assert.equal(r1.sourcePath, path.resolve(file));
   assert.equal(r1.dir, path.resolve(dir));
   assert.equal(r1.name, 'page.html');
   assert.equal(r1.html, html);
@@ -580,6 +604,7 @@ test('loadHtmlEntry：html 文件、含 index.html 的目录、仅一个 html �
   write(path.join(site, 'assets', 'a.css'), 'body{}');
   const r2 = await loadHtmlEntry(site);
   assert.equal(r2.path, path.join(site, 'index.html'));
+  assert.equal(r2.sourcePath, path.resolve(site));
   assert.equal(r2.dir, site);
   assert.equal(r2.name, 'index.html');
   assert.equal(r2.html, html);
@@ -590,6 +615,7 @@ test('loadHtmlEntry：html 文件、含 index.html 的目录、仅一个 html �
   write(path.join(single, 'readme.txt'), 'x');
   const r3 = await loadHtmlEntry(single);
   assert.equal(r3.path, path.join(single, 'sub', 'only.htm'));
+  assert.equal(r3.sourcePath, path.resolve(single));
   assert.equal(r3.name, 'only.htm');
 
   // 多个 html 且没有 index → BAD_HTML
@@ -630,6 +656,7 @@ test('loadHtmlEntry：zip 解压到临时目录后找到入口并返回 {path,di
   const realEntry = fs.realpathSync.native(r.path);
   assert.ok(realEntry.startsWith(path.join(realTemp, 'zhijian-html-open') + path.sep), r.path);
   assert.ok(r.path.endsWith(path.join('site', 'index.html')));
+  assert.equal(r.sourcePath, path.resolve(zipFile));
   assert.equal(r.dir, path.dirname(r.path));
   assert.equal(r.name, 'index.html');
   assert.equal(r.html, html);

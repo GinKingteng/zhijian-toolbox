@@ -111,7 +111,7 @@ export function mount(root, opts) {
 
   /* ---------- 状态 ---------- */
   const S = {
-    path: cfg.path || '', name: '', dir: '', scriptHeavy: false,
+    path: cfg.path || '', sourcePath: cfg.path || '', entryPath: '', name: '', dir: '', scriptHeavy: false,
     baseUrl: cfg.baseUrl || '',
     // 从网址打开 / 新建网页时，页面内容由主进程直接给出，不落盘，也不走 html-load。
     pendingHtml: typeof cfg.html === 'string' ? cfg.html : '',
@@ -288,6 +288,12 @@ export function mount(root, opts) {
     if (!base) return val;
     try { return new URL(v.replace(/^\.\//, ''), base).href; } catch { return val; }
   }
+  function relativizeUrl(baseDir, val) {
+    const v = String(val == null ? '' : val);
+    const base = dirToFileUrl(baseDir);
+    if (!base || !v.startsWith(base)) return v;
+    return v.slice(base.length) || './';
+  }
   function ensureMeta(doc, withViewport) {
     if (!doc.head) return;
     if (!doc.querySelector('meta[charset]') && !doc.querySelector('meta[http-equiv="Content-Type" i]')) {
@@ -320,18 +326,26 @@ export function mount(root, opts) {
       sc.setAttribute('type', 'text/x-zj-inert');
     });
     let base = d.querySelector('base');
-    if (!base) { base = d.createElement('base'); d.head.appendChild(base); }
+    if (!base) { base = d.createElement('base'); base.setAttribute('data-zj-internal-base', '1'); d.head.appendChild(base); }
+    else if (!base.hasAttribute('data-zj-base-orig')) base.setAttribute('data-zj-base-orig', base.getAttribute('href') || '');
     base.setAttribute('href', dirToFileUrl(S.dir));
     const st = d.createElement('style'); st.id = 'zj-he-style'; st.setAttribute('data-zj-internal', '1'); st.textContent = EDITOR_CSS;
     d.head.appendChild(st);
     return '<!DOCTYPE html>\n' + d.documentElement.outerHTML;
   }
-  function serialize(mode) {
+  function serialize(mode, opts) {
     if (!S.doc || !S.doc.documentElement) return '';
     const out = document.implementation.createHTMLDocument('');
     out.replaceChild(out.importNode(S.doc.documentElement.cloneNode(true), true), out.documentElement);
     out.querySelectorAll('mark.zj-find-mark').forEach((m) => { const p = m.parentNode; while (m.firstChild) p.insertBefore(m.firstChild, m); p.removeChild(m); try { p.normalize(); } catch { /* ignore */ } });
     out.querySelectorAll('style#zj-he-style, style[data-zj-internal]').forEach((n) => n.remove());
+    // 还原载入时为本地预览临时注入/改写的 <base>，导出文件里不能留下本机绝对路径。
+    out.querySelectorAll('[data-zj-internal-base]').forEach((n) => n.remove());
+    out.querySelectorAll('base[data-zj-base-orig]').forEach((n) => {
+      const orig = n.getAttribute('data-zj-base-orig');
+      if (orig) n.setAttribute('href', orig); else n.removeAttribute('href');
+      n.removeAttribute('data-zj-base-orig');
+    });
     out.querySelectorAll('[contenteditable], [data-zj-editing]').forEach((n) => { n.removeAttribute('contenteditable'); n.removeAttribute('data-zj-editing'); });
     out.querySelectorAll('.zj-hidden-now').forEach((n) => n.classList.remove('zj-hidden-now'));
     out.querySelectorAll('[data-zj-find-cur]').forEach((n) => n.removeAttribute('data-zj-find-cur'));
@@ -373,10 +387,17 @@ export function mount(root, opts) {
     out.querySelectorAll('[data-zj-hide], [data-zj-lock], [data-zj-group], [data-zj-orig], [data-zj-textattrs], [data-zj-placeholder]').forEach((n) => {
       ['data-zj-hide', 'data-zj-lock', 'data-zj-group', 'data-zj-orig', 'data-zj-textattrs', 'data-zj-placeholder'].forEach((a) => n.removeAttribute(a));
     });
-    // 相对资源改成绝对地址，导出到哪里都找得到
+    // 整套网站（文件夹 / zip）导出保留相对路径，随包把资源一起复制出来；单网页 / PDF / PNG 才转成绝对地址。
+    const keepRelative = !!(opts && opts.keepRelative);
     const urlAttrs = [['IMG', 'src'], ['SCRIPT', 'src'], ['LINK', 'href'], ['VIDEO', 'src'], ['VIDEO', 'poster'], ['AUDIO', 'src'], ['SOURCE', 'src'], ['TRACK', 'src'], ['EMBED', 'src'], ['INPUT', 'src'], ['A', 'href'], ['AREA', 'href'], ['IFRAME', 'src'], ['USE', 'href'], ['IMAGE', 'href']];
-    for (const [tag, attr] of urlAttrs) {
-      out.querySelectorAll(tag).forEach((n) => { if (n.hasAttribute(attr)) { const v = n.getAttribute(attr); const nv = resolveUrl(S.dir, v); if (nv !== v) n.setAttribute(attr, nv); } });
+    if (!keepRelative) {
+      for (const [tag, attr] of urlAttrs) {
+        out.querySelectorAll(tag).forEach((n) => { if (n.hasAttribute(attr)) { const v = n.getAttribute(attr); const nv = resolveUrl(S.dir, v); if (nv !== v) n.setAttribute(attr, nv); } });
+      }
+    } else {
+      for (const [tag, attr] of urlAttrs) {
+        out.querySelectorAll(tag).forEach((n) => { if (n.hasAttribute(attr)) { const v = n.getAttribute(attr); const nv = relativizeUrl(S.dir, v); if (nv !== v) n.setAttribute(attr, nv); } });
+      }
     }
     if (mode === 'exportFreeze') {
       out.querySelectorAll('script').forEach((n) => n.remove());
@@ -617,7 +638,7 @@ export function mount(root, opts) {
    * ============================================================ */
   const tl = (k, fb) => { const s = t(k); return s === k ? fb : s; };
   // 没有磁盘路径的网页（从网址打开 / 新建）用固定草稿位置，避免和文件草稿混在一起。
-  function draftKey() { return S.path || ('newpage::' + (S.name || 'untitled')); }
+  function draftKey() { return S.sourcePath || S.path || ('newpage::' + (S.name || 'untitled')); }
   function updateUndoButtons() {
     E.undo.disabled = S.idx <= 0;
     E.redo.disabled = S.idx >= S.stack.length - 1;
@@ -2810,18 +2831,18 @@ export function mount(root, opts) {
     // PDF / 图片固定为现在的样子，不带原网页的互动。
     const mode = (interactive && S.exportMode !== 'freeze') ? 'exportKeep' : 'exportFreeze';
     let html = '';
-    try { html = serialize(mode); } catch { html = ''; }
+    try { html = serialize(mode, { keepRelative: format === 'folder' || format === 'zip' || format === 'html' }); } catch (err) { console.error(err); html = ''; }
     if (!html || html.length < 20) { toast(t('he.exportNothing')); return; }
     const srcName = S.name || baseName(S.path) || 'index.html';
     const stem = srcName.replace(/\.[A-Za-z0-9]{1,8}$/, '') || srcName;
     const suggestedName = t('he.exportDefaultName', { name: stem });
     setBusy(true);
     try {
-      const pick = await put('html-choose-export', { format, sourcePath: S.path || '', suggestedName });
+      const pick = await put('html-choose-export', { format, sourcePath: S.sourcePath || S.path || '', suggestedName });
       if (!pick || !pick.ok) { setBusy(false); showExportError(pick && pick.error); return; }
       const outPath = typeof pick.data === 'string' ? pick.data : '';
       if (!outPath) { setBusy(false); return; }
-      const res = await put('html-export', { format, html, sourcePath: S.path || '', outputPath: outPath, title: S.name || stem, baseUrl: S.baseUrl || '' });
+      const res = await put('html-export', { format, html, sourcePath: S.entryPath || S.path || '', outputPath: outPath, title: S.name || stem, baseUrl: S.baseUrl || '' });
       setBusy(false);
       if (!res || !res.ok) { showExportError(res && res.error); return; }
       const savedPath = (res.data && res.data.path) || outPath;
@@ -3116,10 +3137,12 @@ export function mount(root, opts) {
 
     S.name = data.name || baseName(S.path) || 'index.html';
     S.dir = data.dir || '';
+    S.sourcePath = data.sourcePath || data.path || (fromPending ? '' : S.path) || '';
+    S.entryPath = data.path || '';
     S.scriptHeavy = !!data.scriptHeavy;
     if (!Array.isArray(S.log)) S.log = [];
     E.name.textContent = S.name;
-    E.name.title = data.path || S.path || S.baseUrl || S.name;
+    E.name.title = S.sourcePath || data.path || S.path || S.baseUrl || S.name;
 
     let html = String(data.html || '');
     S.orig = new Map();
@@ -3178,7 +3201,7 @@ export function mount(root, opts) {
     } catch { path = ''; }
     openingAnother = false;
     if (!path) return;
-    if (String(path) === String(S.path)) { toast(tl('he.openSame', '已经是这个网页了。')); return; }
+    if (String(path) === String(S.sourcePath || S.path)) { toast(tl('he.openSame', '已经是这个网页了。')); return; }
     const prevPath = S.path;
     S.path = String(path);
     S.sel = [];

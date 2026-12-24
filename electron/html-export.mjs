@@ -461,12 +461,140 @@ async function writeOutFile(file, data, message) {
   }
 }
 
-/** html 格式：仅写单个 HTML 文件。 */
-export async function exportHtmlFile({ html, outputPath } = {}) {
+const INLINE_MIME = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.bmp': 'image/bmp', '.avif': 'image/avif',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.eot': 'application/vnd.ms-fontobject',
+  '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+};
+
+async function replaceAsync(str, re, fn) {
+  const input = String(str ?? '');
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = g.exec(input))) {
+    out += input.slice(last, m.index);
+    out += await fn(...m);
+    last = g.lastIndex;
+    if (m[0] === '') g.lastIndex += 1;
+  }
+  return out + input.slice(last);
+}
+
+async function fileToDataUri(raw, baseDir, baseReal) {
+  const ref = String(raw ?? '').trim();
+  if (!ref || /^data:/i.test(ref)) return null;
+  const item = await resolveOneRef(ref, baseDir, baseReal);
+  if (!item) return null;
+  let st;
+  try { st = await fsp.stat(item.abs); } catch { return null; }
+  if (!st.isFile() || st.size > 24 * 1024 * 1024) return null;
+  let data;
+  try { data = await fsp.readFile(item.abs); } catch { return null; }
+  return `data:${INLINE_MIME[extOf(item.abs)] || 'application/octet-stream'};base64,${data.toString('base64')}`;
+}
+
+async function inlineCssLocalAssets(css, baseDir, baseReal, depth = 0) {
+  let out = String(css ?? '');
+  if (depth < 3) {
+    out = await replaceAsync(out, /@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?([^;]*);/gi, async (m, ref, tail) => {
+      const item = await resolveOneRef(ref, baseDir, baseReal);
+      if (!item || !/\.css$/i.test(item.rel)) return m;
+      try {
+        const inner = await inlineCssLocalAssets(await fsp.readFile(item.abs, 'utf8'), path.dirname(item.abs), baseReal, depth + 1);
+        const media = String(tail || '').trim();
+        return media ? `@media ${media} { ${inner} }` : inner;
+      } catch { return m; }
+    });
+  }
+  out = await replaceAsync(out, /url\(\s*([^)]*?)\s*\)/gi, async (m, inner) => {
+    const raw = String(inner || '').trim().replace(/^["']|["']$/g, '');
+    if (!raw || /^data:/i.test(raw) || /^#/.test(raw) || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) return m;
+    const uri = await fileToDataUri(decodeHtmlEntities(raw), baseDir, baseReal);
+    return uri ? `url("${uri}")` : m;
+  });
+  return out;
+}
+
+/**
+ * 把单个 HTML 里的本地图片、样式、脚本等内联为 data URI / <style> / 内联脚本，
+ * 让导出的单网页离开源目录（或 zip 解压临时目录）也能独立打开。
+ */
+export async function inlineHtmlLocalAssets(html, sourcePath, documentsDir = '') {
+  const dir = sourceDirFor(sourcePath, documentsDir);
+  if (!dir) return String(html ?? '');
+  let baseReal;
+  try { baseReal = await fsp.realpath(dir); } catch { return String(html ?? ''); }
+  let s = String(html ?? '');
+  // 样式表链接 -> 内联 <style>（资源 url() 一并转 data URI）
+  s = await replaceAsync(s, /<link\b([^>]*)>/gi, async (m, attrs) => {
+    const rel = (attrs.match(/\brel\s*=\s*["']([^"']*)["']/i) || [])[1] || '';
+    const hrefM = attrs.match(/\bhref\s*=\s*["']([^"']*)["']/i);
+    if (!hrefM) return m;
+    if (/\bstylesheet\b/i.test(rel)) {
+      const item = await resolveOneRef(decodeHtmlEntities(hrefM[1]), baseReal, baseReal);
+      if (!item) return m;
+      try {
+        const css = await inlineCssLocalAssets(await fsp.readFile(item.abs, 'utf8'), path.dirname(item.abs), baseReal);
+        const media = (attrs.match(/\bmedia\s*=\s*["']([^"']*)["']/i) || [])[1];
+        return `<style${media ? ` media="${attrEscape(decodeHtmlEntities(media))}"` : ''}>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
+      } catch { return m; }
+    }
+    if (/\bicon\b/i.test(rel)) {
+      const uri = await fileToDataUri(decodeHtmlEntities(hrefM[1]), baseReal, baseReal);
+      return uri ? m.replace(hrefM[0], `href="${uri}"`) : m;
+    }
+    return m;
+  });
+  // 本地脚本 -> 内联脚本
+  s = await replaceAsync(s, /<script\b([^>]*?)\bsrc\s*=\s*(["'])([^"']+)\2([^>]*)>([\s\S]*?)<\/script\s*>/gi, async (m, before, _q, src, after) => {
+    const item = await resolveOneRef(decodeHtmlEntities(src), baseReal, baseReal);
+    if (!item) return m;
+    let code;
+    try { code = await fsp.readFile(item.abs, 'utf8'); } catch { return m; }
+    const attrs = `${before || ''}${after || ''}`.replace(/\s*\bsrc\s*=\s*(["'])[^"']*\1/i, '').trimEnd();
+    return `<script${attrs ? ' ' + attrs.trim() : ''}>${code.replace(/<\/script/gi, '<\\/script')}</script>`;
+  });
+  // 内联 <style> 内的资源
+  s = await replaceAsync(s, /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, async (m, attrs, css) => {
+    return `<style${attrs || ''}>${await inlineCssLocalAssets(css, baseReal, baseReal)}</style>`;
+  });
+  // 保护不会动到的代码块，避免后续标签属性替换误伤
+  const blocks = [];
+  s = s.replace(/<(style|script|pre|textarea)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi, (m) => {
+    const key = `\u0000ZJBLOCK${blocks.length}\u0000`;
+    blocks.push(m);
+    return key;
+  });
+  // 图片 / 媒体 / poster / style 属性
+  s = await replaceAsync(s, /<[a-zA-Z][^<>]*>/g, async (tag) => {
+    if (/^<a\b/i.test(tag)) return tag;
+    let out = await replaceAsync(tag, /\b(src|poster|background|data)\s*=\s*(["'])(.*?)\2/gi, async (m, attr, q, val) => {
+      const uri = await fileToDataUri(decodeHtmlEntities(val), baseReal, baseReal);
+      return uri ? `${attr}=${q}${uri}${q}` : m;
+    });
+    out = await replaceAsync(out, /\bstyle\s*=\s*(["'])([\s\S]*?)\1/gi, async (m, q, css) => {
+      return `style=${q}${await inlineCssLocalAssets(decodeHtmlEntities(css), baseReal, baseReal)}${q}`;
+    });
+    return out;
+  });
+  s = s.replace(/\u0000ZJBLOCK(\d+)\u0000/g, (m, i) => blocks[Number(i)] ?? m);
+  return s;
+}
+
+/** html 格式：仅写单个 HTML 文件；若给了源路径，把本地资源内联进去，方便单独发给别人或挪位置。 */
+export async function exportHtmlFile({ html, outputPath, sourcePath, documentsDir } = {}) {
   const out = path.resolve(String(outputPath || ''));
   if (!outputPath) throw new UserError('BAD_PATH', '缺少导出位置');
-  const bytes = encodeHtml(html ?? '');
-  if (bytes.length > MAX_HTML_SAVE_BYTES) throw new UserError('TOO_LARGE', '编辑后的 HTML 超过 64 MB，无法保存');
+  let outHtml = String(html ?? '');
+  if (sourcePath) {
+    try { outHtml = await inlineHtmlLocalAssets(outHtml, sourcePath, documentsDir); } catch { /* 单个资源失败时保留原链接 */ }
+  }
+  const bytes = encodeHtml(outHtml);
+  if (bytes.length > MAX_HTML_SAVE_BYTES) throw new UserError('TOO_LARGE', '导出的单网页超过 64 MB，请改用「整套网站（文件夹）」或压缩包导出');
   await writeOutFile(out, bytes);
   return { path: out, outDir: path.dirname(out), name: path.basename(out), size: bytes.length };
 }
@@ -1026,6 +1154,8 @@ export async function loadHtmlEntry(target, options = {}) {
   return {
     path: entryPath, dir: path.dirname(entryPath), name: path.basename(entryPath),
     html, size: est.size, scriptHeavy: detectScriptHeavy(html),
+    /** 用户最初选择的目标（网页文件 / 文件夹 / zip），用于默认导出位置和草稿标识；path 指向解压后的入口文件。 */
+    sourcePath: p,
   };
 }
 
