@@ -627,7 +627,8 @@ test('loadHtmlEntry：zip 解压到临时目录后找到入口并返回 {path,di
 
   const r = await loadHtmlEntry(zipFile, { tempRoot });
   const realTemp = fs.realpathSync(tempRoot);
-  assert.ok(r.path.startsWith(path.join(realTemp, 'zhijian-html-open') + path.sep), r.path);
+  const relFirst = path.relative(realTemp, r.path).split(path.sep)[0];
+  assert.equal(relFirst, 'zhijian-html-open', r.path);
   assert.ok(r.path.endsWith(path.join('site', 'index.html')));
   assert.equal(r.dir, path.dirname(r.path));
   assert.equal(r.name, 'index.html');

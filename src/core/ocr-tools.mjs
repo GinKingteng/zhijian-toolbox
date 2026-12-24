@@ -501,6 +501,8 @@ function isWinAnsiText(text) {
 function cjkFontCandidates() {
   const list = [];
   if (process.env.ZHIJIAN_CJK_FONT) list.push(process.env.ZHIJIAN_CJK_FONT);
+  const bundled = findResource('fonts/NotoSansSC-Regular.otf');
+  if (bundled) list.push(bundled);
   if (process.platform === 'darwin') {
     list.push('/System/Library/Fonts/Supplemental/Arial Unicode.ttf');
     list.push('/Library/Fonts/Arial Unicode.ttf');
