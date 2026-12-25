@@ -170,21 +170,13 @@ export function mount(root, opts) {
     '</header>',
     '<div class="he-banner" id="heBanner" hidden></div>',
     '<div class="he-main">',
-    '  <aside class="he-left" id="heLeft" aria-label="' + esc(t('he.tree')) + '">',
-    '    <div class="he-tabs"><button type="button" class="he-tab on" id="heTabTree" data-testid="he-tab-tree">' + esc(t('he.tree')) + '</button><button type="button" class="he-tab" id="heTabPages" data-testid="he-tab-pages">' + esc(t('he.pageTab')) + '</button></div>',
-    '    <div class="he-tree-tools">',
-    '      <input type="search" id="heTreeSearch" class="he-input he-tree-search" placeholder="' + esc(t('he.treeSearch')) + '" aria-label="' + esc(t('he.treeSearch')) + '">',
-    '      <button type="button" class="he-btn he-mini" id="heAddBtn" data-testid="he-add-btn">＋ ' + esc(t('he.add')) + '</button>',
-    '    </div>',
-    '    <div class="he-page-note" id="hePageNote" hidden></div>',
-    '    <div class="he-tree" id="heTree" data-testid="he-tree" role="tree" aria-label="' + esc(t('he.tree')) + '"></div>',
-    '    <div class="he-tree-foot"><span id="heTreeCount"></span><button type="button" class="he-linkbtn" id="heUpBtn" title="' + esc(t('he.menuUp')) + '">↑</button><button type="button" class="he-linkbtn" id="heDownBtn" title="' + esc(t('he.menuDown')) + '">↓</button></div>',
-    '  </aside>',
     '  <main class="he-center" id="heCenter">',
     '    <div class="he-toolbar" id="heToolbar">',
+    '      <button type="button" class="he-btn he-primary" id="heAddBtn" data-testid="he-add-btn">＋ ' + esc(t('he.add')) + '</button>',
     '      <button type="button" class="he-btn" id="heTplBtn" data-testid="he-tpl-btn">' + esc(t('he.template')) + '</button>',
     '      <button type="button" class="he-btn" id="heThemeBtn" data-testid="he-theme-btn">' + esc(t('he.theme')) + '</button>',
     '      <button type="button" class="he-btn" id="heTableBtn" data-testid="he-table-btn">' + esc(t('he.table')) + '</button>',
+    '      <button type="button" class="he-btn" id="hePageBtn" data-testid="he-page-btn">' + esc(t('he.pageSettings')) + '</button>',
     '      <span class="he-toolbar-gap"></span>',
     '      <label class="he-inline-check"><input type="checkbox" id="heGridChk"> ' + esc(t('he.grid')) + '</label>',
     '      <label class="he-inline-check"><input type="checkbox" id="heSnapChk" checked> ' + esc(t('he.snapOn')) + '</label>',
@@ -224,15 +216,15 @@ export function mount(root, opts) {
   const $$ = (sel) => Array.from(root.querySelectorAll(sel));
   const E = {
     shell, frame: $('#heFrame'), overlay: $('#heOverlay'), stage: $('#heStage'), inner: $('#heStageInner'), stageEmpty: $('#heStageEmpty'),
-    left: $('#heLeft'), right: $('#heRight'), center: $('#heCenter'),
+    right: $('#heRight'), center: $('#heCenter'),
     name: $('#heFileName'), autosave: $('#heAutoSave'), banner: $('#heBanner'), respBanner: $('#heRespBanner'), previewBanner: $('#hePreviewBanner'),
-    tree: $('#heTree'), treeSearch: $('#heTreeSearch'), treeCount: $('#heTreeCount'), pageNote: $('#hePageNote'),
+    tree: null, treeSearch: null, treeCount: null, pageNote: null,
     selBar: $('#heSelBar'), textBar: $('#heTextBar'), ctx: $('#heCtx'), findBar: $('#heFindBar'), busy: $('#heBusy'),
     panel: $('#hePanel'), sheetMask: $('#heSheetMask'), sheet: $('#heSheet'), sheetTitle: $('#heSheetTitle'), sheetBody: $('#heSheetBody'),
     statusW: $('#heStatusWidth'), statusZ: $('#heStatusZoom'), statusM: $('#heStatusMod'), dirty: $('#heStatusDirty'), textHint: $('#heTextHint'),
     undo: $('#heUndo'), redo: $('#heRedo'), checkBadge: $('#heCheckBadge'), checkBtn: $('#heCheckBtn'),
     zoomSel: $('#heZoomSel'), respBtn: $('#heRespBtn'), respReset: $('#heRespResetBtn'), gridChk: $('#heGridChk'), snapChk: $('#heSnapChk'),
-    previewBtn: $('#hePreviewBtn'), tabTree: $('#heTabTree'), tabPages: $('#heTabPages'), dropHint: $('#heDropHint'),
+    previewBtn: $('#hePreviewBtn'), tabTree: null, tabPages: null, dropHint: $('#heDropHint'),
     mm: $('#heMM'), saveDraft: $('#heSaveDraft'), openBtn: $('#heOpenBtn'),
   };
 
@@ -309,6 +301,7 @@ export function mount(root, opts) {
     '.zj-find-mark.zj-cur{background:#ff922b !important;box-shadow:0 0 0 2px #f08c00}',
     '.zj-hidden-now{opacity:.35 !important;filter:grayscale(.6)}',
     '[contenteditable="true"]{outline:2px dashed #0f9d9a !important;outline-offset:2px;cursor:text !important}',
+    '[data-zj-hover]{outline:1px dashed rgba(15,157,154,.85) !important;outline-offset:1px}',
     'a,button,input,select,textarea,summary,[role="button"]{cursor:default !important}',
   ].join('\n');
   function buildEditDoc(html) {
@@ -348,6 +341,7 @@ export function mount(root, opts) {
     });
     out.querySelectorAll('[contenteditable], [data-zj-editing]').forEach((n) => { n.removeAttribute('contenteditable'); n.removeAttribute('data-zj-editing'); });
     out.querySelectorAll('.zj-hidden-now').forEach((n) => n.classList.remove('zj-hidden-now'));
+    out.querySelectorAll('[data-zj-hover]').forEach((n) => n.removeAttribute('data-zj-hover'));
     out.querySelectorAll('[data-zj-find-cur]').forEach((n) => n.removeAttribute('data-zj-find-cur'));
     // 还原编辑态里被置为惰性的脚本类型（原脚本内容不动）
     out.querySelectorAll('script[data-zj-stype], script[type="text/x-zj-inert"]').forEach((sc) => {
@@ -424,8 +418,30 @@ export function mount(root, opts) {
     d.addEventListener('click', onDocClick, true);
     d.addEventListener('dblclick', onDocDblClick, true);
     d.addEventListener('contextmenu', onDocContextMenu, true);
+    d.addEventListener('mouseover', onDocMouseOver, true);
+    d.addEventListener('mouseout', onDocMouseOut, true);
     d.addEventListener('input', onDocInput, true);
     d.addEventListener('keydown', onDocKeyDown, true);
+  }
+  function clearCanvasHover() {
+    try { if (S._hover && S._hover.isConnected) S._hover.removeAttribute('data-zj-hover'); } catch { /* ignore */ }
+    S._hover = null;
+  }
+  function onDocMouseOver(e) {
+    if (S.preview || S.editing || S.drag) return;
+    let el = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
+    if (!el || !el.closest) return;
+    el = el.closest('[data-zj-id]');
+    if (!el || el === S.doc.body || el === S.doc.documentElement) el = null;
+    if (el === S._hover) return;
+    clearCanvasHover();
+    if (el) { el.setAttribute('data-zj-hover', '1'); S._hover = el; }
+  }
+  function onDocMouseOut(e) {
+    if (S.preview || S.editing || !S._hover) return;
+    const to = e.relatedTarget;
+    if (to && S._hover.contains(to)) return;
+    clearCanvasHover();
   }
   function onDocClick(e) {
     if (S.preview) { e.preventDefault(); e.stopPropagation(); toast(t('he.previewHint')); return; }
@@ -919,10 +935,12 @@ export function mount(root, opts) {
     return items;
   }
   function renderTree() {
+    if (!E.tree) return;
     if (S.leftTab === 'pages') { renderPagesTab(); return; }
     renderTreeOnly();
   }
   function renderTreeOnly() {
+    if (!E.tree) return;
     if (!S.doc) { E.tree.innerHTML = ''; return; }
     const q = String(S.treeFilter || '').trim();
     const items = collectTreeItems();
@@ -1015,14 +1033,32 @@ export function mount(root, opts) {
     if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (isLocked(el)) { toast(t('he.lockedToast')); return; }
+    // 第一次点在网页上选中内容后会生成选框；第二次点会落在选框上。
+    // 用按下事件的连续次数识别双击，避免点到选框后被拖拽逻辑吃掉双击。
+    if (e.detail >= 2 && !handle) { triggerElementDblClick(el); return; }
     if (S.editing) finishEdit(true);
     if (handle) startResize(e, el, handle.getAttribute('data-handle'));
     else startDrag(e, el);
+  }
+  function triggerElementDblClick(el) {
+    if (!el || S.preview) return;
+    if (S.editing) return;
+    if (isLocked(el)) { toast(t('he.lockedToast')); return; }
+    if (el.tagName === 'IMG') { actReplaceImg(); return; }
+    if (canEditText(el)) startEdit(el);
   }
   function onOverlayHover(e) {
     if (!S.doc || S.preview || S.drag) return;
     const over = e.target.closest && e.target.closest('[data-zj-sel]');
     if (over) { if (S.hoverId) { S.hoverId = null; } return; }
+  }
+  function onOverlayDblClick(e) {
+    const box = e.target.closest && e.target.closest('[data-zj-sel]');
+    if (!box || S.preview) return;
+    const el = elById(box.getAttribute('data-zj-sel'));
+    if (!el) return;
+    e.preventDefault(); e.stopPropagation();
+    triggerElementDblClick(el);
   }
   function startDrag(e, el) {
     if (S.editing) finishEdit(true);
@@ -1762,7 +1798,7 @@ export function mount(root, opts) {
     } else if (canEditText(el)) {
       h += fRow(t('he.contentText'), '<textarea class="he-input he-textarea" data-he-prop="text" rows="3">' + esc(el.textContent || '') + '</textarea>', t('he.contentHtmlNote'));
     } else {
-      h += '<p class="he-hint">' + esc(tl('he.contentCompound', '这个内容由多个部分组成，可以在左侧“内容”里展开，逐项点选后编辑。')) + '</p>';
+      h += '<p class="he-hint">' + esc(tl('he.contentCompound', '这个内容由多个部分组成。在网页上直接点其中要改的文字、图片或按钮，就能在右侧单独修改它。')) + '</p>';
     }
     return h;
   }
@@ -1866,7 +1902,8 @@ export function mount(root, opts) {
     const els = selElements();
     if (!S.openSec) S.openSec = new Set(['content', 'appearance', 'link']);
     if (!els.length) {
-      E.panel.innerHTML = '<div class="he-panel-empty"><h3>' + esc(t('he.panelProps')) + '</h3><p>' + esc(tl('he.panelPick', '在画布或左侧列表里点一个内容，就能在这里改它的文字和样式。')) + '</p><p class="he-hint">' + esc(t('he.pageNote')) + '</p></div>';
+      E.panel.innerHTML = '<div class="he-panel-empty"><h3>' + esc(tl('he.panelPickTitle', '在网页上点选要改的内容')) + '</h3><p>' + esc(tl('he.panelPick', '在中间网页上直接点一下文字、图片或按钮，网页上会出现选框，这里就能改它。')) + '</p><p class="he-hint">' + esc(tl('he.panelPickHow', '双击文字可以直接在网页上改；换图片、改颜色、调大小都在这里。按 Esc 取消选中。')) + '</p></div>' +
+        '<section class="he-sec"><div class="he-sec-head open" style="cursor:default"><span>' + esc(tl('he.pageSettings', '页面设置')) + '</span></div><div class="he-sec-body">' + pageSettingsBody() + '</div></section>';
       return;
     }
     const one = els.length === 1;
@@ -1874,7 +1911,7 @@ export function mount(root, opts) {
     const locked = els.some((e) => isLocked(e));
     const hidden = els.some((e) => isHiddenNow(e));
     let h = '';
-    h += '<div class="he-panel-head"><h3>' + esc(one ? elemName(el) : t('he.selectBarCount', { n: els.length })) + '</h3><div class="he-panel-headbtns">' + fBtn('lockToggle', locked ? t('he.unlock') : t('he.lock')) + fBtn('hideToggle', hidden ? t('he.show') : t('he.hide')) + '</div></div>';
+    h += '<div class="he-panel-head"><h3>' + esc(one ? elemName(el) : t('he.selectBarCount', { n: els.length })) + '</h3><div class="he-panel-headbtns">' + fBtn('layerUp', '↑', '', ' title="' + esc(t('he.menuUp')) + '"') + fBtn('layerDown', '↓', '', ' title="' + esc(t('he.menuDown')) + '"') + fBtn('lockToggle', locked ? t('he.unlock') : t('he.lock')) + fBtn('hideToggle', hidden ? t('he.show') : t('he.hide')) + '</div></div>';
     if (locked) h += '<div class="he-notice he-notice-warn">' + esc(t('he.lockedNotice')) + '</div>';
     if (hidden) h += '<div class="he-notice">' + esc(t('he.hiddenNotice')) + '</div>';
     if (!one) h += '<div class="he-notice">' + esc(tl('he.panelMulti', '已选 ' + els.length + ' 个内容。这里的改动会一起应用。')) + '</div>';
@@ -1890,8 +1927,20 @@ export function mount(root, opts) {
     E.panel.innerHTML = h;
   }
 
-  /* 页面设置（左侧“页面”标签） */
+  /* 页面设置（未选中内容时显示在右侧面板） */
+  function pageSettingsBody() {
+    const d = S.doc; if (!d) return '';
+    const desc = d.querySelector('meta[name="description"]');
+    const ff = d.body.style.fontFamily || ''; const fopts = fontOptions(ff);
+    return fRow(t('he.pageTitle'), inpText('page-title', d.title || '')) +
+      fRow(t('he.pageDesc'), inpText('page-desc', desc ? desc.getAttribute('content') || '' : '')) +
+      fRow(t('he.pageBg'), '<div class="he-row">' + inpColor('page-bg', cssColor(S.win.getComputedStyle(d.body).backgroundColor)) + '</div>') +
+      fRow(t('he.pageFont'), inpSel('page-font', ff || '', fopts)) +
+      '<p class="he-hint">' + esc(t('he.pageNote')) + '</p>' +
+      '<p class="he-hint">' + esc(tl('he.pageSingleHint', '一次只编辑一个网页文件。')) + '</p>';
+  }
   function renderPagesTab() {
+    if (!E.tree) return;
     const d = S.doc; if (!d) { E.tree.innerHTML = ''; return; }
     const desc = d.querySelector('meta[name="description"]');
     const ff = d.body.style.fontFamily || ''; const fopts = fontOptions(ff);
@@ -1907,6 +1956,7 @@ export function mount(root, opts) {
     E.treeCount.textContent = '1';
   }
   function setLeftTab(tab) {
+    if (!E.tabTree || !E.tabPages) return;
     S.leftTab = tab === 'pages' ? 'pages' : 'tree';
     E.tabTree.classList.toggle('on', S.leftTab === 'tree');
     E.tabPages.classList.toggle('on', S.leftTab === 'pages');
@@ -1922,9 +1972,10 @@ export function mount(root, opts) {
    * ============================================================ */
   function panelVal(prop) { const i = E.panel.querySelector('[data-he-prop="' + prop + '"]'); return i ? (i.type === 'checkbox' ? i.checked : i.value) : ''; }
   async function applyProp(prop, input) {
-    const els = selElements(); if (!els.length) return;
-    const val = input.type === 'checkbox' ? input.checked : input.value;
     const pages = /^page-/.test(prop);
+    const els = pages ? [] : selElements();
+    if (!pages && !els.length) return;
+    const val = input.type === 'checkbox' ? input.checked : input.value;
     const free = pages ? els : els.filter((e) => !isLocked(e));
     if (!pages && !free.length) { toast(t('he.lockedToast')); renderPanel(); return; }
     const one = free.length === 1; const el = free[0];
@@ -2903,8 +2954,7 @@ export function mount(root, opts) {
     on('heRestoreBtn', 'click', actResetEl);
     on('heExportBtn', 'click', openExportSheet);
     on('heAddBtn', 'click', openAddSheet);
-    on('heTabTree', 'click', () => setLeftTab('tree'));
-    on('heTabPages', 'click', () => setLeftTab('pages'));
+    on('hePageBtn', 'click', () => { setSel([]); renderPanel(); E.panel.scrollTop = 0; });
     on('heTplBtn', 'click', openTplSheet);
     on('heThemeBtn', 'click', openThemeSheet);
     on('heTableBtn', 'click', openTableSheet);
@@ -2934,19 +2984,22 @@ export function mount(root, opts) {
     });
 
     E.overlay.addEventListener('mousedown', onOverlayMouseDown);
+    E.overlay.addEventListener('dblclick', onOverlayDblClick, true);
 
     root.addEventListener('click', onRootClick);
     root.addEventListener('change', onRootChange);
     root.addEventListener('input', onRootInput);
     root.addEventListener('keydown', onRootKeyDown);
 
-    E.tree.addEventListener('click', onTreeClick);
-    E.tree.addEventListener('dblclick', onTreeDblClick);
-    E.tree.addEventListener('keydown', onTreeKey);
-    E.tree.addEventListener('dragstart', onTreeDragStart);
-    E.tree.addEventListener('dragover', onTreeDragOver);
-    E.tree.addEventListener('drop', onTreeDrop);
-    E.tree.addEventListener('dragend', () => { const d = E.tree.querySelector('.he-trow.he-dragging'); if (d) d.classList.remove('he-dragging'); });
+    if (E.tree) {
+      E.tree.addEventListener('click', onTreeClick);
+      E.tree.addEventListener('dblclick', onTreeDblClick);
+      E.tree.addEventListener('keydown', onTreeKey);
+      E.tree.addEventListener('dragstart', onTreeDragStart);
+      E.tree.addEventListener('dragover', onTreeDragOver);
+      E.tree.addEventListener('drop', onTreeDrop);
+      E.tree.addEventListener('dragend', () => { const d = E.tree.querySelector('.he-trow.he-dragging'); if (d) d.classList.remove('he-dragging'); });
+    }
     E.stage.addEventListener('scroll', () => { if (S.sel.length) positionFloats(selElements()); });
   }
 
