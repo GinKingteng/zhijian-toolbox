@@ -59,6 +59,7 @@ try {
   await waitFor(`document.querySelector('#topSearch')`, 20000);
   if (process.platform === 'win32') {
     // Windows 外观：无系统菜单栏（标题栏 Overlay 让出右侧按钮区）并在渲染层打上 is-win。
+    await waitFor(`document.body.classList.contains('is-win')`, 15000);
     const chrome = await evalJS(`(()=>{const t=document.getElementById('topbar');const r=t.getBoundingClientRect();return {isWin:document.body.classList.contains('is-win'),topbarH:Math.round(r.height),paddingRight:getComputedStyle(t).paddingRight,outerH:window.outerHeight,innerH:window.innerHeight};})()`);
     console.log('window chrome:', JSON.stringify(chrome));
     if (!chrome.isWin) throw new Error('Windows 未启用 is-win 外观');
