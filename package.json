@@ -44,7 +44,33 @@
     "files": [
       "electron/**/*",
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/pdfjs-dist/build/**/*",
+      "!node_modules/pdfjs-dist/web/**/*",
+      "!node_modules/pdfjs-dist/image_decoders/**/*",
+      "!node_modules/pdfjs-dist/types/**/*",
+      "!node_modules/pdfjs-dist/legacy/image_decoders/**/*",
+      "!node_modules/pdfjs-dist/legacy/web/**/*",
+      "!node_modules/pdfjs-dist/legacy/build/*.map",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.min.mjs",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.sandbox*",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.d.mts",
+      "!node_modules/@cantoo/pdf-lib/dist/**/*",
+      "!node_modules/@cantoo/pdf-lib/es/**/*",
+      "!node_modules/@cantoo/pdf-lib/ts3.4/**/*",
+      "!node_modules/@cantoo/pdf-lib/src/**/*",
+      "!node_modules/pdf-lib/dist/**/*",
+      "!node_modules/pdf-lib/es/**/*",
+      "!node_modules/pdf-lib/ts3.4/**/*",
+      "!node_modules/pdf-lib/src/**/*",
+      "!node_modules/exceljs/dist/**/*",
+      "!node_modules/docx/dist/*.map",
+      "!node_modules/docx/dist/*.d.ts",
+      "!node_modules/docx/dist/*.d.cts",
+      "!node_modules/docx/dist/*.umd.*",
+      "!node_modules/docx/dist/*.iife.*",
+      "!node_modules/docx/dist/layout*",
+      "!node_modules/docx/dist/shapes*"
     ],
     "extraResources": [
       {
@@ -83,6 +109,10 @@
       ],
       "icon": "build/icon.ico",
       "artifactName": "zhijian-${version}-win-${arch}.${ext}"
-    }
+    },
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ]
   }
 }

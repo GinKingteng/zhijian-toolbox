@@ -66,7 +66,7 @@ const state = {
   version: '',
   platform: '',
   isMac: false,
-  settings: { lang: 'system', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false },
+  settings: { lang: 'zh-CN', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false },
   categories: [],
   tools: [],
   presets: [],

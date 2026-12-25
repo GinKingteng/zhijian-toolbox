@@ -229,7 +229,7 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   const data = fresh('data');
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS); // 无文件 → 默认
   assert.deepEqual(DEFAULT_SETTINGS, {
-    lang: 'system', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false,
+    lang: 'zh-CN', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false,
   });
   let cur = loadSettingsFrom(data);
   cur = saveSettingsTo(data, cur, { lang: 'en-US', theme: 'dark', outputDir: '' });

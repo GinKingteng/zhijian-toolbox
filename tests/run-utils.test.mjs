@@ -113,10 +113,18 @@ test('buildHistoryRecord：只含任务元信息与产物，不含密码/隐私�
   assert.equal(failed.summary.includes('失败'), true);
 });
 
+test('旧版 config v2 的 system 语言迁移为中文', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ version: 2, lang: 'system', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: true }));
+  assert.equal(loadSettingsFrom(dir).lang, 'zh-CN');
+  saveSettingsTo(dir, loadSettingsFrom(dir), { lang: 'system' });
+  assert.equal(loadSettingsFrom(dir).lang, 'system');
+});
+
 test('设置 v2 默认值与 patch：outputDir/lang/theme/usageConsent/onboarded', () => {
   const dir = tmp();
   const s0 = loadSettingsFrom(dir);
-  assert.equal(s0.lang, 'system');
+  assert.equal(s0.lang, 'zh-CN');
   assert.equal(s0.theme, 'system');
   assert.equal(s0.outputDir, '');
   assert.equal(s0.usageConsent, 'granted');
@@ -134,7 +142,7 @@ test('设置 v2 默认值与 patch：outputDir/lang/theme/usageConsent/onboarded
   assert.equal(DEFAULT_SETTINGS.usageConsent, 'granted');
   // 旧数据迁移为 config.json 新结构（v2）
   const raw = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
-  assert.equal(raw.version, 2);
+  assert.equal(raw.version, 3);
   // usage 启用条件：granted 且未锁定
   const s3 = { ...loadSettingsFrom(dir), usageConsent: 'declined' };
   assert.equal(usageAllowed(s3, false), false);

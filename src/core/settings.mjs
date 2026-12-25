@@ -7,7 +7,7 @@ import path from 'node:path';
 import { UserError } from './errors.mjs';
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  lang: 'system',
+  lang: 'zh-CN',
   theme: 'system',
   outputDir: '',
   usageConsent: 'granted',
@@ -37,7 +37,10 @@ export function normalizeSettings(j) {
 
 export function loadSettingsFrom(dataDir) {
   try {
-    return normalizeSettings(JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')));
+    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+    // v3：旧版默认 lang='system' 迁移为中文；v3 之后用户显式选择“跟随系统”仍保留。
+    if (raw && raw.lang === 'system' && !(Number(raw.version) >= 3)) raw.lang = 'zh-CN';
+    return normalizeSettings(raw);
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -68,7 +71,7 @@ export function saveSettingsTo(dataDir, current, patch) {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'config.json');
   const tmp = file + '.tmp-' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify({ version: 2, ...next }, null, 2), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify({ version: 3, ...next }, null, 2), 'utf8');
   fs.renameSync(tmp, file);
   return next;
 }
