@@ -51,4 +51,9 @@ jobs:
           $notes = "指间轻转 $ver`n`n- 六大类 40 个本地文件工具：图片、PDF、Office、文字识别、网页编辑、文件整理。`n- 新增可视化网页编辑：改文字、换图、调样式、表格批量改文案，可导出网站文件夹、单个网页、ZIP、PDF、PNG，原文件不动。`n- 图片压缩到指定大小、格式转换；PDF 合并/拆分/转图片/压缩/转 Word；文字识别 OCR；文件批量改名与整理。`n- 全程本地处理，支持拖放、批量、历史记录、预设与中英文界面；文件不离开这台电脑。"
           $asset = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
           if (-not $asset) { throw '找不到 Windows 安装包' }
-          gh release create $tag $asset.FullName --title "指间轻转 $ver" --notes $notes --repo "${{ github.repository }}"
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $asset.FullName --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $tag $asset.FullName --title "指间轻转 $ver" --notes $notes --repo "${{ github.repository }}"
+          }
