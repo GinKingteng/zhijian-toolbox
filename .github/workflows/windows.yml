@@ -17,7 +17,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
-      - run: node --check electron/main.mjs && node --check src/renderer/app.js && node --check src/renderer/i18n.js
+      - run: node --check electron/main.mjs && node --check src/renderer/app.js && node --check src/renderer/i18n.js && node --check scripts/build-win.mjs && node --check src/core/window-chrome.mjs
       - run: npm test
 
   package:
@@ -36,6 +36,39 @@ jobs:
       - name: List dist
         shell: pwsh
         run: Get-ChildItem dist | Select-Object Name, Length
+      - name: Verify installer zip layout & silent install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
+          if (-not $zip) { throw '找不到 Windows 下载包 zip' }
+          $tmp = Join-Path $env:RUNNER_TEMP 'zj-unzip'
+          Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive $zip.FullName -DestinationPath $tmp
+          $items = @(Get-ChildItem $tmp)
+          if ($items.Count -ne 1 -or $items[0].Extension -ne '.exe' -or $items[0].Name -notmatch '-setup\.exe$') {
+            throw ("zip 里应当只有一个 setup.exe，实际：" + (($items | ForEach-Object Name) -join ', '))
+          }
+          $setup = $items[0]
+          $built = Get-ChildItem dist/zhijian-*-win-*-setup.exe | Select-Object -First 1
+          if (-not $built -or (Get-FileHash $built.FullName).Hash -ne (Get-FileHash $setup.FullName).Hash) { throw 'zip 内安装程序与构建输出不一致' }
+          Write-Host "zip 内唯一文件：$($setup.Name) ($($setup.Length) bytes)"
+          $installDir = Join-Path $env:RUNNER_TEMP 'zj-installed'
+          Remove-Item $installDir -Recurse -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "静默安装失败，退出码 $($p.ExitCode)" }
+          $exe = Join-Path $installDir '指间轻转.exe'
+          if (-not (Test-Path $exe)) { throw "安装后找不到 $exe" }
+          $un = Get-ChildItem $installDir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          if (-not $un) { throw '安装后找不到卸载程序' }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\指间轻转.lnk'
+          if (Test-Path $lnk) { Write-Host "开始菜单快捷方式：$lnk" } else { Write-Host '开始菜单快捷方式未在预期位置（不阻断）' }
+          Get-ChildItem $installDir | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+          "ZHIJIAN_INSTALLED_EXE=$exe" | Add-Content -Path $env:GITHUB_ENV
+      - name: Smoke installed app
+        run: node scripts/smoke-packaged.mjs
+        env:
+          ZHIJIAN_APP_BIN: ${{ env.ZHIJIAN_INSTALLED_EXE }}
       - uses: actions/upload-artifact@v4
         with:
           name: zhijian-win-x64
@@ -48,7 +81,7 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           $ver = $tag.TrimStart('v')
-          $notes = "指间轻转 $ver`n`n- 六大类 40 个本地文件工具：图片、PDF、Office、文字识别、网页编辑、文件整理。`n- 新增可视化网页编辑：改文字、换图、调样式、表格批量改文案，可导出网站文件夹、单个网页、ZIP、PDF、PNG，原文件不动。`n- 图片压缩到指定大小、格式转换；PDF 合并/拆分/转图片/压缩/转 Word；文字识别 OCR；文件批量改名与整理。`n- 全程本地处理，支持拖放、批量、历史记录、预设与中英文界面；文件不离开这台电脑。"
+          $notes = "指间轻转 $ver`n`n- Windows 版下载包改为 zip，解压后是标准安装程序 setup.exe，按向导安装（可自选目录，自动创建快捷方式，可在系统设置中卸载）。`n- Windows 去掉顶部系统菜单栏（编辑 / 视图 / 窗口），窗口控制按钮并入应用顶栏，顶栏与滚动条按新视觉重新设计，并跟随浅色/深色主题。`n- 六大类 40 个本地文件工具：图片、PDF、Office、文字识别、网页编辑、文件整理。`n- 可视化网页编辑：改文字、换图、调样式、表格批量改文案，可导出网站文件夹、单个网页、ZIP、PDF、PNG，原文件不动。`n- 全程本地处理，支持拖放、批量、历史记录、预设与中英文界面；文件不离开这台电脑。"
           $asset = Get-ChildItem dist/zhijian-*-win-*.zip | Select-Object -First 1
           if (-not $asset) { throw '找不到 Windows 安装包' }
           gh release view $tag --repo "${{ github.repository }}" *> $null

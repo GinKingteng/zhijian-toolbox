@@ -66,6 +66,7 @@ const state = {
   version: '',
   platform: '',
   isMac: false,
+  isWin: false,
   settings: { lang: 'zh-CN', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false },
   categories: [],
   tools: [],
@@ -159,7 +160,16 @@ function applyStatic() {
 /* 主题 */
 function systemDark() { try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch { return false; } }
 function effectiveTheme() { const pref = state.settings.theme || 'system'; return pref === 'dark' || (pref === 'system' && systemDark()) ? 'dark' : 'light'; }
-function applyTheme() { try { document.documentElement.dataset.theme = effectiveTheme(); } catch { /* ignore */ } }
+function applyTheme() {
+  const theme = effectiveTheme();
+  try { document.documentElement.dataset.theme = theme; } catch { /* ignore */ }
+  // Windows：原生最小化/最大化/关闭按钮叠在顶栏右侧，底色需要和应用面板色一起切换。
+  try {
+    if (window.zhijian && typeof window.zhijian.invoke === 'function') {
+      window.zhijian.invoke('set-titlebar-theme', { theme }).catch(() => {});
+    }
+  } catch { /* ignore */ }
+}
 try {
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   if (mq && mq.addEventListener) mq.addEventListener('change', () => { if ((state.settings.theme || 'system') === 'system') applyTheme(); });
@@ -2819,6 +2829,8 @@ async function boot() {
   state.settings = Object.assign({}, state.settings, s.settings || {});
   state.tool = { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false };
   document.body.classList.toggle('is-mac', state.isMac);
+  state.isWin = s.isWin != null ? !!s.isWin : /Windows/i.test(String(state.platform || navigator.platform || ''));
+  document.body.classList.toggle('is-win', state.isWin);
   prunePresetMeta();
   refreshI18n();
   applyTheme();

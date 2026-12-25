@@ -238,6 +238,16 @@ html[data-theme="dark"] .nav-badge { color: #06201d; }
 body.is-mac .topbar { padding-left: 86px; }
 body.is-mac .sidebar { padding-top: 46px; }
 body.is-mac .brand { padding-top: 4px; }
+/* Windows：无系统菜单栏；原生最小化/最大化/关闭按钮叠在顶栏右侧（Window Controls Overlay）。
+   顶栏用面板底色，与 main.mjs 里 titleBarOverlay.color 对齐；右侧 148px 让出按钮区域。 */
+body.is-win { --topbar-h: 54px; }
+body.is-win .topbar { padding-right: 148px; background: var(--panel); }
+body.is-win .sidebar { padding-top: 8px; }
+body.is-win .brand { padding-top: 6px; }
+body.is-win ::-webkit-scrollbar { width: 10px; height: 10px; }
+body.is-win ::-webkit-scrollbar-track { background: transparent; }
+body.is-win ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 38%, transparent); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+body.is-win ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--muted) 65%, transparent); border: 2px solid transparent; background-clip: content-box; }
 .topbar button, .topbar input { -webkit-app-region: no-drag; }
 .topbar-title { font-size: 15px; font-weight: 650; letter-spacing: .2px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
@@ -640,6 +650,7 @@ html[data-theme="dark"] .toast { background: #e7f3f0; color: #102422; }
  * ============================================================ */
 #htmlEditor { position: fixed; inset: 0; z-index: 120; background: var(--bg); color: var(--text); }
 body.is-mac .he-top { padding-left: 86px; }
+body.is-win .he-top { padding-right: 148px; }
 #modalRoot { position: fixed; inset: 0; z-index: 200; pointer-events: none; }
 #modalRoot .modal-backdrop { pointer-events: auto; }
 .he-back-btn { width: auto !important; flex: 0 0 auto; padding: 0 10px !important; gap: 4px; }

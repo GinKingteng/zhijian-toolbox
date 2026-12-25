@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard, powerMonitor, net, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard, powerMonitor, net, session, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -25,6 +25,7 @@ import { createHistory, HISTORY_MAX } from '../src/core/history.mjs';
 import { createPresets } from '../src/core/presets.mjs';
 import { installOfficeComponent, officeExecutableIn } from '../src/core/component-install.mjs';
 import { TOOLS, CATEGORIES, TOOL_MAP } from '../src/core/tool-catalog.mjs';
+import { resolveTitlebarTone, titleBarOverlayForTone, windowChromeOptions, shouldInstallAppMenu } from '../src/core/window-chrome.mjs';
 import { normalizeOptions, normalizeResult, statusOf, buildHistoryRecord } from '../src/core/run-utils.mjs';
 import { MAX_HTML_BYTES, MAX_HTML_SAVE_BYTES, MAX_HTML_IMAGE_BYTES, isHtmlFile, decodeHtmlBuffer, encodeHtml, defaultEditedPath, detectScriptHeavy } from '../src/core/html-tools.mjs';
 import {
@@ -706,6 +707,8 @@ async function runTool(payload, runState) {
 // ───────────────────────────── 菜单 / 窗口 / 测试钩子 ─────────────────────────────
 
 function buildMenu() {
+  // Windows / Linux：不要系统菜单栏（编辑 / 视图 / 窗口等），所有功能都在界面里。
+  if (!shouldInstallAppMenu(process.platform)) { Menu.setApplicationMenu(null); return; }
   const isMac = process.platform === 'darwin';
   const zh = resolvedLang() !== 'en-US';
   const editLabel = zh ? '编辑' : 'Edit';
@@ -747,6 +750,18 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function currentTitlebarTone() {
+  return resolveTitlebarTone(settings.theme, nativeTheme.shouldUseDarkColors);
+}
+
+// Windows：让原生窗口控制按钮的底色/图标色跟随当前主题（与 .topbar / .he-top 的 --panel 一致）。
+function applyWindowChrome(tone) {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+  const useTone = tone === 'dark' || tone === 'light' ? tone : currentTitlebarTone();
+  try { mainWindow.setTitleBarOverlay(titleBarOverlayForTone(useTone)); } catch {}
+  try { mainWindow.setBackgroundColor(windowChromeOptions('win32', useTone).backgroundColor); } catch {}
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1260,
@@ -754,9 +769,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     show: false,
-    backgroundColor: '#f3f7f6',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 20 } : undefined,
+    ...windowChromeOptions(process.platform, currentTitlebarTone()),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -884,7 +897,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       try { components = detectComponents(); } catch {}
       return {
         ok: true, data: {
-          version: app.getVersion(), platform: process.platform, isMac: process.platform === 'darwin',
+          version: app.getVersion(), platform: process.platform, isMac: process.platform === 'darwin', isWin: process.platform === 'win32',
           settings, categories: CATEGORIES, tools: TOOLS, presets: presets ? presets.load() : [],
           userData: app.getPath('userData'),
           defaultOutHint: settings.outputDir || defaultOutDir(),
@@ -893,6 +906,12 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
           components,
         },
       };
+    }
+
+    if (action === 'set-titlebar-theme') {
+      // 渲染层 applyTheme 后同步（Windows 原生的最小化/最大化/关闭按钮区域底色）。
+      applyWindowChrome(p.theme === 'dark' ? 'dark' : (p.theme === 'light' ? 'light' : currentTitlebarTone()));
+      return { ok: true, data: { theme: p.theme } };
     }
 
     if (action === 'choose-files') {
@@ -998,6 +1017,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
         } catch {}
       }
       buildMenu();
+      applyWindowChrome(currentTitlebarTone());
       return { ok: true, data: next };
     }
 
@@ -1357,6 +1377,12 @@ app.whenReady().then(() => {
         quitFlushed = true;
         app.quit();
       });
+    });
+  } catch {}
+  try {
+    // Windows：系统深浅色切换且应用主题为“跟随系统”时，同步标题栏按钮区域颜色。
+    nativeTheme.on('updated', () => {
+      try { if ((settings.theme || 'system') === 'system') applyWindowChrome(currentTitlebarTone()); } catch {}
     });
   } catch {}
   buildMenu();

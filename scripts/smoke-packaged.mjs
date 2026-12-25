@@ -57,6 +57,14 @@ try {
   const waitFor = async (expr, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await evalJS(`!!(${expr})`)) return; } catch {} await sleep(200); } throw new Error('timeout: ' + expr); };
   await send('Runtime.enable');
   await waitFor(`document.querySelector('#topSearch')`, 20000);
+  if (process.platform === 'win32') {
+    // Windows 外观：无系统菜单栏（标题栏 Overlay 让出右侧按钮区）并在渲染层打上 is-win。
+    const chrome = await evalJS(`(()=>{const t=document.getElementById('topbar');const r=t.getBoundingClientRect();return {isWin:document.body.classList.contains('is-win'),topbarH:Math.round(r.height),paddingRight:getComputedStyle(t).paddingRight,outerH:window.outerHeight,innerH:window.innerHeight};})()`);
+    console.log('window chrome:', JSON.stringify(chrome));
+    if (!chrome.isWin) throw new Error('Windows 未启用 is-win 外观');
+    if (chrome.paddingRight !== '148px') throw new Error('Windows 顶栏没有为系统窗口按钮预留 148px: ' + chrome.paddingRight);
+    if (chrome.outerH - chrome.innerH > 60) throw new Error('Windows 窗口仍像带系统标题栏/菜单栏：outer-inner=' + (chrome.outerH - chrome.innerH));
+  }
   await evalJS(`(()=>{const b=document.getElementById('onboardConfirm'); if (b) b.click(); return true})()`);
   try { await waitFor(`document.getElementById('onboarding').hidden`, 8000); } catch { /* 已有设置时本来就没有欢迎页 */ }
   await sleep(700);
