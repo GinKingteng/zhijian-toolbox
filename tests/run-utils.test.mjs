@@ -119,7 +119,7 @@ test('设置 v2 默认值与 patch：outputDir/lang/theme/usageConsent/onboarded
   assert.equal(s0.lang, 'system');
   assert.equal(s0.theme, 'system');
   assert.equal(s0.outputDir, '');
-  assert.equal(s0.usageConsent, 'unknown');
+  assert.equal(s0.usageConsent, 'granted');
   assert.equal(s0.onboarded, false);
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ lang: 'en-US', theme: 'dark', outputDir: '/x', usageConsent: 'granted', onboarded: true }));
   const s1 = loadSettingsFrom(dir);
@@ -131,12 +131,12 @@ test('设置 v2 默认值与 patch：outputDir/lang/theme/usageConsent/onboarded
   assert.equal(s2.outputDir, '/x');
   saveSettingsTo(dir, s2, { onbogus: 'ignored' });
   assert.equal(loadSettingsFrom(dir).lang, 'system');
-  assert.equal(DEFAULT_SETTINGS.usageConsent, 'unknown');
+  assert.equal(DEFAULT_SETTINGS.usageConsent, 'granted');
   // 旧数据迁移为 config.json 新结构（v2）
   const raw = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
   assert.equal(raw.version, 2);
   // usage 启用条件：granted 且未锁定
-  const s3 = { ...loadSettingsFrom(dir), usageConsent: 'unknown' };
+  const s3 = { ...loadSettingsFrom(dir), usageConsent: 'declined' };
   assert.equal(usageAllowed(s3, false), false);
   assert.equal(usageAllowed({ ...s3, usageConsent: 'granted' }, false), true);
   assert.equal(usageAllowed({ ...s3, usageConsent: 'granted' }, true), false);

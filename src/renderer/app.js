@@ -66,7 +66,7 @@ const state = {
   version: '',
   platform: '',
   isMac: false,
-  settings: { lang: 'system', theme: 'system', outputDir: '', usageConsent: 'unknown', onboarded: false },
+  settings: { lang: 'system', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false },
   categories: [],
   tools: [],
   presets: [],
@@ -2691,6 +2691,7 @@ function onKeydown(e) {
 function bindEventsOnce() {
   if (state.bound) return; state.bound = true;
   document.addEventListener('click', (e) => {
+    if (e.target && (e.target.id === 'palette' || (e.target.closest && e.target.closest('#paletteClose')))) { e.preventDefault(); closePalette(); return; }
     const pi = e.target.closest && e.target.closest('.palette-item');
     if (pi) { e.preventDefault(); runPaletteItem(Number(pi.dataset.pidx)); return; }
     const el = e.target.closest && e.target.closest('[data-act]');

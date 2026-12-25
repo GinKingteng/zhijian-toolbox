@@ -146,7 +146,7 @@ export function mount(root, opts) {
   shell.innerHTML = [
     '<header class="he-top">',
     '  <div class="he-top-left">',
-    '    <button type="button" class="he-btn he-icon-btn" id="heBack" data-testid="he-back" title="' + esc(t('he.back')) + '" aria-label="' + esc(t('he.back')) + '">←</button>',
+    '    <button type="button" class="he-btn he-icon-btn he-back-btn" id="heBack" data-testid="he-back" title="' + esc(t('he.backWorkbench')) + '" aria-label="' + esc(t('he.backWorkbench')) + '">←<span class="he-back-label">' + esc(t('he.backWorkbench')) + '</span></button>',
     '    <span class="he-file-name" id="heFileName" data-testid="he-file-name"></span>',
     '    <span class="he-autosave" id="heAutoSave" data-testid="he-autosave" role="status"></span>',
     '    <button type="button" class="he-btn" id="heOpenBtn" data-testid="he-open-btn" title="' + esc(t('he.openFile')) + '">' + esc(t('he.openFile')) + '</button>',
@@ -304,6 +304,21 @@ export function mount(root, opts) {
     '[data-zj-hover]{outline:1px dashed rgba(15,157,154,.85) !important;outline-offset:1px}',
     'a,button,input,select,textarea,summary,[role="button"]{cursor:default !important}',
   ].join('\n');
+  /** 交给主进程的隐藏浏览器窗口离线运行一次页面脚本，抓取渲染后的 DOM 作为可编辑快照。
+   *  编辑器本身的 iframe 仍不执行脚本（所见即所得编辑态），导出时脚本可保留或固定当前样子。失败则回退原始静态 HTML。 */
+  async function renderDynamicOnce(html) {
+    try {
+      const doc = new DOMParser().parseFromString(html || '<!DOCTYPE html><html><body></body></html>', 'text/html');
+      doc.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]').forEach((n) => n.remove());
+      const clean = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
+      const res = await put('html-render-dynamic', { html: clean, dir: S.dir });
+      const out = res && res.data && typeof res.data.html === 'string' ? res.data.html : '';
+      if (!out) return null;
+      const d2 = new DOMParser().parseFromString(out, 'text/html');
+      d2.querySelectorAll('base[data-zj-render-base]').forEach((n) => n.remove());
+      return '<!DOCTYPE html>\n' + d2.documentElement.outerHTML;
+    } catch { return null; }
+  }
   function buildEditDoc(html) {
     let d;
     try { d = new DOMParser().parseFromString(html || '<!DOCTYPE html><html><body></body></html>', 'text/html'); } catch { return ''; }
@@ -2210,6 +2225,7 @@ export function mount(root, opts) {
       case 'log': openLogSheet(); break;
       case 'export': openExportSheet(); break;
       case 'preview': togglePreview(); break;
+      case 'back': onBack(); break;
       default: break;
     }
   }
@@ -2261,7 +2277,7 @@ export function mount(root, opts) {
     if (tg.getAttribute('data-he-textsize')) { applyTextSize(tg.value); return; }
     const f = tg.getAttribute('data-he-find');
     if (f === 'cs' || f === 'whole') { S.find.cs = !!(E.findBar.querySelector('[data-he-find="cs"]') || {}).checked; S.find.whole = !!(E.findBar.querySelector('[data-he-find="whole"]') || {}).checked; doFind(); }
-    if (tg.name === 'heExportMode') { S.exportMode = tg.value === 'freeze' ? 'freeze' : 'keep'; }
+    if (tg.name === 'heExportMode') { S.exportMode = (tg.value === 'freeze' || S.dynamicRendered) ? 'freeze' : 'keep'; }
     if (tg.name === 'heExportFmt') {
       const v = tg.value;
       if (!exportFormatOk(v)) return;
@@ -2269,11 +2285,12 @@ export function mount(root, opts) {
       const interactive = exportFormatIsInteractive(v);
       const block = E.sheetBody.querySelector('[data-export-scriptblock]');
       if (block) block.classList.toggle('is-disabled', !interactive);
+      const keepAllowed = !S.dynamicRendered;
       E.sheetBody.querySelectorAll('input[name="heExportMode"]').forEach((r) => {
-        r.disabled = !interactive;
-        // 固定格式（PDF/图片）总是勾选“固定为现在的样子”；切回可交互格式时恢复用户之前的选择。
-        r.checked = interactive ? (r.value === (S.exportMode === 'freeze' ? 'freeze' : 'keep')) : r.value === 'freeze';
-        const lab = r.closest('.he-fmt'); if (lab) lab.classList.toggle('off', !interactive);
+        r.disabled = !interactive || (r.value === 'keep' && !keepAllowed);
+        // 固定格式（PDF/图片）或动态渲染页面总是勾选“固定为现在的样子”；否则恢复用户之前的选择。
+        r.checked = interactive ? (keepAllowed ? (r.value === (S.exportMode === 'freeze' ? 'freeze' : 'keep')) : r.value === 'freeze') : r.value === 'freeze';
+        const lab = r.closest('.he-fmt'); if (lab) lab.classList.toggle('off', !interactive || (r.value === 'keep' && !keepAllowed));
       });
       const note = E.sheetBody.querySelector('[data-export-fixednote]');
       if (note) note.hidden = interactive;
@@ -2839,7 +2856,9 @@ export function mount(root, opts) {
   function exportSheetHtml() {
     const fmt = exportFormatOk(S.exportFormat) ? S.exportFormat : 'folder';
     const interactive = exportFormatIsInteractive(fmt);
-    const keep = interactive && S.exportMode !== 'freeze';
+    const keepAllowed = !S.dynamicRendered;
+    const keep = interactive && keepAllowed && S.exportMode !== 'freeze';
+    const keepOn = interactive && keepAllowed;
     let h = '<div class="he-sheet-pad">';
     h += '<p class="he-hint">' + esc(t('he.exportWhereHint')) + '</p>';
     h += '<div class="he-sub">' + esc(t('he.exportFormat')) + '</div><div class="he-fmtlist">';
@@ -2848,10 +2867,11 @@ export function mount(root, opts) {
     }
     h += '</div>';
     h += '<div data-export-scriptblock' + (interactive ? '' : ' class="is-disabled"') + '><div class="he-sub">' + esc(t('he.exportScripts')) + '</div><div class="he-fmtlist">';
-    h += '<label class="he-fmt' + (interactive ? '' : ' off') + '"><input type="radio" name="heExportMode" value="keep"' + (keep ? ' checked' : '') + (interactive ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportKeepScripts')) + ' <span class="he-fmt-badge he-fmt-good">' + esc(t('he.exportKeepScriptsRecommended')) + '</span></span><span class="he-fmt-desc">' + esc(t('he.exportKeepScriptsDesc')) + '</span></label>';
-    h += '<label class="he-fmt' + (interactive ? '' : ' off') + '"><input type="radio" name="heExportMode" value="freeze"' + (!keep ? ' checked' : '') + (interactive ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportFreeze')) + '</span><span class="he-fmt-desc">' + esc(t('he.exportFreezeDesc')) + '</span></label>';
+    h += '<label class="he-fmt' + (keepOn ? '' : ' off') + '"><input type="radio" name="heExportMode" value="keep"' + (keep ? ' checked' : '') + (keepOn ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportKeepScripts')) + ' <span class="he-fmt-badge he-fmt-good">' + esc(t('he.exportKeepScriptsRecommended')) + '</span></span><span class="he-fmt-desc">' + esc(t('he.exportKeepScriptsDesc')) + '</span></label>';
+    h += '<label class="he-fmt' + (keepOn ? '' : ' off') + '"><input type="radio" name="heExportMode" value="freeze"' + (!keep ? ' checked' : '') + (keepOn ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportFreeze')) + '</span><span class="he-fmt-desc">' + esc(t('he.exportFreezeDesc')) + '</span></label>';
     h += '</div></div>';
     h += '<p class="he-hint" data-export-fixednote' + (interactive ? ' hidden' : '') + '>' + esc(t('he.exportScriptsFixed')) + '</p>';
+    if (S.dynamicRendered) h += '<p class="he-hint" data-testid="he-export-dyn-note">' + esc(tl('he.exportDynFixed', '已按网页运行后的画面载入：导出固定为现在的样子，原文件不会被改动。')) + '</p>';
     h += '<p class="he-hint">' + esc(t('he.exportStaticNote')) + '</p>';
     h += '<div class="he-sheet-actions"><button type="button" class="he-btn" data-sheet-cancel>' + esc(t('he.exportCancel')) + '</button><button type="button" class="he-btn he-primary" data-export="go" data-testid="he-export-go">' + esc(t('he.exportGo')) + '</button></div></div>';
     return h;
@@ -2880,7 +2900,7 @@ export function mount(root, opts) {
       if (!ok) { openCheckSheet(); return; }
     }
     // PDF / 图片固定为现在的样子，不带原网页的互动。
-    const mode = (interactive && S.exportMode !== 'freeze') ? 'exportKeep' : 'exportFreeze';
+    const mode = (interactive && !S.dynamicRendered && S.exportMode !== 'freeze') ? 'exportKeep' : 'exportFreeze';
     let html = '';
     try { html = serialize(mode, { keepRelative: format === 'folder' || format === 'zip' || format === 'html' }); } catch (err) { console.error(err); html = ''; }
     if (!html || html.length < 20) { toast(t('he.exportNothing')); return; }
@@ -3211,6 +3231,19 @@ export function mount(root, opts) {
     } else if (saved && saved.html === html) {
       S.savedAt = saved.savedAt || 0;
     }
+    // 首次打开且页面带脚本：先运行一次脚本抓取渲染后的 DOM，避免动态页面在编辑器里显示为空白容器。
+    const usingDraft = !!(saved && typeof saved.html === 'string' && saved.html && saved.html !== html);
+    if (!usingDraft && /<script[\s>]/i.test(html)) {
+      const rendered = await renderDynamicOnce(html);
+      if (rendered && rendered.length > html.length * 0.2) {
+        html = rendered;
+        S.dynamicRendered = true;
+        S.exportMode = 'freeze';
+        showBanner(tl('he.dynRendered', '已先按当前显示内容载入这个网页：可以直接点选修改；导出默认固定为现在的样子，需要原网页互动可在导出里选“保留”。'));
+      }
+    } else if (usingDraft && /<script[\s>]/i.test(html)) {
+      S.dynamicRendered = true;
+    }
 
     await loadFrameFromHtml(html);
     if (S.destroyed) return;
@@ -3379,6 +3412,8 @@ export function mount(root, opts) {
       '-',
       { key: 'preview', label: S.preview ? t('he.previewOn') : t('he.preview') },
       { key: 'export', label: t('he.exportTitle') + '…' },
+      '-',
+      { key: 'back', label: t('he.backWorkbench') },
     ], r.left, r.bottom + 4);
   }
 

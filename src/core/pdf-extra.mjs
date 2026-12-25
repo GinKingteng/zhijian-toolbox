@@ -304,8 +304,8 @@ async function openPdfjs(file, password) {
     standardFontDataUrl: STANDARD_FONT_DATA_URL,
     useWorkerFetch: false,
     isEvalSupported: false,
-    useSystemFonts: true,
-    disableFontFace: false,
+    useSystemFonts: false,
+    disableFontFace: true,
     verbosity: 0,
   };
   if (typeof password === 'string' && password.length > 0) params.password = password;

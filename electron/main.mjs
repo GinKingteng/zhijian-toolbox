@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard, powerMonitor, net } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, clipboard, powerMonitor, net, session } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import {
   compressImages, convertImages, imagesToPdf,
@@ -822,6 +822,59 @@ ipcMain.on('zhijian:request-paste', (event) => {
   try { if (event && event.sender && !event.sender.isDestroyed()) event.sender.send('zhijian:paste-clipboard'); } catch {}
 });
 
+
+  const RENDER_TIMEOUT = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('渲染超时')), ms));
+  /** 在独立、隐藏、无网络的浏览器窗口中运行原网页脚本一次，抓取渲染后的 DOM，供编辑器所见即所得使用。
+   *  只允许本地文件/内联资源；原页面脚本不会获得 Node/Electron 权限，也不阻塞主界面。 */
+  async function renderHtmlWithScripts(html, dir) {
+    const tmp = fs.mkdtempSync(path.join(app.getPath('temp'), 'zj-html-render-'));
+    const file = path.join(tmp, 'page.html');
+    const part = 'zj-render-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+    let win = null;
+    let ses = null;
+    try {
+      let clean = String(html || '').replace(/<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/gi, '');
+      if (dir) {
+        const base = `<base data-zj-render-base="1" href="${pathToFileURL(path.resolve(dir) + path.sep).href}">`;
+        if (/<head\b[^>]*>/i.test(clean)) clean = clean.replace(/<head\b[^>]*>/i, (m) => m + base);
+        else clean = base + clean;
+      }
+      fs.writeFileSync(file, clean, 'utf8');
+      ses = session.fromPartition(part, { cache: false });
+      ses.webRequest.onBeforeRequest((details, cb) => {
+        const u = String(details.url || '');
+        cb({ cancel: !/^(file|data|blob|about):/i.test(u) });
+      });
+      win = new BrowserWindow({
+        show: false, width: 1280, height: 900,
+        webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false },
+      });
+      const wc = win.webContents;
+      const target = pathToFileURL(file).href;
+      wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+      wc.on('will-navigate', (event, url) => { if (url !== target) event.preventDefault(); });
+      await Promise.race([win.loadFile(file), RENDER_TIMEOUT(7000)]);
+      let last = '';
+      let out = '';
+      for (let i = 0; i < 14; i++) {
+        await new Promise((r) => setTimeout(r, 300));
+        let h = '';
+        try { h = await Promise.race([wc.executeJavaScript('document.documentElement.outerHTML', true), RENDER_TIMEOUT(900)]); } catch { break; }
+        if (typeof h !== 'string' || !h) break;
+        out = h;
+        if (h === last) break;
+        last = h;
+      }
+      if (!out) throw new Error('未取到渲染后的页面');
+      out = out.replace(/<base\b[^>]*data-zj-render-base="1"[^>]*>/gi, '');
+      return '<!DOCTYPE html>\n' + out;
+    } finally {
+      try { if (win) win.destroy(); } catch {}
+      try { if (ses && ses.webRequest && ses.webRequest.onBeforeRequest) ses.webRequest.onBeforeRequest(null); } catch {}
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    }
+  }
+
 ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
   try {
     const p = payload && typeof payload === 'object' ? payload : {};
@@ -965,6 +1018,17 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       if (!target) throw new UserError('BAD_HTML', '请选择网页文件、文件夹或压缩包');
       const data = await loadHtmlEntry(target, { tempRoot: app.getPath('temp') });
       return { ok: true, data };
+    }
+    if (action === 'html-render-dynamic') {
+      const html = typeof p.html === 'string' ? p.html : '';
+      if (!html) return { ok: true, data: { html: '' } };
+      const dir = typeof p.dir === 'string' ? p.dir : '';
+      try {
+        const rendered = await renderHtmlWithScripts(html, dir);
+        return { ok: true, data: { html: rendered, rendered: true } };
+      } catch {
+        return { ok: true, data: { html: '', rendered: false } };
+      }
     }
     if (action === 'html-pick-image') {
       let file = '';

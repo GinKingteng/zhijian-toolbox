@@ -25,7 +25,7 @@ async function openPdfjs(file) {
   try {
     task = pdfjsLib.getDocument({
       data: new Uint8Array(bytes), standardFontDataUrl, useWorkerFetch: false,
-      isEvalSupported: false, useSystemFonts: true, disableFontFace: false, verbosity: 0,
+      isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: 0,
     });
     const pdf = await task.promise;
     if (!pdf || pdf.numPages === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');

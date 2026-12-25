@@ -421,7 +421,7 @@ export const STRINGS = {
   'onboarding.step3': ['点“开始处理”，结果会出现在这里，随时可以再打开。', 'Choose "Start" — results show up here and stay available.'],
   'onboarding.lang': ['选你的语言', 'Choose your language'],
   'onboarding.consentTitle': ['帮我改进指间轻转（可选）', 'Help improve Zhijian Qingzhuan (optional)'],
-  'onboarding.consentFull': ['发送匿名使用统计：用了哪个工具、处理结果、出错类型、打开了哪些页面和用了多久，以及组件安装、检查更新这类操作，还有一组随机编号。不会发送文件名、保存位置、网址、输入的内容和密码。默认不开启，可随时在“设置 → 隐私与联网”更改。', 'Send anonymous usage statistics: which tool was used, the result, error types, pages opened and for how long, plus actions like component installs and update checks, along with a random identifier. File names, save locations, web addresses, input content and passwords are never sent. Off by default; change it any time in "Settings → Privacy & network".'],
+  'onboarding.consentFull': ['发送匿名使用统计：用了哪个工具、处理结果、出错类型、打开了哪些页面和用了多久，以及组件安装、检查更新这类操作，还有一组随机编号。不会发送文件名、保存位置、网址、输入的内容和密码。默认开启，可随时在“设置 → 隐私与联网”关闭。', 'Send anonymous usage statistics: which tool was used, the result, error types, pages opened and for how long, plus actions like component installs and update checks, along with a random identifier. File names, save locations, web addresses, input content and passwords are never sent. On by default; turn it off any time in "Settings → Privacy & network".'],
   'onboarding.consentSwitch': ['开启匿名使用统计', 'Send anonymous usage statistics'],
   'onboarding.privacy': ['你的文件不会离开这台电脑。联网只在检查更新、安装你同意的组件、从网址打开网页、你主动下载网页里的外部内容时发生；统计只在你开启后发送。', 'Your files never leave this computer. Going online only happens for update checks, installing components you agreed to, opening a web page from a URL, or downloading external content you asked for. Statistics are only sent after you turn them on.'],
   'onboarding.privacyLink': ['隐私说明', 'Privacy'],
@@ -499,6 +499,7 @@ export const STRINGS = {
 
   // ---------- 编辑网页 ----------
   'he.back': ['返回', 'Back'],
+  'he.backWorkbench': ['返回工作台', 'Back to workspace'],
   'he.backTools': ['返回编辑网页', 'Back to web page editor'],
   'he.untitled': ['未命名网页', 'Untitled page'],
   'he.autosave.saving': ['正在保存…', 'Saving…'],
@@ -962,7 +963,9 @@ export const STRINGS = {
   'he.loading': ['正在打开网页…', 'Opening the page…'],
   'he.reload': ['重新载入', 'Reload'],
   'he.noSource': ['还没有打开网页文件。', 'No web page is open yet.'],
-  'he.scriptWarning': ['这个网页带有互动效果（按钮、轮播等）。编辑时不会运行它们；导出时可选“保留原网页互动”或“固定为现在的样子”。', 'This page contains scripts. They don\'t run while editing; on export choose "Keep the original page interactions" or "Freeze the current look".'],
+  'he.scriptWarning': ['这个网页带有互动效果（按钮、轮播等）。已先按当前显示载入，编辑时脚本不会继续运行；导出时可选“保留原网页互动”或“固定为现在的样子”。', 'This page contains scripts. It was loaded in its current rendered state; scripts do not keep running while editing. On export choose "Keep the original page interactions" or "Freeze the current look".'],
+  'he.dynRendered': ['已先按当前显示内容载入这个网页：可以直接点选修改；导出默认固定为现在的样子，需要原网页互动可在导出里选“保留”。', 'Loaded using the page rendered by its scripts: click directly to edit. Export defaults to freezing the current look; choose "Keep" in export if you need the original interactions.'],
+  'he.exportDynFixed': ['已按网页运行后的画面载入：导出固定为现在的样子，原文件不会被改动。', 'Loaded with the page rendered by its scripts: export freezes the current look; the original file is untouched.'],
   'he.scriptHeavy': ['这个网页的互动比较多。如果导出后打开发现修改被原网页的互动盖掉了，请改用「固定为现在的样子」。', 'This page has a lot of script interactions. If an export looks overwritten when opened, use "Freeze the current look".'],
   'he.exportAfterReload': ['网页已重新载入，导出前请先保存当前编辑。', 'The page was reloaded; save your edits before exporting.'],
   'he.newVersionHint': ['已恢复到最近一次打开的网页。', 'Restored the most recently opened page.'],

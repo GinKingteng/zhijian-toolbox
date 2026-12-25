@@ -1,7 +1,7 @@
 // 指间轻转 · 设置（config.json）读写。从 electron/main.mjs 抽出，便于在 Node 下直接测试。
 // v2：lang / theme / outputDir / usageConsent / onboarded。
-// 旧版 config.json 的 usage:true 迁移为 usageConsent:'unknown'（不视为已同意），usage:false 迁移为 'declined'；
-// 旧数据不删除，只在下一次保存时用新结构覆盖 config.json。
+// 匿名统计默认开启（usageConsent:'granted'）；旧版 usage:true / usageConsent:'unknown' 迁移为 'granted'，
+// 旧版 usage:false / 用户手动关闭（'declined'）保持关闭；旧数据不删除，只在下一次保存时覆盖 config.json。
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
@@ -10,7 +10,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lang: 'system',
   theme: 'system',
   outputDir: '',
-  usageConsent: 'unknown',
+  usageConsent: 'granted',
   onboarded: false,
 });
 export const LANGS = ['system', 'zh-CN', 'en-US'];
@@ -23,11 +23,13 @@ export function normalizeSettings(j) {
   if (j && LANGS.includes(j.lang)) next.lang = j.lang;
   if (j && THEMES.includes(j.theme)) next.theme = j.theme;
   if (j && typeof j.outputDir === 'string') next.outputDir = j.outputDir;
-  if (j && USAGE_CONSENTS.includes(j.usageConsent)) {
-    next.usageConsent = j.usageConsent;
+  if (j && j.usageConsent === 'declined') {
+    next.usageConsent = 'declined';
+  } else if (j && (j.usageConsent === 'granted' || j.usageConsent === 'unknown')) {
+    // 新的默认是开启；旧版遗留的 unknown 是“未作选择”的旧默认值，按默认开启迁移。
+    next.usageConsent = 'granted';
   } else if (j && typeof j.usage === 'boolean') {
-    // 旧版：usage:true 仅表示“旧版默认开启”，迁移为未授权；usage:false 迁移为已拒绝。
-    next.usageConsent = j.usage ? 'unknown' : 'declined';
+    next.usageConsent = j.usage ? 'granted' : 'declined';
   }
   if (j && typeof j.onboarded === 'boolean') next.onboarded = j.onboarded;
   return next;
@@ -71,7 +73,7 @@ export function saveSettingsTo(dataDir, current, patch) {
   return next;
 }
 
-/** 统计是否应当启用：仅当用户明确同意且未被环境/开发态锁定。 */
+/** 统计是否应当启用：默认开启，用户主动关闭（declined）或环境/开发态锁定时不启用。 */
 export function usageAllowed(settings, locked = false) {
   return !locked && !!settings && settings.usageConsent === 'granted';
 }

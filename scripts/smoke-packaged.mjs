@@ -56,39 +56,50 @@ try {
   const evalJS = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; };
   const waitFor = async (expr, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await evalJS(`!!(${expr})`)) return; } catch {} await sleep(200); } throw new Error('timeout: ' + expr); };
   await send('Runtime.enable');
-  await waitFor(`document.querySelector('#btnPick')`);
-  // 等 boot() 完成（renderTool 填好标题）再点，否则页面 DOM 已就绪但事件尚未绑定
-  await waitFor(`document.querySelector('#dropTitle').textContent.trim().length > 0`, 15000);
-  await evalJS(`document.querySelector('#btnPick').click()`);
-  try {
-    await waitFor(`!document.querySelector('#filePanel').hidden || !document.querySelector('#errorBox').hidden`, 15000);
-  } catch (e) {
-    const diag = await evalJS(`JSON.stringify({api: typeof window.zhijian, err: document.querySelector('#errorBox')?.textContent || '', body: document.body.innerText.slice(0,300)})`).catch(() => 'diag failed');
-    throw new Error((e && e.message || e) + ' diag=' + diag);
-  }
-  const pickErr = await evalJS(`document.querySelector('#errorBox').hidden ? '' : document.querySelector('#errorBox').textContent`);
-  if (pickErr) throw new Error('pick error: ' + pickErr);
-  const files = await evalJS(`document.querySelector('#fileCount').textContent`);
-  console.log('picked:', files);
-  await evalJS(`(()=>{const el=document.querySelector('[data-opt="targetValue"]'); if(el){el.value='60'; el.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
-  await evalJS(`document.querySelector('#btnRun').click()`);
-  await waitFor(`!document.querySelector('#resultBox').hidden || !document.querySelector('#errorBox').hidden`, 60000);
-  const err = await evalJS(`document.querySelector('#errorBox').hidden ? '' : document.querySelector('#errorBox').textContent`);
-  if (err) throw new Error('compress error: ' + err);
-  await evalJS(`document.querySelector('.tool-btn[data-tool="pdf-merge"]').click()`);
-  await sleep(300);
-  await evalJS(`document.querySelector('#btnPick').click()`);
-  await waitFor(`!document.querySelector('#filePanel').hidden`);
-  await evalJS(`document.querySelector('#btnRun').click()`);
-  await waitFor(`!document.querySelector('#resultBox').hidden || !document.querySelector('#errorBox').hidden`, 60000);
-  const err2 = await evalJS(`document.querySelector('#errorBox').hidden ? '' : document.querySelector('#errorBox').textContent`);
-  if (err2) throw new Error('merge error: ' + err2);
-  const candidates = [pick.outDir, path.join(dir, '指间轻转输出'), path.join(dir, 'Zhijian Qingzhuan Output')];
-  let filesOut = [];
-  for (const d of candidates) if (fs.existsSync(d)) filesOut = filesOut.concat(fs.readdirSync(d));
-  console.log('outputs:', filesOut.join(', '));
-  if (!filesOut.some((f) => /\.(jpg|png|webp)$/i.test(f))) throw new Error('no compressed image output');
-  if (!filesOut.some((f) => /\.pdf$/i.test(f))) throw new Error('no merged pdf output');
+  await waitFor(`document.querySelector('#topSearch')`, 20000);
+  await evalJS(`(()=>{const b=document.getElementById('onboardConfirm'); if (b) b.click(); return true})()`);
+  try { await waitFor(`document.getElementById('onboarding').hidden`, 8000); } catch { /* 已有设置时本来就没有欢迎页 */ }
+  await sleep(700);
+  const outDir = pick.outDir;
+  const openViaSearch = async (query, toolId) => {
+    await evalJS(`document.getElementById('topSearch').click()`);
+    await waitFor(`!document.getElementById('palette').hidden`, 5000);
+    await evalJS(`(()=>{const i=document.getElementById('palette-input'); i.value=${JSON.stringify(query)}; i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
+    await waitFor(`document.querySelector('[data-testid="palette-item-${toolId}"]')`, 5000);
+    await evalJS(`document.querySelector('[data-testid="palette-item-${toolId}"]').click()`);
+    await sleep(350);
+  };
+  const waitFiles = async (min) => {
+    await waitFor(`document.querySelector('#filesPanel') && document.querySelectorAll('#filesPanel .fi-name').length >= ${min}`, 20000);
+  };
+  const waitOut = async (re, ms = 90000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (fs.existsSync(outDir)) {
+        const files = fs.readdirSync(outDir);
+        if (files.some((f) => re.test(f))) return files;
+      }
+      await sleep(400);
+    }
+    const toast = await evalJS(`document.getElementById('toast')?.innerText || ''`).catch(() => '');
+    throw new Error(`timeout waiting output ${re}; toast=${toast}`);
+  };
+  await openViaSearch('压缩图片', 'image-compress');
+  await waitFor(`!!document.getElementById('pick-files-btn') && document.getElementById('toolTitle').textContent.trim().length > 0`, 15000);
+  await evalJS(`document.getElementById('pick-files-btn').click()`);
+  await waitFiles(2);
+  await waitFor(`document.querySelector('[data-opt="targetValue"]')`, 5000);
+  await evalJS(`(()=>{const el=document.querySelector('[data-opt="targetValue"]'); el.value='60'; el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await evalJS(`document.getElementById('run-button').click()`);
+  const f1 = await waitOut(/\.(jpg|png|webp)$/i);
+  console.log('image outputs:', f1.join(', '));
+  await openViaSearch('合并 PDF', 'pdf-merge');
+  await waitFor(`!!document.getElementById('pick-files-btn')`, 15000);
+  await evalJS(`document.getElementById('pick-files-btn').click()`);
+  await waitFiles(2);
+  await evalJS(`document.getElementById('run-button').click()`);
+  const f2 = await waitOut(/\.pdf$/i);
+  console.log('pdf outputs:', f2.join(', '));
   console.log('PACKAGED SMOKE OK');
 } catch (e) {
   console.error('SMOKE FAILED:', e && e.message || e);
