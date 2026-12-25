@@ -16,7 +16,7 @@ fs.mkdirSync(dist, { recursive: true });
 for (const p of [setupPath, zipPath, path.join(dist, `${setupName}.blockmap`)]) fs.rmSync(p, { force: true });
 
 const builder = path.join(root, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js');
-const r = spawnSync(process.execPath, [builder, '--win', 'nsis', '--x64'], {
+const r = spawnSync(process.execPath, [builder, '--win', 'nsis', '--x64', '--publish', 'never'], {
   cwd: root,
   stdio: 'inherit',
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '', CSC_IDENTITY_AUTO_DISCOVERY: 'false' },
