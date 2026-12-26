@@ -847,6 +847,8 @@ ipcMain.on('zhijian:request-paste', (event) => {
     let ses = null;
     try {
       let clean = String(html || '').replace(/<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/gi, '');
+      // 隐藏窗口里也不允许 meta refresh 自动刷新，否则会拍到被重定向/刷新后的页面。
+      clean = clean.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?\s*refresh\b[^>]*>/gi, '');
       if (dir) {
         const base = `<base data-zj-render-base="1" href="${pathToFileURL(path.resolve(dir) + path.sep).href}">`;
         if (/<head\b[^>]*>/i.test(clean)) clean = clean.replace(/<head\b[^>]*>/i, (m) => m + base);

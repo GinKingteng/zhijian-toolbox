@@ -107,6 +107,70 @@ const state = {
 let lang = 'zh-CN';
 let t = makeT('zh-CN');
 
+/* 任务队列持久化：退出应用后队列不清空；正在运行的任务重启后回到等待状态，由用户点开始或新任务触发后继续。 */
+const QUEUE_KEY = 'zj.queue.v1';
+const QUEUE_MAX = 200;
+let _queueSaveTimer = 0;
+function queueSnapshot() {
+  const live = state.queue.filter((q) => q.status === 'waiting' || q.status === 'running');
+  const done = state.queue.filter((q) => q.status !== 'waiting' && q.status !== 'running').slice(-30);
+  const src = live.concat(done).slice(-QUEUE_MAX);
+  return src.map((q) => {
+    let result = q.status === 'waiting' || q.status === 'running' ? null : (q.result || null);
+    if (result) { try { if (JSON.stringify(result).length > 20000) result = null; } catch { result = null; } }
+    return {
+      id: q.id, tool: q.tool,
+      files: Array.isArray(q.files) ? q.files : [],
+      options: q.options || {}, outDir: q.outDir || '',
+      status: q.status === 'running' ? 'waiting' : q.status,
+      current: 0, total: Number(q.total) || (q.files ? q.files.length : 0), file: '', stage: '', cancelling: false,
+      createdAt: Number(q.createdAt) || Date.now(), startedAt: Number(q.startedAt) || 0, finishedAt: Number(q.finishedAt) || 0,
+      result, userOptions: q.userOptions || {},
+    };
+  });
+}
+function persistQueueNow() {
+  clearTimeout(_queueSaveTimer); _queueSaveTimer = 0;
+  let list = queueSnapshot();
+  if (LS.set(QUEUE_KEY, list)) return;
+  // 存不下时先丢掉已完成任务的结果，再只保留未完成任务
+  list = list.map((q) => ({ ...q, result: null }));
+  if (LS.set(QUEUE_KEY, list)) return;
+  LS.set(QUEUE_KEY, list.filter((q) => q.status === 'waiting' || q.status === 'running'));
+}
+function persistQueue() {
+  if (_queueSaveTimer) return;
+  _queueSaveTimer = setTimeout(() => { _queueSaveTimer = 0; persistQueueNow(); }, 250);
+}
+function restoreQueue() {
+  const raw = LS.get(QUEUE_KEY, []);
+  if (!Array.isArray(raw)) return;
+  const tools = new Set((state.tools || []).map((x) => x.id));
+  const seen = new Set(); const out = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object' || !x.id || !tools.has(x.tool)) continue;
+    if (!Array.isArray(x.files) || !x.files.length) continue;
+    if (seen.has(x.id)) continue;
+    const st = ['waiting', 'running', 'success', 'partial', 'failed', 'cancelled'].includes(x.status) ? x.status : 'waiting';
+    const status = st === 'running' ? 'waiting' : st;
+    const total = Number(x.total) || x.files.length || 1;
+    out.push({
+      id: String(x.id), tool: String(x.tool), files: x.files.map(String),
+      options: x.options && typeof x.options === 'object' ? x.options : {},
+      outDir: x.outDir ? String(x.outDir) : '', status, current: 0, total, file: '', stage: '', cancelling: false,
+      createdAt: Number(x.createdAt) || Date.now(), startedAt: Number(x.startedAt) || 0, finishedAt: Number(x.finishedAt) || 0,
+      result: x.result || null,
+      userOptions: x.userOptions && typeof x.userOptions === 'object' ? x.userOptions : {},
+    });
+    seen.add(String(x.id));
+    if (out.length >= QUEUE_MAX) break;
+  }
+  state.queue = out;
+  state.processing = false; state.activeKey = null; state.paused = false;
+}
+window.addEventListener('pagehide', () => { try { persistQueueNow(); } catch { /* ignore */ } });
+window.addEventListener('beforeunload', () => { try { persistQueueNow(); } catch { /* ignore */ } });
+
 function refreshI18n() {
   const want = resolveLang(state.settings.lang);
   lang = want;
@@ -1140,6 +1204,7 @@ function enqueueRun() {
   };
   state.queue.push(entry);
   state.paused = false;
+  persistQueueNow();
   toast(t('tool.addedToQueue'), { label: t('queue.viewResult'), fn: () => navigate({ name: 'queue' }) });
   updateChrome();
   if (!state.processing) startNext(); else scheduleRender();
@@ -1151,6 +1216,7 @@ async function startNext() {
   if (!entry) { state.processing = false; state.activeKey = null; updateChrome(); return; }
   state.processing = true; state.activeKey = entry.id; state.paused = false;
   entry.status = 'running'; entry.startedAt = Date.now(); entry.current = 0; entry.cancelling = false;
+  persistQueueNow();
   updateChrome(); scheduleRender();
   let res = null;
   try {
@@ -1173,6 +1239,7 @@ async function startNext() {
   state.lastResultByTool[entry.tool] = res;
   if (state.tool.id === entry.tool && state.route.name === 'tool') { state.tool.result = res; state.tool.showAllOutputs = false; }
   state.processing = false; state.activeKey = null;
+  persistQueueNow();
   try {
     if (res.ok && entry.status !== 'success' && reminderOn() && document.hidden && typeof Notification === 'function') {
       new Notification(t('app.name'), { body: t('result.titlePartial', { n: Number(d.failed) || 0 }), silent: true });
@@ -1191,6 +1258,7 @@ async function startNext() {
 
 function resumeQueue() {
   state.paused = false;
+  persistQueueNow();
   updateChrome(); scheduleRender();
   startNext();
 }
@@ -1201,6 +1269,7 @@ async function cancelEntry(id) {
   if (e.status === 'waiting') {
     state.queue = state.queue.filter((q) => q.id !== id);
     if (!state.processing) state.paused = false;
+    persistQueueNow();
     toast(t('queue.removed'));
     updateChrome(); scheduleRender();
     return;
@@ -1220,6 +1289,7 @@ function handleProgress(info) {
   if (typeof info.current === 'number' && info.current >= 0) e.current = Math.min(e.total || info.current, info.current);
   if (info.file) e.file = String(info.file);
   if (info.stage) e.stage = String(info.stage);
+  persistQueue();
   if (state.route.name === 'queue') { scheduleRender(); }
   else if (state.route.name === 'tool' && state.tool.id === e.tool) updateProgressDom(e);
 }
@@ -2822,6 +2892,7 @@ async function boot() {
   state.isMac = s.isMac != null ? !!s.isMac : /Mac/i.test(String(s.platform || navigator.platform || ''));
   state.categories = Array.isArray(s.categories) ? s.categories : [];
   state.tools = Array.isArray(s.tools) ? s.tools : [];
+  restoreQueue();
   state.presets = Array.isArray(s.presets) ? s.presets : [];
   state.components = Array.isArray(s.components) ? s.components : [];
   state.defaultOutHint = s.defaultOutHint || '';

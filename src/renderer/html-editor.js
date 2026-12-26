@@ -144,7 +144,7 @@ export function mount(root, opts) {
   shell.className = 'he-shell he-dev-desktop';
   shell.id = 'htmlEditorShell';
   shell.innerHTML = [
-    '<header class="he-top">',
+    '<header class="he-top" id="heTop">',
     '  <div class="he-top-left">',
     '    <button type="button" class="he-btn he-icon-btn he-back-btn" id="heBack" data-testid="he-back" title="' + esc(t('he.backWorkbench')) + '" aria-label="' + esc(t('he.backWorkbench')) + '">←<span class="he-back-label">' + esc(t('he.backWorkbench')) + '</span></button>',
     '    <span class="he-file-name" id="heFileName" data-testid="he-file-name"></span>',
@@ -189,6 +189,7 @@ export function mount(root, opts) {
     '    </div>',
     '    <div class="he-banner he-resp-banner" id="heRespBanner" hidden></div>',
     '    <div class="he-banner he-preview-banner" id="hePreviewBanner" hidden>' + esc(t('he.previewHint')) + '</div>',
+    '    <div class="he-canvas" id="heCanvas">',
     '    <div class="he-stage" id="heStage">',
     '      <div class="he-stage-empty" id="heStageEmpty" hidden>' + esc(t('he.canvasEmpty')) + '</div>',
     '      <div class="he-stage-inner" id="heStageInner" data-testid="he-stage">',
@@ -204,6 +205,7 @@ export function mount(root, opts) {
     '      <div class="he-findbar" id="heFindBar" data-testid="he-findbar" hidden></div>',
     '      <div class="he-busy" id="heBusy" hidden><span class="he-spin"></span><span>' + esc(t('he.exportWorking')) + '</span></div>',
     '    </div>',
+    '    </div>',
     '    <div class="he-statusbar"><span id="heStatusWidth"></span><span id="heStatusZoom"></span><span id="heStatusMod"></span><span class="he-status-hint" id="heTextHint" hidden>' + esc(t('he.textEditHint')) + '</span><span class="he-status-grow"></span><span id="heStatusDirty"></span></div>',
     '  </main>',
     '  <aside class="he-right" id="heRight" aria-label="' + esc(t('he.panelProps')) + '"><div class="he-panel" id="hePanel" data-testid="he-panel"></div></aside>',
@@ -215,7 +217,7 @@ export function mount(root, opts) {
   const $ = (sel) => root.querySelector(sel);
   const $$ = (sel) => Array.from(root.querySelectorAll(sel));
   const E = {
-    shell, frame: $('#heFrame'), overlay: $('#heOverlay'), stage: $('#heStage'), inner: $('#heStageInner'), stageEmpty: $('#heStageEmpty'),
+    shell, top: $('#heTop'), canvas: $('#heCanvas'), frame: $('#heFrame'), overlay: $('#heOverlay'), stage: $('#heStage'), inner: $('#heStageInner'), stageEmpty: $('#heStageEmpty'),
     right: $('#heRight'), center: $('#heCenter'),
     name: $('#heFileName'), autosave: $('#heAutoSave'), banner: $('#heBanner'), respBanner: $('#heRespBanner'), previewBanner: $('#hePreviewBanner'),
     tree: null, treeSearch: null, treeCount: null, pageNote: null,
@@ -370,6 +372,14 @@ export function mount(root, opts) {
     let d;
     try { d = new DOMParser().parseFromString(html || '<!DOCTYPE html><html><body></body></html>', 'text/html'); } catch { return ''; }
     ensureMeta(d, true);
+    // 编辑态禁用 <meta http-equiv=refresh>，否则 iframe 到点会自动刷新，正在改的内容会跳回原样。
+    d.querySelectorAll('meta[http-equiv]').forEach((m) => {
+      const he = m.getAttribute('http-equiv') || '';
+      if (/^\s*refresh\s*$/i.test(he)) {
+        m.setAttribute('data-zj-refresh-equiv', he);
+        m.setAttribute('http-equiv', 'x-zj-inert-refresh');
+      }
+    });
     let csp = d.querySelector('meta[http-equiv="Content-Security-Policy" i]');
     if (!csp) { csp = d.createElement('meta'); csp.setAttribute('http-equiv', 'Content-Security-Policy'); d.head.insertBefore(csp, d.head.firstChild); }
     csp.setAttribute('content', "script-src 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'; img-src file: data: blob:; style-src 'unsafe-inline' file: data:; font-src file: data:; media-src file: data: blob:; base-uri file:");
@@ -400,6 +410,10 @@ export function mount(root, opts) {
       const orig = n.getAttribute('data-zj-base-orig');
       if (orig) n.setAttribute('href', orig); else n.removeAttribute('href');
       n.removeAttribute('data-zj-base-orig');
+    });
+    out.querySelectorAll('meta[data-zj-refresh-equiv]').forEach((m) => {
+      m.setAttribute('http-equiv', m.getAttribute('data-zj-refresh-equiv'));
+      m.removeAttribute('data-zj-refresh-equiv');
     });
     out.querySelectorAll('[contenteditable], [data-zj-editing]').forEach((n) => { n.removeAttribute('contenteditable'); n.removeAttribute('data-zj-editing'); });
     out.querySelectorAll('.zj-hidden-now').forEach((n) => n.classList.remove('zj-hidden-now'));
@@ -456,6 +470,7 @@ export function mount(root, opts) {
       }
     }
     if (mode === 'exportFreeze') {
+      out.querySelectorAll('meta[http-equiv]').forEach((m) => { if (/^\s*refresh\s*$/i.test(m.getAttribute('http-equiv') || '')) m.remove(); });
       out.querySelectorAll('script').forEach((n) => n.remove());
       out.querySelectorAll('*').forEach((el) => {
         for (const a of Array.from(el.attributes || [])) {
@@ -484,6 +499,15 @@ export function mount(root, opts) {
     d.addEventListener('mouseout', onDocMouseOut, true);
     d.addEventListener('input', onDocInput, true);
     d.addEventListener('keydown', onDocKeyDown, true);
+    d.addEventListener('focusout', onDocFocusOut, true);
+  }
+  function onDocFocusOut(e) {
+    if (!S.editing) return;
+    const ed = S.editing; const el = ed.el;
+    if (!el || !el.isConnected) { finishEdit(false); return; }
+    const to = e.relatedTarget;
+    if (to && (el === to || el.contains(to))) return;
+    setTimeout(() => { if (S.editing && S.editing.el === el) { try { finishEdit(true); } catch { /* ignore */ } } }, 0);
   }
   function clearCanvasHover() {
     try { if (S._hover && S._hover.isConnected) S._hover.removeAttribute('data-zj-hover'); } catch { /* ignore */ }
@@ -753,7 +777,8 @@ export function mount(root, opts) {
   }
   function record(label) {
     if (!S.doc) return false;
-    if (S.editing) finishEdit(false);
+    // 编辑态下触发了其他操作（面板改样式、点工具栏等）：先把正在改的文字提交，不能丢弃。
+    if (S.editing) finishEdit(true);
     const snap = serialize('edit');
     if (snap === S.stack[S.idx]) { refreshAfterEdit(); return false; }
     if (S.idx < S.stack.length - 1) S.stack = S.stack.slice(0, S.idx + 1);
@@ -906,15 +931,25 @@ export function mount(root, opts) {
   }
   function positionFloats(els) {
     const z = S.scale;
-    const cr = E.center.getBoundingClientRect();
+    const cr = E.canvas.getBoundingClientRect();
     const o = stageOrigin();
     const first = els.find((e) => e.getBoundingClientRect().width > 0) || els[0];
     if (!first) return;
     const r = first.getBoundingClientRect();
-    const left = Math.max(6, Math.min(o.x - cr.left + r.left * z, cr.width - 320));
-    let top = o.y - cr.top + r.top * z - 46;
-    if (top < 96) top = o.y - cr.top + (r.top + r.height) * z + 10;
     if (E.selBar.hidden) return;
+    const selLeft = o.x - cr.left + r.left * z;
+    const selTop = o.y - cr.top + r.top * z;
+    const selBottom = selTop + r.height * z;
+    const selRight = selLeft + r.width * z;
+    const visible = selBottom > 0 && selTop < cr.height && selRight > 0 && selLeft < cr.width;
+    if (!visible) { E.selBar.style.visibility = 'hidden'; return; }
+    E.selBar.style.visibility = '';
+    const barW = E.selBar.offsetWidth || 260;
+    const barH = E.selBar.offsetHeight || 34;
+    const left = Math.max(6, Math.min(selLeft, Math.max(6, cr.width - barW - 6)));
+    let top = selTop - barH - 10;
+    if (top < 8) top = selBottom + 10;
+    top = Math.max(8, Math.min(top, Math.max(8, cr.height - barH - 8)));
     E.selBar.style.left = Math.round(left) + 'px';
     E.selBar.style.top = Math.round(top) + 'px';
   }
@@ -943,11 +978,13 @@ export function mount(root, opts) {
   }
   function closeCtx() { if (E.ctx) { E.ctx.hidden = true; E.ctx.innerHTML = ''; } }
   function openMenu(items, x, y) {
-    const cr = E.center.getBoundingClientRect();
+    const cr = E.canvas.getBoundingClientRect();
     E.ctx.innerHTML = items.map((it) => it === '-' ? '<div class="he-menu-sep"></div>' : '<button type="button" class="he-menuitem' + (it.danger ? ' he-danger' : '') + '" role="menuitem" data-he-menu="' + esc(it.key) + '"' + (it.disabled ? ' disabled' : '') + '>' + esc(it.label) + '</button>').join('');
     E.ctx.hidden = false;
-    E.ctx.style.left = Math.max(6, Math.min(x - cr.left, cr.width - 210)) + 'px';
-    E.ctx.style.top = Math.max(6, Math.min(y - cr.top, cr.height - 320)) + 'px';
+    const mw = E.ctx.offsetWidth || 210;
+    const mh = E.ctx.offsetHeight || 320;
+    E.ctx.style.left = Math.max(6, Math.min(x - cr.left, Math.max(6, cr.width - mw - 6))) + 'px';
+    E.ctx.style.top = Math.max(6, Math.min(y - cr.top, Math.max(6, cr.height - mh - 6))) + 'px';
   }
   function moreMenuItems() {
     const els = selElements();
@@ -1329,10 +1366,16 @@ export function mount(root, opts) {
     if (!el || !el.contains(range.commonAncestorContainer)) { E.textBar.hidden = true; return; }
     let rr;
     try { rr = range.getBoundingClientRect(); } catch { E.textBar.hidden = true; return; }
-    const cr = E.center.getBoundingClientRect(); const o = stageOrigin();
-    const left = Math.max(6, Math.min(o.x - cr.left + rr.left * S.scale, cr.width - 420));
-    let top = o.y - cr.top + rr.top * S.scale - 46;
-    if (top < 96) top = o.y - cr.top + rr.bottom * S.scale + 10;
+    const cr = E.canvas.getBoundingClientRect(); const o = stageOrigin();
+    const selLeft2 = o.x - cr.left + rr.left * S.scale;
+    const selTop2 = o.y - cr.top + rr.top * S.scale;
+    const selBottom2 = o.y - cr.top + rr.bottom * S.scale;
+    const visible2 = selBottom2 > 0 && selTop2 < cr.height && (selLeft2 + rr.width * S.scale) > 0 && selLeft2 < cr.width;
+    if (!visible2) { E.textBar.hidden = true; return; }
+    const left = Math.max(6, Math.min(selLeft2, Math.max(6, cr.width - 420)));
+    let top = selTop2 - 46;
+    if (top < 8) top = selBottom2 + 10;
+    top = Math.max(8, Math.min(top, Math.max(8, cr.height - 44)));
     const tb = [
       '<button type="button" class="he-btn he-mini he-tb-b" data-he-textact="bold" title="' + esc(t('he.textBar.bold')) + '" aria-label="' + esc(t('he.textBar.bold')) + '">B</button>',
       '<button type="button" class="he-btn he-mini he-tb-i" data-he-textact="italic" title="' + esc(t('he.textBar.italic')) + '" aria-label="' + esc(t('he.textBar.italic')) + '">I</button>',
@@ -3054,7 +3097,11 @@ export function mount(root, opts) {
     else if (act === 'reveal') { if (S.lastExportPath) await openPath(S.lastExportPath, 'reveal'); }
     else if (act === 'close') { closeSheet(); }
   }
+  function syncTopMetrics() {
+    try { if (E.top) E.shell.style.setProperty('--he-top-h', E.top.offsetHeight + 'px'); } catch { /* ignore */ }
+  }
   function openSheet(title, bodyHtml, onMount, wide, kind) {
+    syncTopMetrics();
     S.sheetKind = kind || '';
     E.sheetTitle.textContent = title;
     E.sheetBody.innerHTML = bodyHtml;
@@ -3108,7 +3155,10 @@ export function mount(root, opts) {
     on('heSaveDraft', 'click', () => { saveDraftNow(true); });
     on('heUpBtn', 'click', () => actLayer('up'));
     on('heDownBtn', 'click', () => actLayer('down'));
-    E.shell.addEventListener('mousedown', (e) => { if (e.target === E.sheetMask) closeSheet(); });
+    E.shell.addEventListener('mousedown', (e) => {
+      if (S.editing && !(E.textBar && E.textBar.contains(e.target))) { try { finishEdit(true); } catch { /* ignore */ } }
+      if (e.target === E.sheetMask) closeSheet();
+    }, true);
 
     $$('.he-dev').forEach((b) => b.addEventListener('click', () => setDevice(b.getAttribute('data-device'))));
 
@@ -3255,7 +3305,7 @@ export function mount(root, opts) {
   }
 
   /* ---------- 窗口事件 / 返回 / 清理 ---------- */
-  const onWinResize = () => { if (S.destroyed || !S.doc) return; applyScale(); refreshOverlay(); positionFloats(selElements()); };
+  const onWinResize = () => { if (S.destroyed || !S.doc) return; syncTopMetrics(); applyScale(); refreshOverlay(); positionFloats(selElements()); };
   const onBeforeUnload = () => {
     if (S.destroyed || !S.dirty) return;
     try { if (S.doc) storeDraft(draftKey(), S.name, serialize('edit')); } catch { /* ignore */ }
@@ -3537,6 +3587,8 @@ export function mount(root, opts) {
 
   async function init() {
     bindEvents();
+    syncTopMetrics();
+    if (typeof ResizeObserver === 'function' && E.top) { try { const ro = new ResizeObserver(() => syncTopMetrics()); ro.observe(E.top); } catch { /* ignore */ } }
     window.addEventListener('beforeunload', onBeforeUnload);
     window.addEventListener('pagehide', onBeforeUnload);
     window.addEventListener('resize', onWinResize);
