@@ -235,9 +235,9 @@ export function mount(root, opts) {
   function ensureId(el) { if (!el) return ''; let id = el.getAttribute('data-zj-id'); if (!id) { id = idSeq(); el.setAttribute('data-zj-id', id); } return id; }
   function typeLabel(el) {
     const tag = (el.tagName || '').toLowerCase();
-    const key = 'he.type.' + (['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'img', 'button', 'a', 'table', 'form', 'input', 'select', 'textarea', 'nav', 'header', 'footer', 'svg', 'hr', 'video', 'iframe', 'section', 'div', 'article', 'main', 'aside', 'span', 'strong', 'em', 'blockquote', 'figure', 'figcaption'].includes(tag) ? tag : 'other');
+    const key = 'he.type.' + (['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'img', 'button', 'a', 'table', 'form', 'input', 'select', 'textarea', 'option', 'optgroup', 'label', 'summary', 'nav', 'header', 'footer', 'svg', 'text', 'tspan', 'hr', 'video', 'audio', 'source', 'iframe', 'section', 'div', 'article', 'main', 'aside', 'span', 'strong', 'em', 'small', 'mark', 'del', 'ins', 'blockquote', 'figure', 'figcaption', 'caption', 'pre', 'code', 'time'].includes(tag) ? tag : 'other');
     let s = t(key);
-    if (s === key) s = tag;
+    if (s === key) { const o = t('he.type.other'); s = o === 'he.type.other' ? '内容区块' : o; }
     return s;
   }
   function snippetOf(el) {
@@ -254,11 +254,58 @@ export function mount(root, opts) {
     return false;
   }
   function deviceLabel(d) { return t('he.device.' + d); }
-  function isInteractiveTag(el) { const tg = el && el.tagName ? el.tagName.toLowerCase() : ''; return ['button', 'a', 'input', 'select', 'textarea', 'video', 'audio', 'iframe'].includes(tg); }
-  function hasMixedInline(el) {
-    // 元素里有多个元素子节点或带格式的行内标签
-    for (const n of el.childNodes) { if (n.nodeType === 1 && !['BR', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SMALL', 'SUP', 'SUB', 'A'].includes(n.tagName)) return true; }
-    return false;
+  const INLINE_EDIT_TAGS = new Set(['BR', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SMALL', 'SUP', 'SUB', 'A', 'MARK', 'FONT', 'CODE', 'LABEL', 'ABBR', 'CITE', 'Q', 'TIME', 'DEL', 'INS', 'KBD', 'SAMP', 'VAR', 'WBR']);
+  const TEXT_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'CANVAS', 'IFRAME', 'TEXTAREA']);
+  /** 收集元素内真正显示给读者看的文字段（每个文本节点一段），供右侧逐段修改，保留原有标签结构。 */
+  function collectTextRuns(el) {
+    const out = [];
+    if (!el || !el.ownerDocument || !el.contains) return out;
+    let walker;
+    try { walker = el.ownerDocument.createTreeWalker(el, 4); } catch { return out; }
+    let node;
+    while ((node = walker.nextNode())) {
+      const val = node.nodeValue || '';
+      if (!val.replace(/[\s\u00a0]+/g, '')) continue;
+      const host = node.parentElement;
+      if (!host || !el.contains(host)) continue;
+      let skip = false;
+      for (let n = host; n && n.nodeType === 1; n = n.parentElement) {
+        if (TEXT_SKIP_TAGS.has(n.tagName) || isLocked(n)) { skip = true; break; }
+        if (n === el) break;
+      }
+      if (skip) continue;
+      const svgRoot = host.closest ? host.closest('svg') : null;
+      if (svgRoot && (svgRoot === el || el.contains(svgRoot))) {
+        let svgTextOk = false;
+        for (let n = host; n && n !== svgRoot; n = n.parentElement) {
+          const nn = (n.tagName || '').toUpperCase();
+          if (nn === 'TEXT' || nn === 'TSPAN' || nn === 'FOREIGNOBJECT') { svgTextOk = true; break; }
+        }
+        if (!svgTextOk) continue;
+      }
+      out.push({ node, host });
+    }
+    return out;
+  }
+  function hasTextEditTarget(el) {
+    if (!el) return false;
+    const tg = (el.tagName || '').toUpperCase();
+    if (tg === 'IMG') return false;
+    if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT') return true;
+    if (canEditText(el)) return true;
+    return collectTextRuns(el).length > 0;
+  }
+  function textRunLabel(run, rootEl) {
+    const host = run.host;
+    const tg = (host.tagName || '').toLowerCase();
+    if (host === rootEl) {
+      if (tg === 'a') return t('he.contentLinkText');
+      if (tg === 'button' || rootEl.getAttribute('role') === 'button') return t('he.contentButtonText');
+      return t('he.contentText');
+    }
+    const type = typeLabel(host);
+    const sn = snippetOf(host);
+    return sn ? type + ' · ' + sn : type;
   }
   function safeHtml(str) { return String(str == null ? '' : str); }
 
@@ -885,7 +932,7 @@ export function mount(root, opts) {
       h += btn('more', '⋯', '', t('he.bar.more'));
     } else {
       if (one && el.tagName === 'IMG') { h += btn('replaceImg', t('he.replaceImg')); h += btn('alt', t('he.writeAlt')); }
-      if (one && !isInteractiveTag(el) && el.tagName !== 'IMG' && el.tagName !== 'SVG' && el.tagName !== 'svg' && !hasMixedInline(el)) { h += btn('editText', t('he.editText')); }
+      if (one && hasTextEditTarget(el)) { h += btn('editText', t('he.editText')); }
       if (!one) { h += btn('group', t('he.multiGroup')); if (els.some(isGroupEl)) h += btn('ungroup', t('he.multiUngroup')); }
       if (one && isGroupEl(el)) h += btn('ungroup', t('he.multiUngroup'));
       h += btn('duplicate', t('he.menuDuplicate'));
@@ -982,10 +1029,12 @@ export function mount(root, opts) {
    * ============================================================ */
   function canEditText(el) {
     const tg = (el.tagName || '').toLowerCase();
+    if (el.namespaceURI && el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
     if (['img', 'svg', 'video', 'audio', 'iframe', 'table', 'form', 'input', 'select', 'textarea', 'hr', 'br', 'ul', 'ol'].includes(tg)) return false;
     if (S.doc && S.doc.body === el) return false;
     for (const c of Array.from(el.children)) {
-      if (!['BR', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SMALL', 'SUP', 'SUB', 'A', 'MARK', 'FONT', 'CODE', 'LABEL'].includes(c.tagName)) return false;
+      if (!INLINE_EDIT_TAGS.has(c.tagName)) return false;
+      if (c.namespaceURI && c.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
     }
     return true;
   }
@@ -1028,7 +1077,8 @@ export function mount(root, opts) {
     setSel([el]);
     if (isLocked(el)) { toast(t('he.lockedToast')); return; }
     if (el.tagName === 'IMG') { actReplaceImg(); return; }
-    if (canEditText(el)) startEdit(el);
+    if (canEditText(el)) { startEdit(el); return; }
+    focusPanelText(el);
   }
   function onDocContextMenu(e) {
     if (S.preview) return;
@@ -1060,7 +1110,8 @@ export function mount(root, opts) {
     if (S.editing) return;
     if (isLocked(el)) { toast(t('he.lockedToast')); return; }
     if (el.tagName === 'IMG') { actReplaceImg(); return; }
-    if (canEditText(el)) startEdit(el);
+    if (canEditText(el)) { startEdit(el); return; }
+    focusPanelText(el);
   }
   function onOverlayHover(e) {
     if (!S.doc || S.preview || S.drag) return;
@@ -1593,8 +1644,21 @@ export function mount(root, opts) {
     const el = els[0];
     if (isLocked(el)) { toast(t('he.lockedToast')); return; }
     if (el.tagName === 'IMG') { actReplaceImg(); return; }
-    if (!canEditText(el)) { toast(t('he.contentHtmlNote')); return; }
-    startEdit(el);
+    if (canEditText(el)) { startEdit(el); return; }
+    if (hasTextEditTarget(el)) { focusPanelText(el); return; }
+    toast(tl('he.contentNoText', '这个内容里没有可直接修改的文字；可以点画布里的文字、图片或图标，单独修改它们。'));
+  }
+  function focusPanelText(el) {
+    if (!el || !el.isConnected) return;
+    if (!S.openSec) S.openSec = new Set();
+    S.openSec.add('content');
+    renderPanel();
+    const f = E.panel && E.panel.querySelector('textarea[data-he-prop="text-run"], [data-he-prop="text"], [data-he-prop="input-value"], [data-he-prop="input-placeholder"], [data-he-prop="textarea-text"]');
+    if (!f) return;
+    try {
+      f.focus({ preventScroll: true });
+      f.scrollIntoView({ block: 'nearest' });
+    } catch { /* ignore */ }
   }
   function actUnlink() {
     const els = selElements().filter((e) => e.tagName === 'A');
@@ -1798,22 +1862,54 @@ export function mount(root, opts) {
   function sectionContent(els) {
     const one = els.length === 1; const el = els[0];
     let h = '';
-    if (!one) return '<p class="he-hint">' + esc(tl('he.panelMulti', '已选 ' + els.length + ' 个内容。这里的改动会一起应用。')) + '</p>';
+    if (!one) { S.textRuns = []; S.textRunOwner = null; return '<p class="he-hint">' + esc(tl('he.panelMulti', '已选 ' + els.length + ' 个内容。这里的改动会一起应用。')) + '</p>'; }
     const tg = (el.tagName || '').toLowerCase();
+    const runs = collectTextRuns(el);
+    S.textRuns = runs;
+    S.textRunOwner = el;
     if (tg === 'img') {
       h += fRow(t('he.contentImg'), '<div class="he-row">' + fBtn('replaceImg', t('he.replaceImg')) + '</div>');
       h += fRow(t('he.contentAlt'), inpText('alt', el.getAttribute('alt') || '', t('he.contentAlt')), !el.getAttribute('alt') ? t('he.contentAltEmpty') : '');
-    } else if (tg === 'svg') {
-      h += fRow(t('he.contentImg'), '<p class="he-hint">' + esc(tl('he.svgNote', '矢量图形可以在画布上拖动、缩放和改颜色。')) + '</p>');
     } else if (el.getAttribute('data-zj-placeholder')) {
       h += '<p class="he-hint">' + esc(el.textContent || '') + '</p>' + fRow(tl('he.panelActions', '操作'), fBtn('delete', t('he.menuDelete'), 'he-danger'));
-    } else if (canEditText(el) && el.children.length === 0) {
+    } else if (tg === 'input') {
+      const tp = (el.getAttribute('type') || 'text').toLowerCase();
+      if (['button', 'submit', 'reset'].includes(tp)) {
+        h += fRow(t('he.contentButtonText'), '<input type="text" class="he-input" data-he-prop="input-value" value="' + esc(el.getAttribute('value') || el.value || '') + '">');
+      } else if (['checkbox', 'radio', 'hidden', 'file', 'image', 'range', 'color'].includes(tp)) {
+        h += '<p class="he-hint">' + esc(tl('he.inputNoText', '这种表单控件本身没有可直接修改的文字；它旁边的说明文字可以在画布里点选修改。')) + '</p>';
+      } else {
+        h += fRow(tl('he.inputPlaceholder', '提示文字'), '<input type="text" class="he-input" data-he-prop="input-placeholder" value="' + esc(el.getAttribute('placeholder') || '') + '" placeholder="' + esc(tl('he.inputPlaceholderPh', '输入框没填内容时显示的文字')) + '">');
+        h += fRow(tl('he.inputValue', '当前内容'), '<input type="text" class="he-input" data-he-prop="input-value" value="' + esc(el.getAttribute('value') || el.value || '') + '">');
+      }
+    } else if (tg === 'textarea') {
+      h += fRow(t('he.contentText'), '<textarea class="he-input he-textarea" data-he-prop="textarea-text" rows="4">' + esc(el.textContent || el.value || '') + '</textarea>');
+    } else if (tg === 'svg' && !runs.length) {
+      h += fRow(t('he.contentImg'), '<p class="he-hint">' + esc(tl('he.svgNote', '矢量图形可以在画布上拖动、缩放和改颜色。')) + '</p>');
+    } else if (el.children.length === 0 && !['img', 'svg', 'video', 'audio', 'iframe', 'hr', 'br', 'input', 'select', 'textarea', 'table', 'form', 'ul', 'ol', 'canvas'].includes(tg)) {
       const text = el.textContent || '';
-      h += fRow(t('he.contentText'), '<textarea class="he-input he-textarea" data-he-prop="text" rows="3">' + esc(text) + '</textarea>', '');
-    } else if (canEditText(el)) {
-      h += fRow(t('he.contentText'), '<textarea class="he-input he-textarea" data-he-prop="text" rows="3">' + esc(el.textContent || '') + '</textarea>', t('he.contentHtmlNote'));
+      let label = t('he.contentText');
+      if (tg === 'a') label = t('he.contentLinkText');
+      else if (tg === 'button' || el.getAttribute('role') === 'button') label = t('he.contentButtonText');
+      h += fRow(label, '<textarea class="he-input he-textarea" data-he-prop="text" rows="3">' + esc(text) + '</textarea>', '');
+    } else if (runs.length) {
+      if (tg === 'svg') h += '<p class="he-hint">' + esc(tl('he.svgNote', '矢量图形可以在画布上拖动、缩放和改颜色。')) + '</p>';
+      if (tg === 'select') h += '<p class="he-hint">' + esc(tl('he.selectNote', '下面列出每个选项的文字，修改只影响对应的选项。')) + '</p>';
+      h += '<p class="he-hint">' + esc(tl('he.contentPartsNote', '这块内容包含多个部分。下面逐段列出其中的文字，改哪段只动哪段，原有样式、图标和链接都会保留。')) + '</p>';
+      const ownerId = el.getAttribute('data-zj-id') || '';
+      runs.forEach((run, idx) => {
+        const label = textRunLabel(run, el);
+        const control = '<textarea class="he-input he-textarea" data-he-prop="text-run" data-he-run="' + idx + '" data-he-owner="' + esc(ownerId) + '" rows="2">' + esc(run.node.nodeValue || '') + '</textarea>';
+        h += fRow(label, control, '');
+      });
+      if (tg === 'select') {
+        const groups = [...el.querySelectorAll('optgroup')];
+        groups.forEach((group, idx) => {
+          h += fRow(tl('he.optgroupLabel', '选项组名'), '<input type="text" class="he-input" data-he-prop="optgroup-label" data-he-group="' + idx + '" value="' + esc(group.getAttribute('label') || '') + '">', '');
+        });
+      }
     } else {
-      h += '<p class="he-hint">' + esc(tl('he.contentCompound', '这个内容由多个部分组成。在网页上直接点其中要改的文字、图片或按钮，就能在右侧单独修改它。')) + '</p>';
+      h += '<p class="he-hint">' + esc(tl('he.contentNoText', '这个内容里没有可直接修改的文字；可以点画布里的文字、图片或图标，单独修改它们。')) + '</p>';
     }
     return h;
   }
@@ -1997,6 +2093,28 @@ export function mount(root, opts) {
     const label = (k, fb) => tl(k, fb);
     switch (prop) {
       case 'text': if (one) { el.textContent = String(val).replace(/\u00a0/g, ' '); record(tl('he.editedText', '修改文字')); } break;
+      case 'text-run': {
+        if (!one) break;
+        const run = (S.textRuns || [])[Number(input.getAttribute('data-he-run'))];
+        const ownerId = input.getAttribute('data-he-owner') || '';
+        if (!run || !run.node || !run.node.isConnected || !el.contains(run.node)) break;
+        if (S.textRunOwner !== el || el.getAttribute('data-zj-id') !== ownerId) break;
+        if (isLocked(run.host)) { toast(t('he.lockedToast')); break; }
+        const nextVal = String(val).replace(/\u00a0/g, ' ');
+        if (run.node.nodeValue !== nextVal) { run.node.nodeValue = nextVal; record(tl('he.editedText', '修改文字')); }
+        break;
+      }
+      case 'input-value': if (one) { const v = String(val).replace(/\u00a0/g, ' '); el.setAttribute('value', v); try { el.value = v; } catch { /* ignore */ } record(tl('he.editedText', '修改文字')); } break;
+      case 'input-placeholder': if (one) { const v = String(val); if (v) el.setAttribute('placeholder', v); else el.removeAttribute('placeholder'); record(tl('he.editedText', '修改文字')); } break;
+      case 'textarea-text': if (one) { const v = String(val).replace(/\u00a0/g, ' '); el.textContent = v; try { el.value = v; } catch { /* ignore */ } record(tl('he.editedText', '修改文字')); } break;
+      case 'optgroup-label': if (one) {
+        const gi = Number(input.getAttribute('data-he-group') || '-1');
+        const group = el.tagName === 'SELECT' ? el.querySelectorAll('optgroup')[gi] : null;
+        if (!group || !el.contains(group)) break;
+        if (isLocked(group)) { toast(t('he.lockedToast')); break; }
+        const v = String(val).replace(/\u00a0/g, ' ');
+        if ((group.getAttribute('label') || '') !== v) { if (v) group.setAttribute('label', v); else group.removeAttribute('label'); record(tl('he.editedText', '修改文字')); }
+      } break;
       case 'alt': if (one) { el.setAttribute('alt', val); record(t('he.writeAlt')); } break;
       case 'font': for (const e of free) { const f = FONTS[val]; if (f) e.style.fontFamily = f; else e.style.removeProperty('font-family'); } record(t('he.font')); break;
       case 'font-size': {
