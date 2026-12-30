@@ -1,9 +1,10 @@
 // 指间轻转 · 60 工具统一目录（主进程与渲染层共用）
 // 字段：id, cat, num, name/desc (zh/en), kind, multiple, min, options[], component?
 
-const sel = (key, zhLabel, enLabel, choices, def) => ({
+const sel = (key, zhLabel, enLabel, choices, def, hint) => ({
   key, type: 'select', label: { zh: zhLabel, en: enLabel },
   choices: choices.map(([value, zh, en]) => ({ value, zh, en })), default: def,
+  ...(hint ? { hint } : {}),
 });
 const num = (key, zhLabel, enLabel, def, unit, min, max) => ({
   key, type: 'number', label: { zh: zhLabel, en: enLabel }, default: def, unit, min, max,
@@ -150,7 +151,7 @@ export const TOOLS = [
     ],
   }),
   C('image-to-pdf', 'image', 'I09', '图片转 PDF', 'Images to PDF', 'images', true, {
-    d: '把多张图片按顺序合成一份 PDF；可选每页排 2/4/6/9 张，并可加页码。', ed: 'Combine images in order into one PDF; optionally place 2/4/6/9 images per page and add page numbers.',
+    d: '把多张图片按顺序合成一份 PDF；可选每页排 2/4/6/9 张，并可加页码（页码样式可选：纯数字、1/N、第 X 页、第 X 页 / 共 M 页、Page X of Y）。', ed: 'Combine images in order into one PDF; optionally place 2/4/6/9 images per page and add page numbers (styles: plain number, 1/N, 第 X 页, 第 X 页 / 共 M 页, Page X of Y).',
     options: [
       txt('filename', '输出文件名', 'Output name', '图片合集', '图片合集', 'image-collection'),
       sel('pageSize', '页面大小', 'Page size', [['auto', '跟随图片', 'Match image'], ['a4', 'A4', 'A4']], 'auto'),
@@ -159,6 +160,10 @@ export const TOOLS = [
       num('quality', '画质', 'Quality', 86, '1–100', 40, 100),
       sel('perPage', '每页张数', 'Images per page', [['1', '1 张', '1'], ['2', '2 张', '2'], ['4', '4 张（2×2）', '4 (2×2)'], ['6', '6 张（2×3）', '6 (2×3)'], ['9', '9 张（3×3）', '9 (3×3)']], '1'),
       sw('pageNumbers', '每页加页码', 'Add page numbers', false),
+      sel('pageNumberFormat', '页码样式', 'Page number style', [['n', '1, 2, 3', '1, 2, 3'], ['n/N', '1 / N', '1 / N'], ['zh', '第 X 页', 'Page X (zh)'], ['zhN', '第 X 页 / 共 M 页', 'Page X of M (zh)'], ['en', 'Page X of Y', 'Page X of Y']], 'n', {
+        zh: '只在开启「每页加页码」时生效。中文样式会自动嵌入中文字体；默认「1, 2, 3」与旧版一致。',
+        en: 'Only applies when "Add page numbers" is on. Chinese styles embed a Chinese font automatically; the default "1, 2, 3" matches the previous behavior.',
+      }),
     ], order: true,
   }),
   C('pdf-to-images', 'image', 'I10', 'PDF 转图片', 'PDF to images', 'pdfs', false, {
@@ -537,7 +542,7 @@ export const TOOLS = [
   }),
   // ───────── File 7 ─────────
   C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
-    d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次；开启「去掉文件名里的空格」可一步清掉名字中的空格。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area; "Remove spaces" strips spaces from the final name in the same step.',
+    d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖，重名时可选择自动加序号或跳过。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次；开启「去掉文件名里的空格」可一步清掉名字中的空格。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites, and name conflicts can auto-number or be skipped. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area; "Remove spaces" strips spaces from the final name in the same step.',
     options: [
       txt('pattern', '命名规则（如 {name}_{index}、{date}_{name}；留空用下面规则）', 'Naming pattern (e.g. {name}_{index}, {date}_{name}; blank uses the rules below)', '', '可用：{name} {index} {index:3} {date} {parent} {ext}', 'Available: {name} {index} {index:3} {date} {parent} {ext}'),
       sw('cleanSpaces', '去掉文件名里的空格', 'Remove spaces from file names', false),
@@ -550,6 +555,10 @@ export const TOOLS = [
       sw('useIndex', '加入序号', 'Add numbering', false),
       sw('dryRun', '仅预览（不改名）', 'Preview only', true),
       sw('inPlace', '原地重命名（不复制）', 'Rename in place', false),
+      sel('conflictPolicy', '重名处理', 'On name conflict', [['suffix', '重名自动加序号', 'Auto-number duplicates'], ['skip', '重名跳过', 'Skip duplicates']], 'suffix', {
+        zh: '目标位置已有同名文件时：自动加序号会另存为「名称-2」等且不覆盖；跳过则保留已有文件不动。',
+        en: 'When the target already exists: auto-number saves as "name-2" etc. without overwriting; skip leaves the existing file untouched.',
+      }),
     ],
   }),
   C('file-checksum', 'file', 'F02', '文件校验', 'File checksum', 'any', true, {

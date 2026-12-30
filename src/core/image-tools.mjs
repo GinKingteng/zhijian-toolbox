@@ -7,6 +7,7 @@ import { UserError, errorCodeOf, toUserError } from './errors.mjs';
 import {
   assertFiles, baseOf, ensureDir, isImage, safeName, uniquePath,
 } from './files.mjs';
+import { embedUnicodeFont, formatPageLabel, needsUnicodeFont } from './pdf-extra.mjs';
 
 const FORMAT_EXT = { jpeg: 'jpg', png: 'png', webp: 'webp', avif: 'avif', tiff: 'tif', gif: 'gif' };
 const CONVERT_FORMATS = ['jpeg', 'png', 'webp', 'avif', 'tiff', 'gif'];
@@ -361,7 +362,10 @@ const IMAGES_PER_PAGE_GRID = {
  * - perPage ∈ {1,2,4,6,9}（默认 1，旧行为不变）：每页多张图，格内按比例缩放并居中；
  *   pageSize='auto' 时每页以本页最大图宽/高为统一格子基准（96dpi 换算为 pt）；pageSize='a4' 按纸张均分网格。
  * - pageNumbers（默认 false）：每页底部居中画页码（1 起，Helvetica）。
- * 返回：{ ok, output, pageCount, pages, perPage, pageNumbers, size, originalBytes, items:[{input,page,ok}] }。
+ * - pageNumberFormat（默认 'n'，仅 pageNumbers 为真时生效）：与 pdf-page-numbers 的 format 语义一致，
+ *   n → 1、n/N → 1/2、zh → 第 1 页、zhN → 第 1 页 / 共 2 页、en → Page 1 of 2；
+ *   含中文时嵌入覆盖全部文案的字体（找不到字体/缺字抛 FONT_MISSING / FONT_GLYPH_MISSING，不静默）。
+ * 返回：{ ok, output, pageCount, pages, perPage, pageNumbers, pageNumberFormat, size, originalBytes, items:[{input,page,ok}] }。
  */
 export async function imagesToPdf(files, opts = {}) {
   await assertFiles(files, isImage, '图片转 PDF 只支持常见图片格式');
@@ -377,11 +381,15 @@ export async function imagesToPdf(files, opts = {}) {
   const perPage = Object.prototype.hasOwnProperty.call(IMAGES_PER_PAGE_GRID, perPageRaw) ? perPageRaw : 1;
   const grid = IMAGES_PER_PAGE_GRID[perPage];
   const pageNumbers = opts.pageNumbers === true || opts.pageNumbers === 'true' || opts.pageNumbers === 1 || opts.pageNumbers === '1';
+  const pageNumberFormatRaw = opts.pageNumberFormat === undefined || opts.pageNumberFormat === null ? '' : String(opts.pageNumberFormat).trim();
+  const pageNumberFormat = ['n', 'n/N', 'zh', 'zhN', 'en'].includes(pageNumberFormatRaw) ? pageNumberFormatRaw : 'n';
   const pdf = await PDFDocument.create();
   pdf.setTitle(base);
   pdf.setProducer('Zhijian Qingzhuan (指间轻转)');
   pdf.setCreator('Zhijian Qingzhuan (指间轻转)');
-  const pageFont = pageNumbers ? await pdf.embedFont(StandardFonts.Helvetica) : null;
+  // 仅含 ASCII 的样式（n / n/N / en）沿用旧的 Helvetica 页码；含中文的样式等页数确定后再嵌入中文字体。
+  const pageNeedsCjk = pageNumbers && needsUnicodeFont(formatPageLabel(pageNumberFormat, 1, 1));
+  let pageFont = pageNumbers && !pageNeedsCjk ? await pdf.embedFont(StandardFonts.Helvetica) : null;
 
   // 先把所有图片统一转 JPEG 并嵌入（与旧版相同的编码参数），再按 perPage 分组成页
   const prepared = [];
@@ -406,6 +414,13 @@ export async function imagesToPdf(files, opts = {}) {
   }
 
   const pageCount = Math.ceil(prepared.length / perPage);
+  if (pageNeedsCjk) {
+    // 校验所有实际会出现的页码文案（页码 1..pageCount 与总页数），缺字/无字体时明确报错，绝不印成方框。
+    const needText = Array.from({ length: pageCount }, (_, i) => formatPageLabel(pageNumberFormat, i + 1, pageCount)).join('');
+    const r = await embedUnicodeFont(pdf, needText);
+    if (!r) throw new UserError('FONT_MISSING', `未找到可显示中文的字体，无法按「${pageNumberFormat}」格式添加页码`);
+    pageFont = r.font;
+  }
   const items = [];
   for (let pageIdx = 0; pageIdx < pageCount; pageIdx += 1) {
     const chunk = prepared.slice(pageIdx * perPage, pageIdx * perPage + perPage);
@@ -473,12 +488,18 @@ export async function imagesToPdf(files, opts = {}) {
       });
     }
     if (pageNumbers) {
-      const label = String(pageIdx + 1);
-      const fontSize = 10;
+      const label = formatPageLabel(pageNumberFormat, pageIdx + 1, pageCount);
+      // 跟随图片（auto）时页大小可能很小（如 64px → 48pt 页宽）：按页宽/页高缩小字号，保证整条页码在页内（复核 R5B-01）。
+      const pad = Math.max(4, marginPt);
+      const availW = Math.max(1, pw - pad * 2);
+      const w10 = pageFont.widthOfTextAtSize(label, 10);
+      const fitW = w10 > 0 ? (10 * availW) / w10 : 10;
+      const fitH = Math.max(2, ph * 0.4);
+      const fontSize = Math.max(2, Math.min(10, fitW, fitH));
       const textWidth = pageFont.widthOfTextAtSize(label, fontSize);
       page.drawText(label, {
-        x: (pw - textWidth) / 2,
-        y: Math.max(4, marginPt / 2),
+        x: Math.max(0, (pw - textWidth) / 2),
+        y: Math.max(1, Math.min(Math.max(2, marginPt / 2), ph - fontSize - 1)),
         size: fontSize,
         font: pageFont,
       });
@@ -490,6 +511,7 @@ export async function imagesToPdf(files, opts = {}) {
   await fsp.writeFile(out, bytes);
   return {
     ok: true, output: out, pageCount, pages: pageCount, perPage, pageNumbers,
+    pageNumberFormat: pageNumbers ? pageNumberFormat : null,
     size: bytes.length, originalBytes: totalInput, items,
   };
 }

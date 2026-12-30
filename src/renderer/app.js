@@ -1502,6 +1502,80 @@ function ocrLowInfo(item) {
   }
   return { avg, lowLines, warn: (avg != null && avg < 70) || lowLines > 0 };
 }
+
+/**
+ * 统一结果摘要（纯函数）：优先读取主进程 normalizeResult 的 summary
+ * （d.summary / res.summary / d.result.summary）；旧数据没有 summary 时用
+ * total / failed / outputs / failures 计数回退。返回值恒为非负整数，不出现 undefined / NaN。
+ */
+function resultSummaryOf(res) {
+  const r = res && typeof res === 'object' ? res : {};
+  // 兼容 {ok, data} 包裹的队列结果，以及直接传入结果数据的旧调用。
+  const d = r.data && typeof r.data === 'object' ? r.data : r;
+  const result = d.result && typeof d.result === 'object' ? d.result : {};
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const len = (v) => (Array.isArray(v) ? v.length : 0);
+  const looksProtocolSummary = (s) => s && typeof s === 'object' && !Array.isArray(s)
+    && ['total', 'succeeded', 'failed', 'skipped', 'warnings'].some((k) => typeof s[k] === 'number');
+  // 只认真正的协议 summary；旧工具的业务字段 result.summary（如 PDF 体检的 {pages,...}）不能劫持回退（复核 R5P-06）。
+  const given = [d.summary, r.summary, result.summary].find(looksProtocolSummary);
+  if (given) {
+    return {
+      total: num(given.total), succeeded: num(given.succeeded), failed: num(given.failed),
+      skipped: num(given.skipped), warnings: num(given.warnings),
+    };
+  }
+  // 旧数据回退：只取第一个非空数组计成功/失败/跳过（与主进程 summary 的统计口径一致）。
+  const outputs = len(d.outputs);
+  let itemTotal = 0; let itemFailed = 0; let itemSkipped = 0;
+  for (const key of ['items', 'files', 'images']) {
+    if (!Array.isArray(result[key]) || !result[key].length) continue;
+    itemTotal = result[key].length;
+    for (const it of result[key]) {
+      if (it && typeof it === 'object' && it.skipped === true) itemSkipped += 1;
+      else if (it && typeof it === 'object' && it.ok === false) itemFailed += 1;
+    }
+    break;
+  }
+  const listFailed = Math.max(
+    len(result.failedFiles), len(result.failed), len(result.errors),
+    len(d.failedFiles), len(d.failed), len(d.errors),
+    r.ok === false ? 1 : 0,
+  );
+  const failed = Math.max(num(d.failed), num(r.historyItem && r.historyItem.failed), itemFailed, listFailed);
+  const skipped = Math.max(num(d.skipped), len(d.skipped), num(result.skipped), len(result.skipped), itemSkipped, num(result.notStarted));
+  const total = Math.max(num(d.total), num(d.totalCount), itemTotal, outputs + failed + skipped, failed + skipped);
+  const succeeded = Math.max(0, total - failed - skipped);
+  const warnings = Math.max(len(d.warnings), len(result.warnings), len(r.warnings));
+  return { total, succeeded, failed, skipped, warnings };
+}
+
+/**
+ * 高风险动作确认判定（纯函数）：只在真正会修改磁盘/移动文件时返回确认信息，预览与默认值返回 null。
+ * - batch-rename：原地改名（inPlace===true）且不是预览（dryRun!==true）
+ * - file-organize：实际移动（dryRun===false）
+ * - file-duplicates：action==='move'
+ */
+function dangerousRunInfo(toolId, options) {
+  const o = options && typeof options === 'object' ? options : {};
+  const truthy = (v) => v === true || v === 1 || ['true', '1', 'yes', 'on'].includes(String(v == null ? '' : v).trim().toLowerCase());
+  const falsy = (v) => v === false || v === 0 || ['false', '0', 'no', 'off'].includes(String(v == null ? '' : v).trim().toLowerCase());
+  if (toolId === 'batch-rename') {
+    if (truthy(o.inPlace) && !truthy(o.dryRun)) {
+      return { kind: 'in-place-rename', titleKey: 'safety.renameTitle', bodyKey: 'safety.renameBody' };
+    }
+  } else if (toolId === 'file-organize') {
+    if (falsy(o.dryRun)) {
+      return { kind: 'organize-move', titleKey: 'safety.organizeTitle', bodyKey: 'safety.organizeBody' };
+    }
+  } else if (toolId === 'file-duplicates') {
+    // 核心用 pickEnum trim+lowercase 识别 move；导入预设的 action 可能写成 "MOVE"/" move "，确认判定必须同口径（复核 R5P-01）。
+    if (String(o.action == null ? '' : o.action).trim().toLowerCase() === 'move') {
+      return { kind: 'duplicate-move', titleKey: 'safety.duplicatesTitle', bodyKey: 'safety.duplicatesBody' };
+    }
+  }
+  return null;
+}
 /* ==== S8-UI-PURE-END ==== */
 
 /* ---------- 填写表单（pdf-fill-form）：点选填写 UI ---------- */
@@ -2429,8 +2503,8 @@ const NOTE_KEY_MAP = { mediaNoGainOrAlreadyTight: 'note.mediaNoGainOrAlreadyTigh
 function noteTextOf(n) {
   if (typeof n === 'string') {
     if (NOTE_KEY_MAP[n]) return t(NOTE_KEY_MAP[n]);
-    // 英文界面不出现中文固定告警（中文原文只在中文界面显示）
-    return (lang === 'zh-CN' || !looksCJK(n)) ? n : '';
+    // 没有对应翻译的自由文本告警不能静默丢掉（英文界面也至少显示原文，复核 R5P-08）。
+    return n;
   }
   if (!n || typeof n !== 'object') return '';
   const code = n.code || n.note;
@@ -2438,16 +2512,24 @@ function noteTextOf(n) {
   if (code && hasErrKey(code)) return t('err.' + String(code).toUpperCase());
   const s = n.message || n.msg || n.text || n.reason || code || '';
   if (!s) return '';
-  return (lang === 'zh-CN' || !looksCJK(s)) ? String(s) : '';
+  return String(s);
 }
 function notesTexts(res) {
   const out = [];
   const d = (res && res.data) || {};
   const result = d.result || (res && res.result) || {};
-  const arr = (res && (res.notes || (res.result && (res.result.notes || res.result.warnings)))) || d.notes || result.notes || result.warnings || [];
-  for (const n of Array.isArray(arr) ? arr : [arr]) {
-    const s = noteTextOf(n);
-    if (s) out.push(s);
+  // 合并所有可能来源（含 notes 与 warnings）：末尾 uniq 去重；warnings 非空时在结果区一定可见。
+  const sources = [
+    res && res.notes, res && res.warnings,
+    res && res.result && res.result.notes, res && res.result && res.result.warnings,
+    d.notes, d.warnings, result.notes, result.warnings,
+  ];
+  for (const src of sources) {
+    if (src === null || src === undefined) continue;
+    for (const n of Array.isArray(src) ? src : [src]) {
+      const s = noteTextOf(n);
+      if (s) out.push(s);
+    }
   }
   // 结果项里的告警（如图片压缩无法达到目标：unreachable + minBytes + message）
   for (const key of ['items', 'files', 'images']) {
@@ -2492,7 +2574,7 @@ function failureListOf(res) {
       const key = 's:' + x; if (seen.has(key)) return; seen.add(key);
       out.push({ name: baseName(x) || x, path: x, code: '', message: '' }); return;
     }
-    if (typeof x !== 'object' || x.ok === true) return;
+    if (typeof x !== 'object' || x.ok === true || x.skipped === true) return;
     const path = x.inputPath || x.input || x.src || x.source || x.file || x.path || x.output || '';
     const name = x.name || (path ? baseName(path) : '');
     const code = x.code || x.errorCode || '';
@@ -2542,6 +2624,17 @@ function renderOutputRows(outputs, outDir, showAll, res) {
     ${!showAll && list.length > shown.length ? `<button type="button" class="link-btn" data-act="result-more">${esc(t('result.moreOutputs', { n: list.length - shown.length }))}</button>` : ''}`;
 }
 
+/** 统一摘要条：成功 / 失败 / 跳过 / 警告（数据来自 resultSummaryOf，兼容旧数据）。 */
+function resultSummaryBarHtml(res) {
+  const s = resultSummaryOf(res);
+  return `<div class="result-summary result-counts" data-testid="result-summary" role="status">
+    <span class="result-count" data-summary="succeeded">${esc(t('result.summarySuccess', { n: s.succeeded }))}</span>
+    <span class="result-count${s.failed > 0 ? ' bad' : ''}" data-summary="failed">${esc(t('result.summaryFailed', { n: s.failed }))}</span>
+    <span class="result-count${s.skipped > 0 ? ' warn' : ''}" data-summary="skipped">${esc(t('result.summarySkipped', { n: s.skipped }))}</span>
+    <span class="result-count${s.warnings > 0 ? ' warn' : ''}" data-summary="warnings">${esc(t('result.summaryWarnings', { n: s.warnings }))}</span>
+  </div>`;
+}
+
 function renderResultCard(tl, res) {
   const ts = state.tool;
   const kind = outcomeKind(res);
@@ -2563,6 +2656,7 @@ function renderResultCard(tl, res) {
   const retryNote = failed > 0 && retry.count > 0 && !retry.explicit ? `<div class="small muted result-retry-note" data-testid="result-retry-note">${esc(t('result.retryAllNote', { n: retry.count }))}</div>` : '';
   const historyBtn = `<button type="button" class="btn btn-sm btn-ghost" data-act="goto-history" data-testid="result-goto-history">${esc(t('result.viewHistory'))}</button>`;
   const renameUndoBtn = tl && tl.id === 'batch-rename' ? `<button type="button" class="btn btn-sm" data-act="rename-undo" data-testid="rename-undo-result">${esc(t('rename.undo'))}</button>` : '';
+  const summaryBar = resultSummaryBarHtml(res);
   if (kind === 'failed' || kind === 'cancelled' || (res.error && res.error.code === 'CANCELLED')) {
     const cancelled = kind === 'cancelled';
     const err = res.error || {};
@@ -2571,6 +2665,7 @@ function renderResultCard(tl, res) {
     const cls = cancelled ? 'is-warn' : 'is-bad';
     return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${cancelled ? 'cancelled' : 'failed'}" aria-live="polite">
       <div class="result-head"><span class="r-ico" aria-hidden="true">${cancelled ? '◷' : '✕'}</span><div class="result-title" id="resultTitle" tabindex="-1">${esc(title)}</div></div>
+      ${!cancelled ? summaryBar : ''}
       <div class="result-out">${esc(msg)}</div>
       ${failGroup}
       ${outputs.length ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${outDir ? copyBtn : ''}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs, res)}` : ''}
@@ -2613,6 +2708,7 @@ function renderResultCard(tl, res) {
   return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${esc(kind)}" aria-live="polite">
     <div class="result-head"><span class="r-ico" aria-hidden="true">${ico}</span><div class="result-title" id="resultTitle" tabindex="-1">${esc(title)}</div></div>
     <div class="result-counts" data-testid="result-counts">${counts.join('')}</div>
+    ${summaryBar}
     ${failGroup}
     ${outDir ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${copyBtn}</div>` : ''}
     ${outputs.length ? renderOutputRows(outputs, outDir, ts.showAllOutputs, res) : `<div class="small muted">${esc(t('result.noOutputs'))}</div>`}
@@ -2999,15 +3095,32 @@ async function homePaste() {
 function missingComps() { return (state.components || []).filter((c) => c && c.status === 'missing'); }
 function reminderOn() { return LS.get('zj.reminder.v1', true) !== false; }
 
-function enqueueRunWith(tl, files, options, outDir) {
+function enqueueRunWith(tl, files, options, outDir, gate = {}) {
   if (!tl) return false;
   const list = uniq((files || []).map(String).filter(Boolean)).slice(0, 1000);
   // 目录里 min=0 的工具（如二维码生成）允许零文件入队；其余工具仍要求至少一个输入。
   if (!list.length && toolMin(tl) > 0) { toast(t('tool.needFile')); return false; }
   const opts = options && typeof options === 'object' ? options : {};
+  // 高风险动作统一在此确认：enqueueRun / retryResultOnce 以及其它入队路径都走这里（复核 R5P-02）。
+  const danger = dangerousRunInfo(tl.id, opts);
+  if (danger && gate.confirmed !== true) {
+    state.enqueueAt = Date.now();
+    confirmModal({
+      title: t(danger.titleKey),
+      body: t(danger.bodyKey),
+      confirmText: t('safety.confirmRun'),
+      danger: true,
+      onConfirm: () => {
+        state.enqueueAt = Date.now();
+        enqueueRunWith(tl, files, options, outDir, { confirmed: true });
+      },
+    });
+    return true;
+  }
   const entry = {
     id: uid('task'), tool: tl.id, files: list, options: opts, outDir: outDir || opts.outDir || '',
     status: 'waiting', current: 0, total: list.length, file: '', stage: '', cancelling: false,
+    confirmed: !danger || gate.confirmed === true,
     createdAt: Date.now(), result: null, userOptions: sanitizeOptionsMap(opts, tl.id),
   };
   state.queue.push(entry);
@@ -3037,7 +3150,13 @@ function retryResultOnce() {
   if (!res) return;
   const info = retryInfoOf(res);
   if (!info.count) { toast(t('tool.needFile')); return; }
-  const enabled = enqueueRunWith(tl, info.files, buildRunOptions(tl, state.tool), state.tool.outDir || '');
+  const retryOpts = buildRunOptions(tl, state.tool);
+  if (dangerousRunInfo(tl.id, retryOpts)) {
+    // 重试同样经过 enqueueRunWith 的确认门禁；等用户确认后才提示“已开始重试”。
+    enqueueRunWith(tl, info.files, retryOpts, state.tool.outDir || '');
+    return;
+  }
+  const enabled = enqueueRunWith(tl, info.files, retryOpts, state.tool.outDir || '');
   if (enabled) toast(t('result.retryStarted', { n: info.files.length }));
 }
 function revealToolResult(toolId) {
@@ -3057,6 +3176,18 @@ async function startNext() {
   if (state.processing) return;
   const entry = state.queue.find((q) => q.status === 'waiting');
   if (!entry) { state.processing = false; state.activeKey = null; updateChrome(); return; }
+  // 队列恢复/历史版本里的高风险任务没有确认标记：执行前必须确认，不能因“点开始下一项”绕过（R5P-02）。
+  const queuedDanger = dangerousRunInfo(entry.tool, entry.options);
+  if (queuedDanger && entry.confirmed !== true) {
+    confirmModal({
+      title: t(queuedDanger.titleKey),
+      body: t(queuedDanger.bodyKey),
+      confirmText: t('safety.confirmRun'),
+      danger: true,
+      onConfirm: () => { entry.confirmed = true; startNext(); },
+    });
+    return;
+  }
   state.processing = true; state.activeKey = entry.id; state.paused = false;
   entry.status = 'running'; entry.startedAt = Date.now(); entry.current = 0; entry.cancelling = false;
   persistQueueNow();
@@ -3576,6 +3707,9 @@ function renderPresetsPage() {
         ${toolIds.map((id) => `<option value="${esc(id)}" ${filter === id ? 'selected' : ''}>${esc(toolName(toolById(id)) || id)}</option>`).join('')}
       </select>
       <span class="small muted">${esc(t('presets.newHint'))}</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-sm" data-act="preset-export" data-testid="preset-export">${esc(t('presets.export'))}</button>
+      <button type="button" class="btn btn-sm" data-act="preset-import" data-testid="preset-import">${esc(t('presets.import'))}</button>
     </div>
     ${!list.length
       ? `<div class="empty" data-testid="presets-empty"><p>${esc(t('presets.empty'))}</p><div class="empty-actions"><button type="button" class="btn btn-sm btn-primary" data-act="goto-tools" data-testid="presets-empty-action">${esc(t('presets.emptyAction'))}</button></div></div>`
@@ -3623,6 +3757,58 @@ async function deletePreset(id, stayOnTool) {
     }
     toast(t('presets.deleted'));
     scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function exportPresets() {
+  try {
+    const r = await call('preset-export');
+    if (!r || r.canceled) return; // 取消时静默
+    toast(t('presets.exported', { n: Number(r.count) || 0 }));
+  } catch (err) { toast(errMsg(err)); }
+}
+
+/** 把核心返回的 rejected.reason 映射到当前语言文案（序号用原文件里的 1 基条目号）。 */
+function importSkipReasonText(item) {
+  const no = (Number(item && item.index) || 0) + 1;
+  const map = {
+    'not-object': 'notObject',
+    'missing-name': 'missingName',
+    'unknown-tool': 'unknownTool',
+    'bad-options': 'badOptions',
+    limit: 'limit',
+  };
+  const key = 'presets.importSkip.' + (map[item && item.reason] || 'generic');
+  return t(key, { n: no });
+}
+
+/** 被跳过的条目用模态逐条展示原因，不让警告悄悄消失。 */
+function showImportReport(rejected) {
+  if (!Array.isArray(rejected) || !rejected.length) return;
+  const MAX_SHOWN = 50;
+  const shown = rejected.slice(0, MAX_SHOWN).map((it) => `<li>${esc(importSkipReasonText(it))}</li>`).join('');
+  const more = rejected.length > MAX_SHOWN ? `<li class="small muted">${esc(t('presets.importSkipMore', { n: rejected.length - MAX_SHOWN }))}</li>` : '';
+  openModal({
+    title: t('presets.importWarningsTitle', { n: rejected.length }),
+    body: `<p>${esc(t('presets.importWarningsDesc'))}</p><ul class="output-list">${shown}${more}</ul>`,
+    actions: [{ label: t('common.close'), cls: 'btn-primary', id: 'preset-import-report-close', onClick: () => closeModal() }],
+  });
+}
+
+async function importPresets() {
+  try {
+    const r = await call('preset-import');
+    if (!r || r.canceled) return; // 取消时静默
+    state.presets = Array.isArray(r.presets) ? r.presets : state.presets;
+    prunePresetMeta();
+    savePresetMeta();
+    const imported = Array.isArray(r.imported) ? r.imported.length : 0;
+    const skipped = Number(r.skipped) || 0;
+    toast(skipped > 0
+      ? t('presets.importResult', { n: imported, m: skipped })
+      : t('presets.imported', { n: imported }));
+    scheduleRender();
+    showImportReport(r.rejected);
   } catch (err) { toast(errMsg(err)); }
 }
 
@@ -4671,6 +4857,8 @@ async function onAction(act, el, e) {
     case 'preset-pin': togglePresetPin(ds.id); break;
     case 'preset-delete': await deletePreset(ds.id, false); break;
     case 'preset-delete-tool': await deletePreset(ds.id, true); break;
+    case 'preset-export': await exportPresets(); break;
+    case 'preset-import': await importPresets(); break;
     case 'history-open': openHistoryDetail(ds.id); break;
     case 'history-delete': await deleteHistoryItem(ds.id); break;
     case 'history-clear': await clearHistoryAll(); break;

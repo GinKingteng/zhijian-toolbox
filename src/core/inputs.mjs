@@ -9,9 +9,33 @@ export const MAX_DEPTH = 6;
 export const OUTPUT_FOLDERS = { zh: '指间轻转输出', en: 'Zhijian Qingzhuan Output' };
 const SKIP_DIRS = new Set(['node_modules', OUTPUT_FOLDERS.zh, OUTPUT_FOLDERS.en, '纸间输出', 'Zhijian Output']);
 
+/** 可选取消：opts.signal（AbortSignal）或 opts.isCancelled()。复用既有 CANCELLED 码（渲染层已有本地化）。 */
+function checkCancelled(opts) {
+  if (!opts) return;
+  let cancelled = false;
+  if (opts.signal && opts.signal.aborted) cancelled = true;
+  else if (typeof opts.isCancelled === 'function') {
+    try { cancelled = Boolean(opts.isCancelled()); } catch { cancelled = false; }
+  }
+  if (cancelled) throw new UserError('CANCELLED', '已取消');
+}
+
+/** stat 失败 → 用户可懂的错误：不存在仍是 FILE_NOT_FOUND；无权限/路径过长等访问类用已有 FILE_ACCESS 码。 */
+function statInputOrThrow(p) {
+  return fsp.stat(p).catch((err) => {
+    const code = err && err.code;
+    const name = path.basename(String(p));
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new UserError('FILE_NOT_FOUND', `文件不存在：${name}`);
+    if (code === 'EACCES' || code === 'EPERM') throw new UserError('FILE_ACCESS', `没有权限访问：${name}（${code}）`);
+    if (code === 'ENAMETOOLONG') throw new UserError('FILE_ACCESS', `路径过长，无法访问：${name}`);
+    throw new UserError('FILE_ACCESS', `无法访问：${name}（${code || (err && err.message) || '未知错误'}）`);
+  });
+}
+
 /**
  * 递归收集文件夹里符合条件的文件（按名称自然排序，跳过隐藏项、node_modules 与输出文件夹）。
  * 不静默截断：超过 maxFiles 时 truncated=true，由调用方报 TOO_MANY_FILES。
+ * 可选 opts.signal / opts.isCancelled 取消（抛 CANCELLED）；用户直接选中的顶层目录无权限读取时抛 FILE_ACCESS。
  */
 export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
   const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : MAX_FILES;
@@ -22,11 +46,22 @@ export async function scanDir(dir, wantImages, wantPdfs, opts = {}) {
   let truncated = false;
 
   async function walk(d, depth) {
+    checkCancelled(opts);
     if (truncated || depth > maxDepth) return;
     let entries;
-    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    try {
+      entries = await fsp.readdir(d, { withFileTypes: true });
+    } catch (err) {
+      const code = err && err.code;
+      // 顶层（用户明确选中的目录）无权限不能静默当成空目录；子目录无权限仍跳过，不拖垮整批。
+      if (depth === 0 && (code === 'EACCES' || code === 'EPERM')) {
+        throw new UserError('FILE_ACCESS', `没有权限读取文件夹：${path.basename(d)}（${code}）`);
+      }
+      return;
+    }
     entries.sort((a, b) => naturalCompare(a.name, b.name));
     for (const ent of entries) {
+      checkCancelled(opts);
       if (ent.name.startsWith('.')) continue;
       const p = path.join(d, ent.name);
       if (ent.isDirectory()) {
@@ -61,11 +96,13 @@ export async function expandInputs(files, wantImages, wantPdfs, opts = {}) {
     out.push(p);
   };
   for (const raw of list) {
+    checkCancelled(opts);
     const p = path.resolve(raw);
-    let st;
-    try { st = await fsp.stat(p); } catch { throw new UserError('FILE_NOT_FOUND', `文件不存在：${path.basename(p)}`); }
+    const st = await statInputOrThrow(p);
     if (st.isDirectory()) {
-      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, { maxFiles, officeExts, wantAll });
+      const { files: found, truncated } = await scanDir(p, wantImages, wantPdfs, {
+        maxFiles, officeExts, wantAll, signal: opts.signal, isCancelled: opts.isCancelled, maxDepth: opts.maxDepth,
+      });
       if (truncated) throw new UserError('TOO_MANY_FILES', `一次最多处理 ${maxFiles} 个文件，请分批`);
       for (const f of found) add(f);
     } else if (st.isFile()) {

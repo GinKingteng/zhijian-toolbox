@@ -81,7 +81,13 @@ test('normalizeResult：failed 取计数与 ok:false 条目数的较大值；无
   assert.equal(r3.outputs.length, 0);
   assert.equal(statusOf(r3), 'failed');
   const r4 = normalizeResult(null);
-  assert.deepEqual(r4, { outputs: [], failed: 0, notes: [] });
+  // normalizeResult 新增 warnings/skipped/summary 字段：原三字段语义不变，全等断言改为逐字段断言并覆盖新增字段。
+  assert.deepEqual(r4.outputs, []);
+  assert.equal(r4.failed, 0);
+  assert.deepEqual(r4.notes, []);
+  assert.deepEqual(r4.warnings, []);
+  assert.equal(r4.skipped, 0);
+  assert.deepEqual(r4.summary, { total: 0, succeeded: 0, failed: 0, skipped: 0, warnings: 0 });
 });
 
 test('buildHistoryRecord：含任务元信息、产物、inputFiles 与脱敏 options；不含密码', () => {

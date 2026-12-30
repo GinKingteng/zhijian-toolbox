@@ -166,7 +166,7 @@ function embeddedFontsOf(doc) {
  *   跳过缺字或无法嵌入（如 TTC）的候选；全都不覆盖时抛 UserError('FONT_GLYPH_MISSING') 并列出缺失字符，
  *   绝不返回一个会印成方框的字体。
  */
-async function embedUnicodeFont(doc, text) {
+export async function embedUnicodeFont(doc, text) {
   const candidates = await getCjkFontFiles();
   if (!candidates.length) return null;
   let registered = false;
@@ -215,7 +215,7 @@ const WINANSI_EXTRA = new Set([
   0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x017e,
   0x0178,
 ]);
-function needsUnicodeFont(text) {
+export function needsUnicodeFont(text) {
   const s = String(text == null ? '' : text);
   for (const ch of s) {
     const cp = ch.codePointAt(0);
@@ -1679,7 +1679,7 @@ export async function watermarkPdf(file, opts = {}) {
 /* 9. P13 加页码                                                       */
 /* ------------------------------------------------------------------ */
 
-function formatPageLabel(format, n, total) {
+export function formatPageLabel(format, n, total) {
   const f = String(format || 'n');
   if (f === 'n') return String(n);
   if (f === 'n/N') return `${n}/${total}`;

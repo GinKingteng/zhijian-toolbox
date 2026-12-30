@@ -56,11 +56,22 @@ export function normalizeOptions(toolId, rawOptions) {
 }
 
 /**
- * 把任意有 output/outputs/items/files/images 结构的结果归一为 {outputs, failed, notes}。
+ * 把任意有 output/outputs/items/files/images 结构的结果归一为
+ * {outputs, failed, notes, warnings, skipped, summary}。
  * - outputs 只收真实成功产物：items/files/images 里 ok:false 的项即使带 output（如失败目标）也不收；
  *   ok 缺省视为成功（兼容旧项，ok !== false 即收）。
  * - failed 只统计 ok:false 且 skipped !== true 的项：{ ok:false, skipped:true } 是「跳过」（如证件照内容去重），
  *   不算失败；显式 failed/failedCount 计数仍取较大值。
+ * - warnings 只保留 r.warnings 的原始条目（字符串/对象，过滤 null 与空字符串）；
+ *   notes 仍是 warnings + notes 的合并（原有语义，向后兼容）。
+ * - summary = {total, succeeded, failed, skipped, warnings} 供界面统一展示：
+ *   1) 优先取 items/files/images 中「第一个非空数组」，只统计这一个数组（不把同一批结果在多个字段重复计）：
+ *      skipped:true 计跳过；否则 ok:false 计失败；其余（含 ok 缺省、字符串项）计成功，total = 数组长度。
+ *   2) 没有可用数组时回退：failed 用上面归一后的 failed（含显式计数），skipped 取 r.skipped（数字或数组长度），
+ *      total 取 r.total / r.count（非负有限数）与 failed+skipped 的较大值；两者都没有时
+ *      total = outputs.length + failed + skipped。succeeded = total - failed - skipped（≥0），
+ *      保证 total = succeeded + failed + skipped。total 是「处理项数」，不是产物文件数（一个输入产多个文件时按处理项记）。
+ * - skipped 是 summary.skipped 的顶层等价字段（新增），方便只读顶层计数的调用方。
  */
 export function normalizeResult(result) {
   const r = result && typeof result === 'object' ? result : {};
@@ -78,7 +89,7 @@ export function normalizeResult(result) {
   for (const key of ['items', 'files', 'images']) {
     if (!Array.isArray(r[key])) continue;
     for (const it of r[key]) {
-      if (it && typeof it === 'object' && it.ok !== false) add(it.output);
+      if (it && typeof it === 'object' && it.ok !== false && it.skipped !== true) add(it.output);
     }
   }
   let itemFailures = 0;
@@ -91,6 +102,14 @@ export function normalizeResult(result) {
   const numeric = [r.failed, r.failedCount, r.failed_count]
     .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0);
   const failed = Math.max(itemFailures, ...numeric);
+  const warnings = [];
+  if (Array.isArray(r.warnings)) {
+    for (const w of r.warnings) {
+      if (w === null || w === undefined) continue;
+      if (typeof w === 'string') { if (w.trim()) warnings.push(w); }
+      else if (typeof w === 'object') warnings.push(w);
+    }
+  }
   const notes = [];
   for (const key of ['warnings', 'notes']) {
     if (!Array.isArray(r[key])) continue;
@@ -100,7 +119,45 @@ export function normalizeResult(result) {
       else if (typeof n === 'object') notes.push(n);
     }
   }
-  return { outputs, failed, notes };
+  // summary：优先第一个非空数组；没有可用数组时用 total/count/outputs.length/failed 一致回退。
+  const nonNegInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+  let summary;
+  let arrayKey = '';
+  for (const key of ['items', 'files', 'images']) {
+    if (Array.isArray(r[key]) && r[key].length > 0) { arrayKey = key; break; }
+  }
+  if (arrayKey) {
+    const arr = r[arrayKey];
+    let arrSucceeded = 0; let arrFailed = 0; let arrSkipped = 0;
+    for (const it of arr) {
+      const obj = it && typeof it === 'object';
+      if (obj && it.skipped === true) arrSkipped += 1;
+      else if (obj && it.ok === false) arrFailed += 1;
+      else arrSucceeded += 1;
+    }
+    // 有些工具（如二维码批量）顶层还有 total/skipped：items 只列成功项、跳过项不列在 items 里。
+    // 必须尊重顶层计数，否则界面会把「3 条中跳过 1 条」显示成「2 条全部成功」（复核 R5P-03）。
+    let topSkipped = 0;
+    if (typeof r.skipped === 'number' && Number.isFinite(r.skipped) && r.skipped >= 0) topSkipped = Math.floor(r.skipped);
+    else if (Array.isArray(r.skipped)) topSkipped = r.skipped.length;
+    const explicitTotal = [r.total, r.count].map(nonNegInt).find((n) => n !== null);
+    const extraBeyondArray = explicitTotal !== undefined ? Math.max(0, explicitTotal - arr.length) : 0;
+    const skipped = Math.max(arrSkipped, topSkipped, extraBeyondArray);
+    // summary 的失败数只按第一个数组（与成功/跳过同口径）；顶层 failed 仍保留为跨数组汇总计数。
+    const total = Math.max(arr.length, explicitTotal !== undefined ? explicitTotal : 0, arrSucceeded + arrFailed + skipped);
+    const succeeded = Math.max(0, total - arrFailed - skipped);
+    summary = { total, succeeded, failed: arrFailed, skipped, warnings: warnings.length };
+  } else {
+    let skipped = 0;
+    if (typeof r.skipped === 'number' && Number.isFinite(r.skipped) && r.skipped >= 0) skipped = Math.floor(r.skipped);
+    else if (Array.isArray(r.skipped)) skipped = r.skipped.length;
+    const explicitTotal = [r.total, r.count].map(nonNegInt).find((n) => n !== null);
+    const minTotal = failed + skipped;
+    const total = explicitTotal !== undefined ? Math.max(explicitTotal, minTotal) : outputs.length + minTotal;
+    const succeeded = Math.max(0, total - failed - skipped);
+    summary = { total, succeeded, failed, skipped, warnings: warnings.length };
+  }
+  return { outputs, failed, notes, warnings, skipped: summary.skipped, summary };
 }
 
 /** 失败/部分失败原因（不进历史 options，只留文案）。 */

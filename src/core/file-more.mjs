@@ -39,6 +39,11 @@ export const UNZIP_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 export const UNZIP_MAX_RATIO = 100;
 /** 压缩比检查的未压缩总量门槛：小于 10 MB 的高压缩比（文本/空白文件）属正常，不判炸弹。 */
 const UNZIP_RATIO_MIN_BYTES = 10 * 1024 * 1024;
+/**
+ * ZIP 打包内存提示阈值：256 MB。zipPack 把输入文件全部读进内存、由 JSZip 在内存中生成压缩包，
+ * 输入合计达到该值时在结果 warnings 中明确提示（不拒绝任务，普通打包照常进行）。
+ */
+export const ZIP_PACK_MEMORY_WARN_BYTES = 256 * 1024 * 1024;
 /** 流式 SHA-256 的分块大小。 */
 const HASH_CHUNK = 1024 * 1024;
 const UTF8_DECODER = new TextDecoder('utf-8');
@@ -138,6 +143,24 @@ function availableTarget(dir, filename, reserved) {
 function formatDateTime(d) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/**
+ * 判断 zipPack 是否需要“内存占用提示”（纯函数，便于单测，不读盘不抛错）。
+ * @param {number} totalBytes 实际读入内存的输入字节总数
+ * @param {number} entryCount 打入包的文件条目数（只用于提示文案）
+ * @param {number} [threshold] 阈值，默认 ZIP_PACK_MEMORY_WARN_BYTES（256 MB）；达到（>=）即提示
+ * @returns {string} 需要提示时返回含输入总量的警告文案；未达到返回空字符串
+ */
+export function zipPackMemoryWarning(totalBytes, entryCount, threshold = ZIP_PACK_MEMORY_WARN_BYTES) {
+  const total = Number(totalBytes);
+  const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+  const limit = Number.isFinite(Number(threshold)) && Number(threshold) > 0
+    ? Number(threshold)
+    : ZIP_PACK_MEMORY_WARN_BYTES;
+  if (safeTotal < limit) return '';
+  const count = Number.isFinite(Number(entryCount)) && Number(entryCount) > 0 ? Math.floor(Number(entryCount)) : 0;
+  return `ZIP 打包在内存中完成，输入合计约 ${formatSize(safeTotal)}（${count} 个文件），可能占用大量内存`;
 }
 
 function formatSize(n) {
@@ -444,6 +467,7 @@ export async function zipPack(paths, opts = {}) {
     }
   }
 
+  let readBytes = 0;
   for (let i = 0; i < collected.length; i += 1) {
     checkCancelled(opts);
     const item = collected[i];
@@ -454,11 +478,20 @@ export async function zipPack(paths, opts = {}) {
       warnings.push(`无法读取文件，已跳过：${path.basename(item.abs)}（${(err && err.code) || (err && err.message)}）`);
       continue;
     }
+    readBytes += data.length;
     const entryName = uniqueEntryName(item.entryName);
     zip.file(entryName, data);
     entries.push(entryName);
     progress({ current: i + 1, total: collected.length, file: item.abs, stage: 'zip-pack' });
   }
+
+  // 内存占用提示：输入合计达到阈值（默认 256 MB）时明确告知，不拒绝任务。
+  // 阈值可用 opts.memoryWarnBytes 覆盖（测试/高级用法，与解压的 maxTotalBytes/maxRatio 覆盖风格一致）。
+  const memoryWarnBytes = Number.isFinite(Number(opts.memoryWarnBytes)) && Number(opts.memoryWarnBytes) > 0
+    ? Number(opts.memoryWarnBytes)
+    : ZIP_PACK_MEMORY_WARN_BYTES;
+  const memoryWarning = zipPackMemoryWarning(readBytes, entries.length, memoryWarnBytes);
+  if (memoryWarning) warnings.push(memoryWarning);
 
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   try {

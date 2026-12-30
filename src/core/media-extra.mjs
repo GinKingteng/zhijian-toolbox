@@ -1935,7 +1935,7 @@ export async function batchRenameFiles(files, opts = {}) {
   const inPlace = opts.inPlace === true;
   const cleanSpaces = toBool(opts.cleanSpaces);
   const conflictPolicy = opts.conflictPolicy === undefined || opts.conflictPolicy === null || String(opts.conflictPolicy).trim() === ''
-    ? 'skip'
+    ? 'suffix' // 与目录/main 的默认一致：重名自动加序号，不覆盖（复核 R5B-02）
     : String(opts.conflictPolicy).trim().toLowerCase();
   if (conflictPolicy !== 'skip' && conflictPolicy !== 'suffix') {
     throw new UserError('INVALID_CONFLICT_POLICY', `冲突处理方式只支持 skip（跳过）或 suffix（追加序号）：${opts.conflictPolicy}`);

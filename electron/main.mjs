@@ -26,7 +26,7 @@ import { loadSettingsFrom, saveSettingsTo, DEFAULT_SETTINGS, usageAllowed } from
 import { checkUpdate } from '../src/core/update.mjs';
 import { createUsage } from '../src/core/usage.mjs';
 import { createHistory, HISTORY_MAX } from '../src/core/history.mjs';
-import { createPresets } from '../src/core/presets.mjs';
+import { createPresets, PRESET_IMPORT_MAX_BYTES } from '../src/core/presets.mjs';
 import { installOfficeComponent, officeExecutableIn } from '../src/core/component-install.mjs';
 import { TOOLS, CATEGORIES, TOOL_MAP } from '../src/core/tool-catalog.mjs';
 import { resolveTitlebarTone, titleBarOverlayForTone, windowChromeOptions, shouldInstallAppMenu } from '../src/core/window-chrome.mjs';
@@ -361,6 +361,8 @@ async function expandFilesForKind(kind, rawPaths, opts = {}) {
     officeExts: spec.officeExts,
     wantAll: spec.wantAll === true,
     maxFiles: MAX_FILES,
+    signal: opts.signal,
+    isCancelled: opts.isCancelled,
   });
 }
 
@@ -440,7 +442,12 @@ async function callCore(toolId, files, o, ctx) {
       const orientation = ['portrait', 'landscape'].includes(o.orientation) ? o.orientation : 'auto';
       const marginMm = numOr(o.marginMm, 0, 0, 40);
       const quality = Math.round(numOr(o.quality, 86, 40, 100));
-      return imagesToPdf(files, { ...base, filename, pageSize, orientation, marginMm, quality, perPage: String(o.perPage || '1'), pageNumbers: o.pageNumbers === true });
+      return imagesToPdf(files, {
+        ...base, filename, pageSize, orientation, marginMm, quality,
+        perPage: String(o.perPage || '1'), pageNumbers: o.pageNumbers === true,
+        // 页码格式白名单透传（目录与核心实现由开发包 E 补齐）；非法/缺省回退 n。
+        pageNumberFormat: ['n', 'n/N', 'zh', 'zhN', 'en'].includes(o.pageNumberFormat) ? o.pageNumberFormat : 'n',
+      });
     }
     case 'image-info':
       return need(mediaExtra, 'readImageInfo', '照片信息')(files, { ...base, stripMetadata: o.stripMetadata === true });
@@ -739,7 +746,12 @@ async function runTool(payload, runState) {
   const allowEmpty = toolId === 'qr-code' && (options.action || 'generate') === 'generate';
   if (!rawFiles.length && !allowEmpty) throw new UserError('NO_FILES', '请先选择或拖入文件');
   // zip-tool 需要保留目录结构（打包文件夹），不展开成文件列表。
-  let files = toolId === 'zip-tool' ? rawFiles.slice() : await expandFilesForKind(tool.kind, rawFiles, { allowEmpty });
+  let files = toolId === 'zip-tool' ? rawFiles.slice() : await expandFilesForKind(tool.kind, rawFiles, {
+    allowEmpty,
+    // 展开大目录时也能被任务的取消按钮中断（核心 expandInputs/scanDir 已支持 signal/isCancelled）。
+    signal: runState.controller ? runState.controller.signal : undefined,
+    isCancelled: () => Boolean(runState.cancelled || runState.cancelHit),
+  });
   if (tool.multiple === false) files = files.slice(0, 1);
   if (toolId === 'pdf-merge' && files.length < 2) throw new UserError('NEED_TWO', '合并至少需要 2 个 PDF 文件');
 
@@ -765,6 +777,11 @@ async function runTool(payload, runState) {
   let result;
   try {
     result = await callCore(toolId, files, options, ctx);
+    // 批量重命名预览：计划改名目标还没产生，不能进入 outputs（复核 R5P-12）。
+    if (toolId === 'batch-rename' && result && result.dryRun === true) {
+      result.preview = true;
+      result.items = (Array.isArray(result.items) ? result.items : []).map((it) => (it && typeof it === 'object' ? { ...it, planned: it.output, output: undefined } : it));
+    }
     // 按规则归类：预览模式（默认）不能把“计划落点”当成已产生的输出，改成一条可读的预览摘要。
     if (toolId === 'file-organize' && result && result.dryRun === true) {
       const plan = Array.isArray(result.plan) ? result.plan : [];
@@ -810,7 +827,7 @@ async function runTool(payload, runState) {
     throw err;
   }
 
-  let { outputs, failed, notes } = normalizeResult(result);
+  let { outputs, failed, notes, warnings, summary } = normalizeResult(result);
   // 全局输出命名模板（设置里可关；空=不改名）。改名失败只记提示，不丢已有输出。
   const tpl = settings && typeof settings.outputNameTemplate === 'string' ? settings.outputNameTemplate.trim() : '';
   if (tpl && outputs.length > 0) {
@@ -875,7 +892,7 @@ async function runTool(payload, runState) {
   }
   const resultObj = result && typeof result === 'object' ? result : {};
   return {
-    ok: true, tool: toolId, outDir, files, total, failed, outputs, result: resultObj, historyItem: hist, notes, status,
+    ok: true, tool: toolId, outDir, files, total, failed, outputs, result: resultObj, historyItem: hist, notes, status, warnings, summary,
   };
 }
 
@@ -1208,6 +1225,40 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       if (!presets) return { ok: true, data: [] };
       const list = presets.remove(typeof p.id === 'string' ? p.id : '');
       return { ok: true, data: list };
+    }
+    if (action === 'preset-export') {
+      if (!presets) throw new UserError('NOT_READY', '预设还没有准备好，请稍后再试');
+      const text = presets.exportJson();
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const r = await dialog.showSaveDialog(mainWindow || undefined, {
+        title: '导出预设', buttonLabel: '导出',
+        defaultPath: path.join(documentsDir(), `zhijian-presets-${stamp}.json`),
+        filters: [{ name: 'JSON 预设文件', extensions: ['json'] }],
+      });
+      if (r.canceled || !r.filePath) return { ok: true, data: { canceled: true } };
+      const file = path.resolve(r.filePath);
+      await fsp.writeFile(file, text, 'utf8');
+      let count = 0;
+      try { count = JSON.parse(text).presets.length; } catch {}
+      return { ok: true, data: { canceled: false, path: file, count } };
+    }
+    if (action === 'preset-import') {
+      if (!presets) throw new UserError('NOT_READY', '预设还没有准备好，请稍后再试');
+      const r = await dialog.showOpenDialog(mainWindow || undefined, {
+        title: '导入预设', buttonLabel: '导入', properties: ['openFile'],
+        filters: [{ name: 'JSON 预设文件', extensions: ['json'] }],
+      });
+      const file = r && !r.canceled && Array.isArray(r.filePaths) ? r.filePaths[0] : '';
+      if (!file) return { ok: true, data: { canceled: true } };
+      // 先看文件大小再决定是否读取，避免把超大 JSON 读进内存。
+      const st = await fsp.stat(file);
+      if (st.size > PRESET_IMPORT_MAX_BYTES) {
+        throw new UserError('PRESET_IMPORT_INVALID', `预设文件太大（超过 ${Math.round(PRESET_IMPORT_MAX_BYTES / 1048576)} MB），无法导入。请选择由「指间轻转」导出的预设文件。`);
+      }
+      const text = await fsp.readFile(file, 'utf8');
+      const result = presets.importJson(text);
+      return { ok: true, data: { canceled: false, ...result } };
     }
 
     if (action === 'html-load') {

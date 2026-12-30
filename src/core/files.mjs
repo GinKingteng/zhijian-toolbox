@@ -29,11 +29,16 @@ export function ensureDir(dir) {
   return dir;
 }
 
-// 单个文件名（不含目录、不含后面追加的扩展名和 -2 后缀）保留的最大 UTF-8 字节数。
+// 单个文件名主体保留的最大 UTF-8 字节数（含扩展名，不含外部另加的 -2 序号）。
 // APFS/ext4 限制 255 字节，Windows 限制 255 个 UTF-16 单元且整条路径 260 字符，
-// 留出后缀与扩展名的空间，避免中文长文件名在 writeFile 时才失败。
+// 150 字节给扩展名（最长保留 16 字节）与 uniquePath 的 -2/-3/-1000 序号留出余量，
+// 避免中文/emoji 长文件名在 writeFile 时才失败。
 const MAX_NAME_BYTES = 150;
-const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+// 超过这个字节数的“扩展名”不单独保留，避免把超长尾串当作扩展名而把主体截没。
+const MAX_KEEP_EXT_BYTES = 16;
+// Windows 保留设备名：CON/PRN/AUX/NUL/COM1-9/LPT1-9，大小写不敏感；
+// 带扩展名（CON.txt、NUL.tar.gz）或设备名后跟空格/点（"CON .txt"）同样被 Windows 拒绝。
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(?:[ .].*)?$/i;
 
 function truncateBytes(text, maxBytes) {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
@@ -48,16 +53,40 @@ function truncateBytes(text, maxBytes) {
   return out.replace(/[. ]+$/g, '');
 }
 
+/** 超长时截断主体、保留末尾扩展名（如 .pdf / .gz），不切在多字节字符中间。 */
+function truncatePreservingExt(text) {
+  if (Buffer.byteLength(text, 'utf8') <= MAX_NAME_BYTES) return text;
+  let stem = text;
+  let ext = '';
+  const dot = text.lastIndexOf('.');
+  if (dot > 0) {
+    const tail = text.slice(dot);
+    const tailBytes = Buffer.byteLength(tail, 'utf8');
+    // 开头的点不算；点后（扩展名主体）不能含空格或点（"a.tar.gz" 只保留最后的 ".gz"）
+    if (tailBytes > 1 && tailBytes <= MAX_KEEP_EXT_BYTES && !/[ .]/.test(tail.slice(1))) {
+      stem = text.slice(0, dot);
+      ext = tail;
+    }
+  }
+  const budget = MAX_NAME_BYTES - Buffer.byteLength(ext, 'utf8');
+  const cut = truncateBytes(stem, budget).trim().replace(/[. ]+$/g, '');
+  return (cut || 'file') + ext;
+}
+
 export function safeName(name, fallback = 'file') {
   let cleaned = String(name || '')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    // Windows 非法字符 + 控制字符（C0、DEL、C1；\t 等也在这里清成安全字符）
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/g, '');
-  cleaned = truncateBytes(cleaned, MAX_NAME_BYTES).trim().replace(/[. ]+$/g, '');
+  cleaned = truncatePreservingExt(cleaned).trim().replace(/[. ]+$/g, '');
   if (!cleaned) return fallback;
-  // Windows 保留设备名（CON、NUL、COM1…，带扩展名也算）无法作为文件名创建。
-  if (WINDOWS_RESERVED.test(cleaned)) cleaned = '_' + cleaned;
+  // Windows 保留设备名（CON、NUL、COM1…，带扩展名或 "CON .txt" 变体也算）无法作为文件名创建。
+  if (WINDOWS_RESERVED.test(cleaned)) {
+    // 加前缀后按同一字节上限再截断（主体变短，扩展名仍保留）。
+    cleaned = truncatePreservingExt('_' + cleaned);
+  }
   return cleaned;
 }
 
@@ -98,8 +127,12 @@ export async function assertFile(file) {
   let st;
   try {
     st = await fsp.stat(file);
-  } catch {
-    throw new UserError('FILE_NOT_FOUND', `找不到文件：${file}`);
+  } catch (err) {
+    const code = err && err.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new UserError('FILE_NOT_FOUND', `找不到文件：${file}`);
+    if (code === 'EACCES' || code === 'EPERM') throw new UserError('FILE_ACCESS', `没有权限读取：${path.basename(file)}（${code}）`);
+    if (code === 'ENAMETOOLONG') throw new UserError('FILE_ACCESS', `文件路径过长，无法访问：${path.basename(file)}`);
+    throw new UserError('FILE_ACCESS', `无法访问文件：${path.basename(file)}（${code || (err && err.message) || '未知错误'}）`);
   }
   if (!st.isFile()) throw new UserError('NOT_A_FILE', `不是文件：${file}`);
   return st;

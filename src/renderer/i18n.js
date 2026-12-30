@@ -246,6 +246,19 @@ export const STRINGS = {
   'presets.builtinEmpty': ['这个版本没有内置预设。', 'This version ships with no built-in presets.'],
   'presets.importTitle': ['导入预设', 'Import presets'],
   'presets.importHelp': ['选择之前导出的预设文件（.json）。导入的预设会加进“我的预设”，不会覆盖同名的预设。', 'Choose a preset file exported earlier (.json). Imported presets are added to "My presets"; existing names are kept.'],
+  // 导出/导入预设：取消时界面静默；下面是结果汇总与跳过原因（rejected[].reason → key）。
+  'presets.exportCanceled': ['已取消导出', 'Export canceled'],
+  'presets.importCanceled': ['已取消导入', 'Import canceled'],
+  'presets.importResult': ['已导入 {n} 个预设，跳过 {m} 个', 'Imported {n} preset(s), skipped {m}'],
+  'presets.importWarningsTitle': ['有 {n} 个预设未导入', '{n} preset(s) were not imported'],
+  'presets.importWarningsDesc': ['下面的条目被跳过，其余预设已加入“我的预设”：', 'The entries below were skipped; the rest are now in "My presets":'],
+  'presets.importSkipMore': ['还有 {n} 条未列出', '{n} more not shown'],
+  'presets.importSkip.notObject': ['第 {n} 条不是预设对象', 'Entry {n} isn\'t a preset object'],
+  'presets.importSkip.missingName': ['第 {n} 条缺少预设名称', 'Entry {n} is missing a preset name'],
+  'presets.importSkip.unknownTool': ['第 {n} 条使用了本版本不支持的工具', 'Entry {n} uses a tool this version doesn\'t have'],
+  'presets.importSkip.badOptions': ['第 {n} 条选项格式无效', 'Entry {n} has invalid options'],
+  'presets.importSkip.limit': ['第 {n} 条超出预设数量上限', 'Entry {n} exceeds the preset limit'],
+  'presets.importSkip.generic': ['第 {n} 条未导入', 'Entry {n} was not imported'],
 
   'settings.title': ['设置', 'Settings'],
   'settings.tab.general': ['通用', 'General'],
@@ -1202,6 +1215,10 @@ export const STRINGS = {
   'result.retryStarted': ['已重新加入队列：{n} 个文件', 'Requeued {n} file(s)'],
   'result.failReasonUnknown': ['没有返回具体原因。', 'No reason was provided.'],
   'result.unreachableMin': ['这张图无法压到目标大小；已输出最小可达结果（约 {min}）。', 'This image couldn\'t reach the target size; the smallest achievable result was saved (about {min}).'],
+  'result.summarySuccess': ['成功 {n}', 'Succeeded {n}'],
+  'result.summaryFailed': ['失败 {n}', 'Failed {n}'],
+  'result.summarySkipped': ['跳过 {n}', 'Skipped {n}'],
+  'result.summaryWarnings': ['警告 {n}', 'Warnings {n}'],
 
   // 历史再次处理：文件缺失
   'history.missingFilesTitle': ['有文件找不到了', 'Some files couldn\'t be found'],
@@ -1317,6 +1334,8 @@ export const STRINGS = {
   'err.INVALID_MODE': ['模式选项不对。请重新选择模式。', 'That mode option isn\'t valid. Choose a mode again.'],
   'err.INVALID_TARGET': ['目标设置不对。请检查目标数值或选项。', 'The target setting isn\'t valid. Check the value or option.'],
   'err.BAD_PRESET': ['预设名称或内容不完整。请填写名称后再保存。', 'The preset is missing a name or content. Enter a name and save again.'],
+  'err.PRESET_IMPORT_INVALID': ['这个文件不是有效的预设导出文件，无法导入。', 'This file isn\'t a valid preset export and can\'t be imported.'],
+  'err.PRESET_EXPORT_TOO_LARGE': ['预设内容过大（超过 4 MB），无法导出；请减少预设数量或选项内容后再试。', 'The preset export is too large (over 4 MB); reduce the number of presets or their options and try again.'],
   'err.BAD_FORMAT': ['格式选项不对。请换一种格式。', 'That format isn\'t valid. Choose another format.'],
   'err.OVERWRITE_SOURCE': ['不能直接覆盖原文件。请另存一份，或换一个输出位置。', 'The original file can\'t be overwritten. Save a copy or choose another output location.'],
   'err.NO_TEXT': ['没有找到可提取的文字。可以试试「文字识别」。', 'No text was found to extract. Try "Recognize text" instead.'],
@@ -1560,6 +1579,15 @@ export const STRINGS = {
   'settings.outputNameSaved': ['输出命名模板已保存：{tpl}', 'Output name template saved: {tpl}'],
   'settings.outputNameCleared': ['输出命名模板已关闭（留空）', 'Output name template turned off (blank)'],
   'settings.outputNameUnavailable': ['当前版本不支持输出命名模板，请更新应用。', 'Output name templates aren\'t available in this version. Please update.'],
+
+  // ── 高风险默认安全确认 ──
+  'safety.renameTitle': ['确认原地重命名？', 'Confirm in-place rename?'],
+  'safety.renameBody': ['这会直接修改磁盘上的文件名，撤销仅支持最近一次重命名。确定继续吗？', 'This renames files directly on disk; you can only undo the most recent rename. Continue?'],
+  'safety.organizeTitle': ['确认移动并整理文件？', 'Confirm moving and organizing files?'],
+  'safety.organizeBody': ['文件会被移动到对应的分类文件夹中。确定继续吗？', 'Files will be moved into the matching category folders. Continue?'],
+  'safety.duplicatesTitle': ['确认移动重复文件？', 'Confirm moving duplicate files?'],
+  'safety.duplicatesBody': ['被判定为重复的文件会被移走。确定继续吗？', 'Files detected as duplicates will be moved away. Continue?'],
+  'safety.confirmRun': ['确认执行', 'Run anyway'],
 
   'kind.tables': ['表格文件（.xlsx、.csv、.tsv）', 'Table files (.xlsx, .csv, .tsv)'],
   'kind.texts': ['文本文件（.txt、.md、.csv、.tsv、.json、.log）', 'Text files (.txt, .md, .csv, .tsv, .json, .log)']
