@@ -1845,7 +1845,7 @@ export async function editPdfMetadata(file, opts = {}) {
       message: '源 PDF 受密码或加密保护，本次编辑后的输出未加密；如需继续保护，请对输出重新设置打开密码',
     });
   }
-  const outBytes = await doc.save({ useObjectStreams: true });
+  const outBytes = await doc.save({ useObjectStreams: true, updateMetadata: false });
   const out = uniquePath(outDir, `${fileBase(file)}-metadata`, '.pdf');
   await fsp.writeFile(out, outBytes);
   const metadata = {};

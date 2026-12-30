@@ -665,20 +665,30 @@ export async function fillPdfBatch(templateFile, dataFile, opts = {}) {
           password: opts.password,
         });
         const target = uniquePath(folder, baseName, '.pdf');
-        await fsp.rename(r.output, target);
         const fieldFailures = (Array.isArray(r.items) ? r.items : [])
           .filter((it) => it && it.ok === false)
           .map((it) => ({ field: it.field, code: it.code, error: it.error }));
-        items.push({
-          row: row.rowNumber,
-          name: baseName,
-          ok: true,
-          output: target,
-          filledCount: Number(r.filledCount) || 0,
-          flattened: Boolean(r.flattened),
-          skipped,
-          fieldFailures,
-        });
+        if (fieldFailures.length > 0) {
+          // 有字段没填上（例如生僻字缺字）时，这份 PDF 是不完整的：不落盘、不计成功、计入失败，
+          // 避免“1/38 姓名空白但顶部报成功 38 失败 0”。
+          await fsp.rm(r.output, { force: true }).catch(() => {});
+          const first = fieldFailures[0];
+          const err = new UserError(first.code || 'FILL_FAILED', `第 ${row.rowNumber} 行有字段填写失败：${first.field}（${first.error || first.code}）`);
+          if (!firstError) firstError = err;
+          items.push({ row: row.rowNumber, name: baseName, ok: false, code: first.code || 'FILL_FAILED', error: err.message, skipped, fieldFailures });
+        } else {
+          await fsp.rename(r.output, target);
+          items.push({
+            row: row.rowNumber,
+            name: baseName,
+            ok: true,
+            output: target,
+            filledCount: Number(r.filledCount) || 0,
+            flattened: Boolean(r.flattened),
+            skipped,
+            fieldFailures,
+          });
+        }
       } catch (err) {
         if (err instanceof UserError && err.code === 'CANCELLED') throw err;
         const code = err instanceof UserError ? (err.code || 'FILL_FAILED') : 'FILL_FAILED';

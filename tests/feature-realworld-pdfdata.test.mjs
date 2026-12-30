@@ -329,3 +329,14 @@ test('addPageNumbers：format=zhN 输出「第 N 页 / 共 M 页」，pages=2-3 
   // 越界页码范围仍按现有实现报 INVALID_RANGE。
   await assert.rejects(() => addPageNumbers(src, { outDir: d, pages: '4-5' }), (e) => e.code === 'INVALID_RANGE');
 });
+
+test('editPdfMetadata：设置 Producer/Creator 后保存不被 pdf-lib 覆盖（写回与磁盘读回一致）', async () => {
+  const d = await outDir('metadata-producer');
+  const src = await makeThreePage(path.join(TMP, 'producer-src.pdf'));
+  const r = await editPdfMetadata(src, { outDir: d, producer: 'P1', creator: 'ZJ Creator' });
+  assert.equal(r.ok, true);
+  assert.equal(r.metadata.producer, 'P1');
+  const doc = await cantooLoad(r.output);
+  assert.equal(doc.getProducer(), 'P1', '保存后的 Producer 不应被 pdf-lib 默认元数据覆盖');
+  assert.equal(doc.getCreator(), 'ZJ Creator');
+});
