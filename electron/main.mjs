@@ -1263,10 +1263,11 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
     // P0-4：只读读取 PDF 表单字段（返回锁定形状 { ok, fields, count } 或 { ok:false, error:{code,message} }，不抛到外层）。
     if (action === 'form-fields') {
       const file = typeof p.path === 'string' ? p.path.trim() : '';
-      if (!file) return { ok: false, error: { code: 'BAD_PATH', message: '缺少 PDF 文件路径' } };
-      return need(pdfExtra, 'readPdfFormFields', '读取表单字段')(file, {
+      if (!file) return { ok: true, data: { ok: false, error: { code: 'BAD_PATH', message: '缺少 PDF 文件路径' } } };
+      const r = await need(pdfExtra, 'readPdfFormFields', '读取表单字段')(file, {
         password: typeof p.password === 'string' ? p.password : undefined,
       });
+      return { ok: true, data: r };
     }
 
     if (action === 'stat-paths') {
