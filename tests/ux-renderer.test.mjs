@@ -48,7 +48,8 @@ test('搜索统一：分词 + 同义词 + 别名，转 Word / 转 pdf / 改名 /
 
   for (const q of ['转 pdf', '转pdf']) {
     const zPdf = idsFor(q);
-    assert.deepEqual(zPdf.sort(), ['image-to-pdf', 'office-to-pdf'], `${q} 只应命中图片转 PDF / Office 转 PDF`);
+    // 2026-12-30：新增的 Office 转图片/文本会先经 PDF，按“转 pdf”搜索一并命中；PDF 转 Word/图片不命中。
+    assert.deepEqual(zPdf.sort(), ['image-to-pdf', 'office-to-image', 'office-to-pdf', 'office-to-text'], `${q} 只应命中会“转成 PDF”的工具`);
     assert.equal(has(zPdf, 'pdf-to-word'), false);
     assert.equal(has(zPdf, 'pdf-to-images'), false);
   }
@@ -62,8 +63,11 @@ test('搜索统一：分词 + 同义词 + 别名，转 Word / 转 pdf / 改名 /
   assert.ok(has(table, 'pdf-to-excel'));
   assert.ok(has(table, 'ocr-table'));
   assert.equal(has(table, 'xlsx-compress'), false, 'Excel 压缩不应被"表格"误命中');
-  assert.equal(has(table, 'pdf-to-word'), false);
-  assert.deepEqual(idsFor('合并 PDF'), ['pdf-merge']);
+  assert.ok(has(table, 'pdf-to-word'), 'PDF 转 Word 可把简单表格转成 Word 表格，应命中“表格”');
+  // 新工具描述里出现“合并 PDF”相关字样（书签/工作台说明），因此只断言 pdf-merge 必中且不误伤无关工具
+  const mergedPdf = idsFor('合并 PDF');
+  assert.ok(has(mergedPdf, 'pdf-merge'));
+  assert.equal(has(mergedPdf, 'image-to-pdf'), false);
   const pw = idsFor('密码');
   assert.ok(has(pw, 'pdf-encrypt') && has(pw, 'pdf-remove-password'));
   // 空查询在工具页不做过滤（由调用方决定展示全部），匹配函数返回 true
@@ -105,7 +109,9 @@ test('i18n：每条 zh/en 成对非空，所有 UserError 错误码都有 err.* 
   for (const k of ['kind.tables', 'kind.texts', 'err.XFA_FORM', 'err.ALL_PAGES_SKIPPED', 'err.GENERIC', 'err.CANCELLED']) {
     assert.ok(STRINGS[k], `缺少必需文案 ${k}`);
   }
-  assert.ok(String(STRINGS['wb.allToolsCount'][0]).includes('45') && String(STRINGS['wb.allToolsCount'][1]).includes('45'), '工具总数文案应为 45');
+  // 工具数改为随目录动态传入 {n}（2026-12-30 从 45 增到 57），中英文案都保留占位符或写明 57。
+  const atc = String(STRINGS['wb.allToolsCount'][0]) + '|' + String(STRINGS['wb.allToolsCount'][1]);
+  assert.ok(/\{n\}/.test(atc) || atc.includes('57'), '工具总数文案应动态传 {n} 或写明 57');
 });
 
 test('渲染层源码：密码类选项渲染为掩码输入；隐私脱敏函数覆盖驼峰与嵌套', () => {

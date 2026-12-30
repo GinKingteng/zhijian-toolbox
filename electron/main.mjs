@@ -133,6 +133,17 @@ function resolveOutDir(options, files) {
   return dir;
 }
 
+/** 只读地推算输出目录（用于预览等场景，不创建目录）。与 resolveOutDir 的取值规则一致。 */
+function suggestedOutDir(options, files) {
+  const chosen = expandHome(options && typeof options.outDir === 'string' ? options.outDir : '');
+  const configured = expandHome(settings && typeof settings.outputDir === 'string' ? settings.outputDir : '');
+  if (chosen || configured) return path.resolve(chosen || configured);
+  const first = Array.isArray(files) && typeof files[0] === 'string' ? files[0] : '';
+  const baseDir = first && path.isAbsolute(first) ? path.dirname(first) : '';
+  const folder = resolvedLang() === 'en-US' ? OUTPUT_FOLDERS.en : OUTPUT_FOLDERS.zh;
+  return path.resolve(path.join(baseDir || documentsDir(), folder));
+}
+
 // ───────────────────────────── 组件检测 ─────────────────────────────
 
 function findResource(relPaths) {
@@ -429,7 +440,7 @@ async function callCore(toolId, files, o, ctx) {
       const orientation = ['portrait', 'landscape'].includes(o.orientation) ? o.orientation : 'auto';
       const marginMm = numOr(o.marginMm, 0, 0, 40);
       const quality = Math.round(numOr(o.quality, 86, 40, 100));
-      return imagesToPdf(files, { ...base, filename, pageSize, orientation, marginMm, quality });
+      return imagesToPdf(files, { ...base, filename, pageSize, orientation, marginMm, quality, perPage: String(o.perPage || '1'), pageNumbers: o.pageNumbers === true });
     }
     case 'image-info':
       return need(mediaExtra, 'readImageInfo', '照片信息')(files, { ...base, stripMetadata: o.stripMetadata === true });
@@ -442,10 +453,10 @@ async function callCore(toolId, files, o, ctx) {
       const rawFormat = String(o.format === undefined || o.format === null ? 'png' : o.format).trim().toLowerCase() || 'png';
       const format = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
       const dpi = Math.round(numOr(o.dpi, 150, 72, 600));
-      return pdfToImages(file, { ...base, format, dpi, ranges: String(o.ranges || '') });
+      return pdfToImages(file, { ...base, format, dpi, ranges: String(o.ranges || ''), ...pick('password') });
     }
     case 'pdf-to-word':
-      return pdfToWord(file, { ...base, mode: o.mode === 'editable' ? 'editable' : 'layout' });
+      return pdfToWord(file, { ...base, mode: o.mode === 'editable' ? 'editable' : 'layout', ...pick('password') });
     case 'pdf-to-excel':
       return need(pdfExtra, 'pdfToExcel', 'PDF 转 Excel')(file, { ...o, ...base });
     case 'pdf-to-ppt':
@@ -457,18 +468,18 @@ async function callCore(toolId, files, o, ctx) {
     case 'pdf-merge': {
       if (files.length < 2) throw new UserError('NEED_TWO', '合并至少需要 2 个 PDF 文件');
       const filename = String(o.filename || '合并文档').trim() || '合并文档';
-      return mergePdfs(files, { ...base, filename });
+      return mergePdfs(files, { ...base, filename, ...pick('addBookmarks', 'password') });
     }
     case 'pdf-split': {
-      const mode = ['each', 'every', 'ranges'].includes(o.mode) ? o.mode : 'each';
+      const mode = ['each', 'every', 'ranges', 'bookmarks'].includes(o.mode) ? o.mode : 'each';
       const every = Math.round(numOr(o.every, 2, 1, 10000));
-      return splitPdf(file, { ...base, mode, every, ranges: String(o.ranges || '') });
+      return splitPdf(file, { ...base, mode, every, ranges: String(o.ranges || ''), ...pick('password') });
     }
     case 'pdf-organize':
       return need(pdfExtra, 'organizePdf', '页面整理')(file, { ...o, ...base });
     case 'pdf-compress': {
       const preset = ['light', 'balanced', 'small', 'strong'].includes(o.preset) ? o.preset : 'balanced';
-      return compressPdf(file, { ...base, preset });
+      return compressPdf(file, { ...base, preset, ...pick('targetSize', 'keepTextLayer', 'password') });
     }
     case 'pdf-encrypt': {
       const allowPrinting = o.allowPrinting !== false;
@@ -493,7 +504,7 @@ async function callCore(toolId, files, o, ctx) {
     case 'pdf-metadata':
       return need(pdfExtra, 'editPdfMetadata', '编辑文件信息')(file, { ...o, ...base });
     case 'pdf-repair':
-      return need(pdfExtra, 'repairPdf', '修复 PDF')(file, { ...o, ...base });
+      return need(await import('../src/core/pdf-enhance.mjs'), 'repairPdfEnhanced', '修复 PDF')(file, { ...o, ...base });
     case 'pdf-fill-form':
       return need(pdfExtra, 'fillPdfForm', '填写表单')(file, { ...o, ...base });
     case 'pdf-annotate':
@@ -522,11 +533,11 @@ async function callCore(toolId, files, o, ctx) {
 
     // ── OCR ──
     case 'ocr-recognize':
-      return need(ocrTools, 'recognizeFiles', '文字识别')(files, { ...base, ...pick('format', 'languages', 'dpi', 'pages', 'skipTextPages') });
+      return need(ocrTools, 'recognizeFiles', '文字识别')(files, { ...base, ...pick('format', 'languages', 'dpi', 'pages', 'skipTextPages', 'password') });
     case 'ocr-scan': {
       const map = { pdf: 'searchable-pdf', 'searchable-pdf': 'searchable-pdf', txt: 'txt', text: 'txt', docx: 'docx' };
       const output = map[String(o.format || 'pdf').toLowerCase()] || 'searchable-pdf';
-      return need(ocrTools, 'scanWorkflow', '扫描件工作流')(files, { ...base, ...pick('languages', 'enhance', 'dpi', 'pages', 'skipTextPages'), output });
+      return need(ocrTools, 'scanWorkflow', '扫描件工作流')(files, { ...base, ...pick('languages', 'enhance', 'dpi', 'pages', 'skipTextPages', 'password'), output });
     }
     case 'ocr-table': {
       const recognizeTable = need(ocrTools, 'recognizeTable', '表格识别');
@@ -538,7 +549,7 @@ async function callCore(toolId, files, o, ctx) {
         if (ctx.isCancelled()) throw new UserError('CANCELLED', '已取消');
         const input = files[i];
         const r = await recognizeTable(input, {
-          ...base, ...pick('languages', 'dpi'),
+          ...base, ...pick('languages', 'dpi', 'pages', 'password'),
           onProgress: (info = {}) => onProgress({ ...info, current: i + 1, total: files.length, file: path.basename(input), stage: info.stage || 'ocr-table' }),
         });
         for (const it of (Array.isArray(r.items) ? r.items : [])) {
@@ -569,6 +580,8 @@ async function callCore(toolId, files, o, ctx) {
         conflictPolicy: ['skip', 'suffix'].includes(o.conflictPolicy) ? o.conflictPolicy : 'suffix',
         pattern: typeof o.pattern === 'string' ? o.pattern : undefined,
       };
+      // 明确开启“原地重命名”时，不给核心传默认输出目录，否则会走复制模式。
+      if (o.inPlace === true && !(typeof o.outDir === 'string' && o.outDir.trim())) delete opts.outDir;
       return need(mediaExtra, 'batchRenameFiles', '批量重命名')(files, opts);
     }
 
@@ -593,6 +606,44 @@ async function callCore(toolId, files, o, ctx) {
       return need(fileTools, 'tidyTexts', '文本整理')(files, {
         ...base, ...pick('trim', 'dropEmpty', 'dedupe', 'sort', 'case', 'eol', 'mdTable', 'bom', 'stats'),
       });
+
+    // ── 2026-12-30 核心迭代新增工具（M1/M2/M4）──
+    case 'pdf-to-markdown':
+      return need(await import('../src/core/pdf-markdown.mjs'), 'pdfToMarkdown', 'PDF 转 Markdown')(file, { ...o, ...base });
+    case 'pdf-bookmarks': {
+      const bookmarksMod = await import('../src/core/pdf-bookmarks.mjs');
+      if (o.action === 'edit') return need(bookmarksMod, 'writeBookmarks', '编辑书签')(file, { ...o, ...base });
+      return need(bookmarksMod, 'extractBookmarks', '提取书签')(file, { ...o, ...base });
+    }
+    case 'zip-tool': {
+      const fileMore = await import('../src/core/file-more.mjs');
+      if (o.action === 'unpack') return need(fileMore, 'zipUnpack', '解压 ZIP')(files, { ...o, ...base });
+      return need(fileMore, 'zipPack', '打包 ZIP')(files, { ...o, ...base });
+    }
+    case 'pdf-fill-batch': {
+      const mod = await import('../src/core/pdf-forms-batch.mjs');
+      const pdfFile = files.find((f) => /\.pdf$/i.test(f));
+      const dataFile = files.find((f) => /\.(csv|xlsx|xls)$/i.test(f));
+      if (!pdfFile) throw new UserError('NO_PDF_TEMPLATE', '请把要填写的 PDF 表单模板一起选入');
+      if (!dataFile) throw new UserError('NO_DATA_TABLE', '请把 CSV 或 Excel 数据表一起选入');
+      return need(mod, 'fillPdfBatch', '表单批量填写')(pdfFile, dataFile, { ...o, ...base });
+    }
+    case 'pdf-visual-organize':
+      return need(await import('../src/core/pdf-enhance.mjs'), 'applyPdfPlan', '页面可视化整理')(files, { ...o, ...base });
+    case 'file-duplicates':
+      return need(await import('../src/core/file-more.mjs'), 'findDuplicates', '重复文件查找')(files, { ...o, ...base });
+    case 'qr-code':
+      return need(await import('../src/core/image-extras.mjs'), 'qrCode', '二维码')(files, { ...o, ...base });
+    case 'image-ico':
+      return need(await import('../src/core/image-extras.mjs'), 'makeIcoImages', 'ICO 图标')(files, { ...o, ...base });
+    case 'image-effects':
+      return need(await import('../src/core/image-extras.mjs'), 'applyImageEffects', '圆角与阴影')(files, { ...o, ...base });
+    case 'office-to-image':
+      return need(await import('../src/core/image-extras.mjs'), 'officeToImages', 'Office 转图片')(files, { ...o, ...base });
+    case 'office-to-text':
+      return need(await import('../src/core/image-extras.mjs'), 'officeToTexts', 'Office 转文本')(files, { ...o, ...base });
+    case 'file-organize':
+      return need(await import('../src/core/file-more.mjs'), 'organizeFiles', '按规则归类')(files, { ...o, ...base });
     default:
       throw new UserError('BAD_TOOL', '未知的工具');
   }
@@ -656,14 +707,20 @@ async function runTool(payload, runState) {
   const startedAt = Date.now();
   const rawOptions = payload.options && typeof payload.options === 'object' && !Array.isArray(payload.options) ? payload.options : {};
   const options = normalizeOptions(toolId, rawOptions);
+  // 密码留空视为“未提供”：加密 PDF 明确提示需要输入密码，而不是悄悄用空密码打开。
+  // （核心层显式传 password:'' 时仍可按空密码打开，只有 main 层做这个归一。）
+  if (options.password === '') options.password = undefined;
   // 输出目录：按契约取 options.outDir；同时兼容渲染层把 outDir 放在 payload 顶层的写法。
   if ((typeof options.outDir !== 'string' || !options.outDir.trim()) && typeof payload.outDir === 'string' && payload.outDir.trim()) {
     options.outDir = payload.outDir;
   }
 
   const rawFiles = Array.isArray(payload.files) ? payload.files.filter((x) => typeof x === 'string' && x.trim()) : [];
-  if (!rawFiles.length) throw new UserError('NO_FILES', '请先选择或拖入文件');
-  let files = await expandFilesForKind(tool.kind, rawFiles);
+  // qr-code 生成模式不需要输入文件；其余工具至少一个输入。
+  const allowEmpty = toolId === 'qr-code' && (options.action || 'generate') === 'generate';
+  if (!rawFiles.length && !allowEmpty) throw new UserError('NO_FILES', '请先选择或拖入文件');
+  // zip-tool 需要保留目录结构（打包文件夹），不展开成文件列表。
+  let files = toolId === 'zip-tool' ? rawFiles.slice() : await expandFilesForKind(tool.kind, rawFiles, { allowEmpty });
   if (tool.multiple === false) files = files.slice(0, 1);
   if (toolId === 'pdf-merge' && files.length < 2) throw new UserError('NEED_TWO', '合并至少需要 2 个 PDF 文件');
 
@@ -689,6 +746,16 @@ async function runTool(payload, runState) {
   let result;
   try {
     result = await callCore(toolId, files, options, ctx);
+    // 按规则归类：预览模式（默认）不能把“计划落点”当成已产生的输出，改成一条可读的预览摘要。
+    if (toolId === 'file-organize' && result && result.dryRun === true) {
+      const plan = Array.isArray(result.plan) ? result.plan : [];
+      result.preview = true;
+      result.items = (Array.isArray(result.items) ? result.items : []).map((it) => (it && typeof it === 'object' ? { ...it, planned: it.output, output: undefined } : it));
+      const head = resolvedLang() === 'en-US' ? `Preview only, no files moved (${plan.length}):` : `仅预览，未移动任何文件（${plan.length} 个）：`;
+      const lines = plan.slice(0, 20).map((x) => `${x.from} -> ${x.to}`);
+      if (plan.length > 20) lines.push(resolvedLang() === 'en-US' ? `... and ${plan.length - 20} more` : `……其余 ${plan.length - 20} 个已省略`);
+      result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), head + (lines.length ? '\n' + lines.join('\n') : '')];
+    }
     if (runState.cancelled || runState.cancelHit) {
       runState.cancelHit = true;
       throw cancelledError();
@@ -722,7 +789,31 @@ async function runTool(payload, runState) {
     throw err;
   }
 
-  const { outputs, failed, notes } = normalizeResult(result);
+  let { outputs, failed, notes } = normalizeResult(result);
+  // 全局输出命名模板（设置里可关；空=不改名）。改名失败只记提示，不丢已有输出。
+  const tpl = settings && typeof settings.outputNameTemplate === 'string' ? settings.outputNameTemplate.trim() : '';
+  if (tpl && outputs.length > 0) {
+    try {
+      const naming = await import('../src/core/naming.mjs');
+      const applied = await naming.renameOutputs(outputs, tpl, { toolId, outDir });
+      if (applied && Array.isArray(applied.items)) {
+        const map = new Map();
+        for (const it of applied.items) if (it && it.ok && it.from && it.to) map.set(path.resolve(it.from), it.to);
+        const remap = (p) => (typeof p === 'string' ? (map.get(path.resolve(p)) || p) : p);
+        outputs = outputs.map(remap);
+        if (result && typeof result === 'object') {
+          if (typeof result.output === 'string') result.output = remap(result.output);
+          if (Array.isArray(result.outputs)) result.outputs = result.outputs.map(remap);
+          for (const key of ['items', 'files', 'images']) {
+            if (!Array.isArray(result[key])) continue;
+            for (const it of result[key]) if (it && typeof it === 'object' && typeof it.output === 'string') it.output = remap(it.output);
+          }
+        }
+      }
+    } catch (e) {
+      notes.push({ code: 'NAME_TEMPLATE_FAILED', message: `输出命名模板未生效：${(e && e.message) || e}` });
+    }
+  }
   const status = statusOf({ failed, outputs });
   // 全部失败：只有没有任何成功输出且核心给出了失败计数时才视为彻底失败；抛错也要能写历史。
   if (status === 'failed') {
@@ -737,6 +828,17 @@ async function runTool(payload, runState) {
     const e = new UserError('ALL_FAILED', errorMessage || '处理失败');
     e.historyItem = hist;
     throw e;
+  }
+
+  // 批量重命名（原地）成功后记录映射，供“撤销上一次重命名”使用（只记映射，不删原文件）。
+  if (toolId === 'batch-rename' && result && result.mode === 'in-place' && result.dryRun !== true) {
+    try {
+      const naming = await import('../src/core/naming.mjs');
+      const items = (Array.isArray(result.items) ? result.items : [])
+        .filter((it) => it && it.ok && !it.skipped && typeof it.input === 'string' && typeof it.output === 'string' && path.resolve(it.input) !== path.resolve(it.output))
+        .map((it) => ({ from: it.input, to: it.output }));
+      if (items.length) await naming.recordRenameUndo({ time: Date.now(), mode: 'in-place', items }, { userDataDir: app.getPath('userData') });
+    } catch {}
   }
 
   sendProgress(runState, { taskKey: runState.taskKey, tool: toolId, total, current: total, file: '', stage: 'done' });
@@ -1268,6 +1370,88 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
         password: typeof p.password === 'string' ? p.password : undefined,
       });
       return { ok: true, data: r };
+    }
+
+    // 批量重命名：实时预览（dry-run，不写文件、不写历史）。
+    if (action === 'rename-preview') {
+      const list = Array.isArray(p.files) ? p.files.filter((x) => typeof x === 'string' && x.trim()) : [];
+      if (!list.length) return { ok: true, data: { preview: [] } };
+      const opts = normalizeOptions('batch-rename', p.options && typeof p.options === 'object' ? p.options : {});
+      const callOpts = { ...opts, dryRun: true };
+      if (opts.inPlace === true) delete callOpts.outDir;
+      else callOpts.outDir = suggestedOutDir(opts, list);
+      const r = await need(mediaExtra, 'batchRenameFiles', '预览重命名')(list, callOpts);
+      return { ok: true, data: { preview: Array.isArray(r.preview) ? r.preview : [] } };
+    }
+
+    // 批量重命名：撤销上一次原地重命名（只按映射反向改名，不删文件）。
+    if (action === 'rename-undo') {
+      const naming = await import('../src/core/naming.mjs');
+      const r = await need(naming, 'undoLastRename', '撤销重命名')({ userDataDir: app.getPath('userData') });
+      return { ok: true, data: r };
+    }
+
+    // PDF 页面可视化整理：生成缩略图（只读，不写文件）。
+    if (action === 'pdf-thumbs') {
+      const file = typeof p.path === 'string' ? p.path.trim() : '';
+      if (!file) throw new UserError('NO_FILES', '请先选择 PDF 文件');
+      const mod = await import('../src/core/pdf-enhance.mjs');
+      const r = await need(mod, 'renderPdfThumbs', '生成缩略图')([file], {
+        password: typeof p.password === 'string' ? p.password : undefined,
+      });
+      return { ok: true, data: r };
+    }
+
+    // PDF 修复：逐页可读性检查（只读，不写文件）。
+    if (action === 'pdf-repair-pages') {
+      const file = typeof p.path === 'string' ? p.path.trim() : '';
+      if (!file) throw new UserError('NO_FILES', '请先选择 PDF 文件');
+      const mod = await import('../src/core/pdf-enhance.mjs');
+      const r = await need(mod, 'probePdfPages', '检查 PDF 页面')(file, {
+        password: typeof p.password === 'string' ? p.password : undefined,
+      });
+      return { ok: true, data: r };
+    }
+
+    // OCR 校对：读取识别输出文本 / 保存编辑后的文本。
+    if (action === 'ocr-proof-read') {
+      const file = typeof p.path === 'string' ? p.path.trim() : '';
+      if (!file) throw new UserError('BAD_PATH', '缺少文件路径');
+      const r = await need(ocrTools, 'readOcrProof', '读取识别文本')(file);
+      return { ok: true, data: r };
+    }
+    if (action === 'ocr-proof-save') {
+      const file = typeof p.path === 'string' ? p.path.trim() : '';
+      if (!file) throw new UserError('BAD_PATH', '缺少文件路径');
+      const text = typeof p.text === 'string' ? p.text : '';
+      const r = await need(ocrTools, 'saveOcrProof', '保存校对文本')(file, text);
+      return { ok: true, data: r };
+    }
+
+    // 多步处理：用当前步骤对第一张图片试跑一次，返回预览图 dataURL（临时目录，随后清理，不写历史）。
+    if (action === 'pipeline-preview') {
+      const list = Array.isArray(p.files) ? p.files.filter((x) => typeof x === 'string' && x.trim()) : [];
+      const first = list[0] || '';
+      if (!first) throw new UserError('NO_FILES', '请先选择图片');
+      const o = p.options && typeof p.options === 'object' ? p.options : {};
+      const tmpRoot = app.getPath('temp');
+      const tmpDir = await fsp.mkdtemp(path.join(tmpRoot, 'zj-pipeline-preview-'));
+      try {
+        const r = await need(mediaExtra, 'multiStepImages', '预览多步处理')([first], {
+          outDir: tmpDir,
+          steps: o.steps,
+          format: o.format,
+          quality: o.quality,
+        });
+        const item = (Array.isArray(r.items) ? r.items : []).find((it) => it && it.ok && it.output) || null;
+        if (!item) throw new UserError('PREVIEW_FAILED', '预览失败：没有生成图片');
+        const buf = await fsp.readFile(item.output);
+        const ext = path.extname(item.output).toLowerCase();
+        const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+        return { ok: true, data: { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, width: item.width, height: item.height, outputBytes: buf.length, format: item.format } };
+      } finally {
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
 
     if (action === 'stat-paths') {

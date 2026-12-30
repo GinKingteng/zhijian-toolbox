@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   outputDir: '',
   usageConsent: 'granted',
   onboarded: false,
+  outputNameTemplate: '',
 });
 export const LANGS = ['system', 'zh-CN', 'en-US'];
 export const THEMES = ['system', 'light', 'dark'];
@@ -23,6 +24,7 @@ export function normalizeSettings(j) {
   if (j && LANGS.includes(j.lang)) next.lang = j.lang;
   if (j && THEMES.includes(j.theme)) next.theme = j.theme;
   if (j && typeof j.outputDir === 'string') next.outputDir = j.outputDir;
+  if (j && typeof j.outputNameTemplate === 'string') next.outputNameTemplate = j.outputNameTemplate.slice(0, 200);
   if (j && j.usageConsent === 'declined') {
     next.usageConsent = 'declined';
   } else if (j && (j.usageConsent === 'granted' || j.usageConsent === 'unknown')) {
@@ -60,6 +62,7 @@ export function applySettingsPatch(current, patch) {
     }
     next.outputDir = d;
   }
+  if (patch && typeof patch.outputNameTemplate === 'string') next.outputNameTemplate = patch.outputNameTemplate.trim().slice(0, 200);
   if (patch && USAGE_CONSENTS.includes(patch.usageConsent)) next.usageConsent = patch.usageConsent;
   if (patch && typeof patch.onboarded === 'boolean') next.onboarded = patch.onboarded;
   return next;

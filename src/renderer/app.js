@@ -847,7 +847,7 @@ function renderWorkbench() {
       </button>`).join('')}
       <button type="button" class="cat-card" data-act="goto-tools">
         <span class="cat-ico">${CAT_ICON.all}</span>
-        <span class="grow"><span class="cat-name" style="display:block">${esc(t('wb.allTools'))}</span><span class="cat-count">${esc(t('wb.allToolsCount'))}</span></span>
+        <span class="grow"><span class="cat-name" style="display:block">${esc(t('wb.allTools'))}</span><span class="cat-count">${esc(t('wb.allToolsCount', { n: state.tools.length }))}</span></span>
       </button>
     </div>
     <h2 class="h2">${esc(t('wb.allTools'))}<span class="spacer"></span><button type="button" class="link-btn" data-act="goto-tools">${esc(t('wb.viewAll'))}</button></h2>
@@ -941,6 +941,19 @@ const SEARCH_ALIASES = {
   'pdf-inspect': ['体检', 'pdf体检', '检查pdf', 'pdf检查'],
   'text-tidy': ['文本整理', '整理文本', '去重', '排序文本'],
   'image-idphoto': ['证件照', '一寸照', '二寸照', 'id photo'],
+  // 2026-12-30 新增工具
+  'pdf-to-markdown': ['转markdown', 'markdown', 'md', 'pdf转md', '转md', '提取标题', 'pdf to markdown'],
+  'pdf-bookmarks': ['书签', 'pdf书签', 'bookmark', 'bookmarks', '大纲', '提纲'],
+  'zip-tool': ['zip', '压缩包', '解压', '打包', 'zip压缩', 'zip解压', 'unzip', 'archive'],
+  'pdf-fill-batch': ['批量填表', '批量填写', '批量填充', '表单批量', 'csv填表', 'excel填表', 'fill form batch'],
+  'pdf-visual-organize': ['可视化整理', '缩略图', '页面缩略图', '拖拽排序', '整理页面顺序', '页面排序', 'visual organize', 'thumbnails'],
+  'file-duplicates': ['重复文件', '查重', '重复', '相同文件', 'duplicate', 'duplicates'],
+  'qr-code': ['二维码', 'qr', 'qrcode', '生成二维码', '识别二维码', '扫码', 'qr code'],
+  'image-ico': ['ico', '图标', '网站图标', 'favicon', 'ico图标'],
+  'image-effects': ['圆角', '阴影', '圆角阴影', '边框', 'rounded', 'shadow', 'image effects'],
+  'office-to-image': ['office转图片', 'word转图片', 'excel转图片', 'ppt转图片', '文档转图片', 'office to image'],
+  'office-to-text': ['office转文本', 'word转文本', 'word转txt', 'excel转文本', 'ppt转文本', 'office to text'],
+  'file-organize': ['归类', '整理文件', '分类整理', '按扩展名分类', '按日期分类', '自动整理', 'organize'],
 };
 const SEARCH_FORMAT_WORDS = new Set(['pdf', 'word', 'excel', 'ppt', 'pptx', 'txt', 'jpg', 'jpeg', 'png', 'webp', 'csv', 'md', '图片', '文字', '表格', '幻灯片']);
 function searchTokens(q) {
@@ -1278,7 +1291,8 @@ function renderOption(tl, opt, val) {
       : (val == null ? '' : val);
     ctl = `<textarea ${attrs} rows="3" placeholder="${esc(ph)}">${esc(shownVal)}</textarea>`;
   } else {
-    ctl = `<input type="text" ${attrs} value="${esc(val == null ? '' : val)}" placeholder="${esc(ph)}" autocomplete="off">`;
+    const liveAttr = (tl.id === 'batch-rename' && opt.key === 'pattern') ? ' data-input="rename-pattern"' : '';
+    ctl = `<input type="text" ${attrs}${liveAttr} value="${esc(val == null ? '' : val)}" placeholder="${esc(ph)}" autocomplete="off">`;
   }
   return `<div class="opt-field" data-opt-row="${esc(opt.key)}">
     <label class="opt-label" for="${esc(id)}">${esc(label)}</label>
@@ -1286,6 +1300,203 @@ function renderOption(tl, opt, val) {
     ${hintHtml}
   </div>`;
 }
+
+/* ==== S8-UI-PURE-BEGIN ====
+ * 以下函数不依赖 DOM / state / t()，只做纯计算，供渲染层使用与 tests/feature-ui.test.mjs 抽取测试。
+ * 步骤语法与 src/core/media-extra.mjs 的 parseStepsText 保持一致（逗号分隔的行语法）。 */
+const PIPELINE_STEP_OPS = ['resize', 'crop', 'rotate', 'flipH', 'flipV', 'watermark', 'compress', 'convert', 'stripMeta'];
+const PIPELINE_STEP_LIMIT = 8;
+const PIPELINE_IMAGE_FORMATS = ['jpeg', 'png', 'webp'];
+const WB_PAGE_LIMIT = 300;
+
+function pipelineStepDefaults(op) {
+  switch (op) {
+    case 'resize': return { op, width: '', height: '', percent: '', mode: 'fit', allowEnlarge: false };
+    case 'crop': return { op, left: '', top: '', right: '', bottom: '' };
+    case 'rotate': return { op, deg: '90' };
+    case 'watermark': return { op, text: '', position: 'bottom-right', opacity: '0.5', fontSize: '', color: '' };
+    case 'compress': return { op, targetBytes: '', quality: '' };
+    case 'convert': return { op, format: 'webp', quality: '' };
+    default: return { op };
+  }
+}
+
+/** 把 steps 文本解析成构建器可编辑的结构；任何一行不认识都返回 ok:false（原文由调用方保留，不覆盖）。 */
+function parsePipelineSteps(raw) {
+  const out = [];
+  const lines = String(raw == null ? '' : raw).split(/\r?\n/);
+  const fail = (error, line) => ({ ok: false, error, line: line || 0, steps: [] });
+  const isSize = (s) => /^\d+(?:\.\d+)?%?$/.test(s || '');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(/[,，]/).map((s) => s.trim());
+    const opRaw = (parts[0] || '').toLowerCase();
+    const a = parts.slice(1);
+    switch (opRaw) {
+      case 'resize': {
+        const step = pipelineStepDefaults('resize');
+        let k = 0;
+        const nextSize = () => {
+          while (k < a.length && a[k] === '') k += 1;
+          if (k >= a.length || !isSize(a[k])) return undefined;
+          return a[k++];
+        };
+        const first = nextSize();
+        if (first !== undefined && first.endsWith('%')) {
+          step.percent = first.slice(0, -1);
+          step.mode = 'percent';
+        } else {
+          if (first !== undefined) step.width = first;
+          const second = nextSize();
+          if (second !== undefined) step.height = second;
+          while (k < a.length) {
+            const tok = a[k++];
+            if (!tok) continue;
+            const low = tok.toLowerCase();
+            if (['fit', 'fill', 'stretch', 'percent'].includes(low)) step.mode = low;
+            else if (tok === 'allowEnlarge' || tok === 'true') step.allowEnlarge = true;
+            else if (tok === 'false' || tok === 'noEnlarge') step.allowEnlarge = false;
+            else return fail('resize:' + tok, i + 1);
+          }
+        }
+        if (step.mode === 'percent' && !step.percent) return fail('resize:percent', i + 1);
+        out.push(step);
+        break;
+      }
+      case 'convert': {
+        const step = pipelineStepDefaults('convert');
+        step.format = String(a[0] || '').toLowerCase();
+        if (a[1] !== undefined && a[1] !== '') step.quality = a[1];
+        out.push(step);
+        break;
+      }
+      case 'rotate': {
+        const step = pipelineStepDefaults('rotate');
+        if (a[0] !== undefined && a[0] !== '') step.deg = a[0];
+        out.push(step);
+        break;
+      }
+      case 'crop': {
+        const step = pipelineStepDefaults('crop');
+        ['left', 'top', 'right', 'bottom'].forEach((key, idx) => {
+          if (a[idx] !== undefined && a[idx] !== '') step[key] = a[idx];
+        });
+        out.push(step);
+        break;
+      }
+      case 'watermark': {
+        const step = pipelineStepDefaults('watermark');
+        step.text = a[0] || '';
+        if (a[1]) step.position = String(a[1]).toLowerCase();
+        if (a[2] !== undefined && a[2] !== '') step.opacity = a[2];
+        if (a[3] !== undefined && a[3] !== '') step.fontSize = a[3];
+        if (a[4] !== undefined && a[4] !== '') step.color = a[4];
+        out.push(step);
+        break;
+      }
+      case 'compress': {
+        const step = pipelineStepDefaults('compress');
+        if (a[0]) {
+          if (!/^(\d+(?:\.\d+)?)\s*(kb|mb|b)?$/i.test(a[0])) return fail('compress:target', i + 1);
+          step.targetBytes = a[0];
+        }
+        if (a[1] !== undefined && a[1] !== '') step.quality = a[1];
+        out.push(step);
+        break;
+      }
+      case 'stripmeta': out.push(pipelineStepDefaults('stripMeta')); break;
+      case 'fliph': out.push(pipelineStepDefaults('flipH')); break;
+      case 'flipv': out.push(pipelineStepDefaults('flipV')); break;
+      default: return fail('op:' + (parts[0] || ''), i + 1);
+    }
+  }
+  if (!out.length) return fail('empty', 0);
+  return { ok: true, steps: out, error: '', line: 0 };
+}
+
+/** 构建器结构 → steps 行文本（core parseStepsText 可直接读回）。 */
+function serializePipelineSteps(steps) {
+  const lines = [];
+  const v = (x) => String(x == null ? '' : x).replace(/[\r\n]+/g, ' ').trim();
+  const trimTail = (arr) => { while (arr.length > 1 && arr[arr.length - 1] === '') arr.pop(); return arr; };
+  for (const s of steps || []) {
+    if (!s || !s.op) continue;
+    switch (s.op) {
+      case 'resize': {
+        const mode = v(s.mode) || 'fit';
+        if (mode === 'percent' || v(s.percent)) { lines.push(`resize,${v(s.percent) || '100'}%`); break; }
+        const width = v(s.width);
+        const height = v(s.height);
+        let line = 'resize';
+        if (width) line += ',' + width;
+        if (width && height) line += ',' + height;
+        if (mode !== 'fit') line += ',' + mode;
+        if (s.allowEnlarge) line += ',allowEnlarge';
+        lines.push(line);
+        break;
+      }
+      case 'crop': lines.push(trimTail(['crop', v(s.left), v(s.top), v(s.right), v(s.bottom)]).join(',')); break;
+      case 'rotate': lines.push(`rotate,${v(s.deg) || '90'}`); break;
+      case 'flipH': lines.push('flipH'); break;
+      case 'flipV': lines.push('flipV'); break;
+      case 'stripMeta': lines.push('stripMeta'); break;
+      case 'watermark': lines.push(trimTail(['watermark', v(s.text), v(s.position), v(s.opacity), v(s.fontSize), v(s.color)]).join(',')); break;
+      case 'compress': lines.push(trimTail(['compress', v(s.targetBytes), v(s.quality)]).join(',')); break;
+      case 'convert': lines.push(trimTail(['convert', v(s.format), v(s.quality)]).join(',')); break;
+      default: break;
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 工作台状态（按输入文件顺序 + 文件内页序）→ core 的 plan：{pages:[{source,page,rotate}], splits:[输出页序号]} */
+function buildPdfPlanFromFiles(files, items) {
+  const list = Array.isArray(files) ? files : [];
+  const map = items && typeof items === 'object' ? items : {};
+  const pages = [];
+  const marks = [];
+  for (let si = 0; si < list.length; si += 1) {
+    const it = map[list[si]];
+    const arr = it && Array.isArray(it.pages) ? it.pages : [];
+    for (const pg of arr) {
+      if (!pg || pg.deleted) continue;
+      pages.push({ source: si, page: Number(pg.page) || 0, rotate: ((Math.round(Number(pg.rotate) || 0) % 360) + 360) % 360 });
+      marks.push(!!pg.splitAfter);
+    }
+  }
+  const splits = [];
+  for (let i = 0; i < marks.length - 1; i += 1) if (marks[i]) splits.push(i + 1);
+  return { pages, splits };
+}
+
+/**
+ * OCR 结果项置信度：整页平均 confidenceAvg 与逐行 lines[].confidence（拿不到就只返回平均）。
+ * 系统 OCR（macOS Vision）返回 0..1 小数，Windows 为 null；这里统一换算成 0..100 的整数百分比，
+ * 阈值：平均 < 70% 或逐行 < 60% 记为低置信度。已按百分数给出的值原样使用。
+ */
+function ocrConfidencePct(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const pct = n <= 1 ? n * 100 : n;
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+function ocrLowInfo(item) {
+  if (!item || typeof item !== 'object') return { avg: null, lowLines: 0, warn: false };
+  const avg = ocrConfidencePct(item.confidenceAvg);
+  let lowLines = 0;
+  for (const key of ['lines', 'segments']) {
+    if (!Array.isArray(item[key])) continue;
+    for (const l of item[key]) {
+      if (!l || typeof l !== 'object') continue;
+      const pct = ocrConfidencePct(l.confidence !== undefined ? l.confidence : l.conf);
+      if (pct != null && pct < 60) lowLines += 1;
+    }
+  }
+  return { avg, lowLines, warn: (avg != null && avg < 70) || lowLines > 0 };
+}
+/* ==== S8-UI-PURE-END ==== */
 
 /* ---------- 填写表单（pdf-fill-form）：点选填写 UI ---------- */
 function formValuesFilledCount() {
@@ -1450,9 +1661,697 @@ function buildRunOptions(tl, ts) {
   return options;
 }
 
+/* ---------- S8：页面可视化整理（pdf-visual-organize）工作台 ---------- */
+function wbNewItem(path) {
+  return { path, loading: false, loaded: false, error: '', tooMany: false, total: 0, thumbs: {}, dims: {}, pages: [], planApplied: false };
+}
+function wbReadPlan(raw) {
+  let obj = raw;
+  if (typeof obj === 'string') { try { obj = JSON.parse(obj); } catch { obj = null; } }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const pages = [];
+  for (const p of Array.isArray(obj.pages) ? obj.pages : []) {
+    if (!p || typeof p !== 'object') continue;
+    const source = Number(p.source);
+    const page = Number(p.page);
+    if (!Number.isInteger(source) || source < 0 || !Number.isInteger(page) || page < 1) continue;
+    const rot = Number(p.rotate) || 0;
+    pages.push({ source, page, rotate: [0, 90, 180, 270].includes(rot) ? rot : 0 });
+  }
+  if (!pages.length) return null;
+  const splits = uniq((Array.isArray(obj.splits) ? obj.splits : []).map(Number).filter((n) => Number.isInteger(n) && n >= 1)).sort((a, b) => a - b);
+  return { pages, splits };
+}
+function wbState(ts) {
+  const files = (ts.files || []).map(String);
+  const key = files.join('\u0001');
+  let wb = ts.wb;
+  if (!wb) {
+    wb = ts.wb = { key, active: 0, items: {}, restore: wbReadPlan(ts.options && ts.options.plan) };
+  } else if (wb.key !== key) {
+    const prev = wb.items || {};
+    const items = {};
+    for (const p of files) items[p] = prev[p] || wbNewItem(p);
+    wb.items = items; wb.key = key;
+  }
+  if (!wb.items || typeof wb.items !== 'object') wb.items = {};
+  for (const p of files) if (!wb.items[p]) wb.items[p] = wbNewItem(p);
+  wb.active = Math.max(0, Math.min(Math.max(0, files.length - 1), Number(wb.active) || 0));
+  return wb;
+}
+function wbWritePlan(ts) {
+  const wb = wbState(ts);
+  const plan = buildPdfPlanFromFiles(ts.files || [], wb.items);
+  if (!(ts.files || []).length) {
+    // 没有输入文件时不写空计划（避免把默认选项变成“已修改”）
+    if (!ts.options) ts.options = {};
+    if (String(ts.options.plan || '') !== '') {
+      ts.options.plan = '';
+      const el0 = document.getElementById('opt-pdf-visual-organize-plan');
+      if (el0 && document.activeElement !== el0) el0.value = '';
+      rememberToolDraft();
+    }
+    return plan;
+  }
+  const text = JSON.stringify(plan);
+  if (!ts.options) ts.options = {};
+  const changed = String(ts.options.plan == null ? '' : ts.options.plan) !== text;
+  ts.options.plan = text;
+  const el = document.getElementById('opt-pdf-visual-organize-plan');
+  if (el && document.activeElement !== el && el.value !== text) el.value = text;
+  if (changed) rememberToolDraft();
+  return plan;
+}
+function wbApplyRestoreToItem(wb, ts, it) {
+  const plan = wb.restore;
+  if (!plan) return;
+  const files = (ts.files || []).map(String);
+  const si = files.indexOf(it.path);
+  if (si < 0) return;
+  const wanted = plan.pages.filter((p) => p.source === si);
+  if (!wanted.length) return;
+  const byPage = new Map((it.pages || []).map((p) => [p.page, p]));
+  const used = new Set();
+  const next = [];
+  for (const w of wanted) {
+    const cur = byPage.get(w.page);
+    if (!cur || used.has(w.page)) continue;
+    used.add(w.page);
+    next.push({ page: cur.page, rotate: w.rotate, deleted: false, splitAfter: !!cur.splitAfter });
+  }
+  for (const p of it.pages || []) if (!used.has(p.page)) next.push(Object.assign({}, p, { deleted: true }));
+  if (next.length) it.pages = next;
+}
+function wbApplyRestoreSplits(wb, ts) {
+  const plan = wb.restore;
+  if (!plan) return;
+  const files = (ts.files || []).map(String);
+  for (const p of files) { const it = wb.items[p]; if (it) for (const pg of it.pages || []) pg.splitAfter = false; }
+  const want = new Set(plan.splits || []);
+  let pos = 0;
+  for (const p of files) {
+    const it = wb.items[p]; if (!it) continue;
+    for (const pg of it.pages || []) {
+      if (pg.deleted) continue;
+      pos += 1;
+      if (want.has(pos)) pg.splitAfter = true;
+    }
+  }
+}
+function wbOnLoaded(ts, path, data) {
+  const wb = wbState(ts);
+  const it = wb.items[path];
+  if (!it) return;
+  const rawPages = Array.isArray(data.pages) ? data.pages : [];
+  const total = Number(data.total) || rawPages.length;
+  it.loading = false;
+  if (total > WB_PAGE_LIMIT || rawPages.length > WB_PAGE_LIMIT) {
+    it.tooMany = true; it.loaded = false; it.total = total; it.pages = []; it.thumbs = {}; it.planApplied = true;
+  } else {
+    it.loaded = true; it.error = ''; it.tooMany = false;
+    const thumbs = {}; const dims = {}; const nums = [];
+    for (const pg of rawPages) {
+      const n = Number(pg && pg.index);
+      if (!Number.isInteger(n) || n < 1 || nums.includes(n)) continue;
+      nums.push(n);
+      thumbs[n] = pg && typeof pg.dataUrl === 'string' ? pg.dataUrl : '';
+      dims[n] = { width: Number(pg && pg.width) || 0, height: Number(pg && pg.height) || 0 };
+    }
+    it.thumbs = thumbs; it.dims = dims; it.total = nums.length || total;
+    const known = new Map((it.pages || []).map((p) => [p.page, p]));
+    const pages = [];
+    for (const p of it.pages || []) if (nums.includes(p.page)) pages.push(p);
+    for (const n of nums) if (!known.has(n)) pages.push({ page: n, rotate: 0, deleted: false, splitAfter: false });
+    it.pages = pages;
+    if (wb.restore && !it.planApplied) {
+      wbApplyRestoreToItem(wb, ts, it);
+      wbApplyRestoreSplits(wb, ts);
+    }
+    it.planApplied = true;
+  }
+  if (wb.restore) {
+    const files = (ts.files || []).map(String);
+    const done = files.every((p) => { const x = wb.items[p]; return !x || x.loaded || x.error || x.tooMany || x.planApplied; });
+    if (done) wb.restore = null;
+  }
+  wbWritePlan(ts);
+  updateWorkbenchDom(ts);
+}
+async function wbLoadItem(ts, path, force) {
+  const wb = wbState(ts);
+  const it = wb.items[path];
+  if (!it || it.loading) return;
+  if (it.loaded && !force) return;
+  it.loading = true; it.error = ''; it.tooMany = false;
+  updateWorkbenchDom(ts);
+  let res = null; let err = null;
+  try { res = await call('pdf-thumbs', { path, password: String((ts.options && ts.options.password) || '') }); }
+  catch (e) { err = e; }
+  if (state.tool !== ts || ts.id !== 'pdf-visual-organize') return;
+  if (wbState(ts).items[path] !== it) return;
+  if (err) {
+    it.loading = false;
+    const code = String((err && err.code) || '');
+    it.error = code === 'BAD_ACTION' || code === 'BAD_TOOL' ? t('org.unavailable') : errMsg(err);
+    updateWorkbenchDom(ts);
+    return;
+  }
+  const data = (res && typeof res === 'object') ? (res.data && typeof res.data === 'object' ? res.data : res) : {};
+  wbOnLoaded(ts, path, data);
+}
+function wbEnsureLoaded(ts) {
+  if (!ts || ts.id !== 'pdf-visual-organize') return;
+  const wb = wbState(ts);
+  for (const p of (ts.files || []).map(String)) {
+    const it = wb.items[p];
+    if (!it || it.loading || it.loaded || it.tooMany || it.error) continue;
+    wbLoadItem(ts, p, false);
+  }
+}
+function wbTabsHtml(ts, wb) {
+  return (ts.files || []).map((p, i) => {
+    const it = wb.items[p] || {};
+    const n = Array.isArray(it.pages) ? it.pages.filter((x) => !x.deleted).length : 0;
+    const tag = it.loading ? t('org.tabLoading') : it.tooMany ? t('org.tabTooMany') : it.error ? '!' : it.loaded ? String(n) : '…';
+    return `<button type="button" id="wbTab-${i}" class="wb-tab ${i === wb.active ? 'is-active' : ''}" data-act="wb-tab" data-idx="${i}" data-testid="wb-tab-${i}" title="${esc(p)}"><span class="wb-tab-name">${esc(baseName(p))}</span><span class="wb-tab-n">${esc(tag)}</span></button>`;
+  }).join('');
+}
+function renderWorkbenchBody(ts, wb) {
+  const files = (ts.files || []).map(String);
+  if (!files.length) return `<div class="wb-empty" data-testid="wb-empty">${esc(t('org.needFiles'))}</div>`;
+  const it = wb.items[files[wb.active]];
+  if (!it) return `<div class="wb-empty" data-testid="wb-empty">${esc(t('org.needFiles'))}</div>`;
+  if (it.loading) return `<div class="wb-loading" data-testid="wb-loading">${esc(t('org.loading'))}</div>`;
+  if (it.tooMany) return `<div class="note note-warn" data-testid="wb-too-many">${esc(t('org.tooMany', { n: WB_PAGE_LIMIT }))}</div>`;
+  if (it.error) return `<div class="note note-danger" data-testid="wb-error"><div>${esc(it.error)}</div><button type="button" class="btn btn-sm" data-act="wb-retry" data-testid="wb-retry">${esc(t('org.retry'))}</button></div>`;
+  if (!it.loaded || !it.pages.length) return `<div class="wb-empty" data-testid="wb-empty">${esc(t('org.empty'))}</div>`;
+  const live = it.pages.filter((p) => !p.deleted);
+  const dead = it.pages.filter((p) => p.deleted);
+  const splitCount = buildPdfPlanFromFiles(ts.files || [], wb.items).splits.length;
+  const cards = it.pages.map((pg, idx) => {
+    const rot = Number(pg.rotate) || 0;
+    const img = it.thumbs[pg.page] || '';
+    const btn = (act, label, key, cls) => `<button type="button" class="wb-btn ${cls || ''}" data-act="${act}" data-idx="${idx}" aria-label="${esc(t('org.' + key))}" title="${esc(t('org.' + key))}">${label}</button>`;
+    const acts = pg.deleted
+      ? `<button type="button" class="wb-btn wb-btn-wide" data-act="wb-restore" data-idx="${idx}" aria-label="${esc(t('org.restore'))}" title="${esc(t('org.restore'))}">${esc(t('org.restore'))}</button>`
+      : `${btn('wb-first', '«', 'first')}${btn('wb-up', '↑', 'up')}${btn('wb-down', '↓', 'down')}${btn('wb-last', '»', 'last')}${btn('wb-rotate', '⟳', 'rotate')}<button type="button" class="wb-btn wb-btn-wide ${pg.splitAfter ? 'is-on' : ''}" data-act="wb-split" data-idx="${idx}" aria-pressed="${pg.splitAfter ? 'true' : 'false'}" aria-label="${esc(t('org.split'))}" title="${esc(t('org.split'))}">${esc(t('org.splitShort'))}</button>${btn('wb-delete', '✕', 'delete', 'danger')}`;
+    return `<div class="wb-page ${pg.deleted ? 'is-deleted' : ''}" draggable="${pg.deleted ? 'false' : 'true'}" data-wb-page data-idx="${idx}" data-testid="wb-page-${idx}">
+      <div class="wb-thumb" data-wb-thumb>${img ? `<img src="${esc(img)}" alt="${esc(t('org.pageAlt', { n: pg.page }))}" draggable="false"${rot ? ` style="transform:rotate(${rot}deg)"` : ''}>` : ''}${pg.splitAfter && !pg.deleted ? `<span class="wb-split-flag" title="${esc(t('org.split'))}">${esc(t('org.splitFlag'))}</span>` : ''}</div>
+      <div class="wb-page-meta"><span class="wb-page-num">${esc(t('org.page', { n: pg.page }))}</span>${rot ? `<span class="badge badge-soft">${rot}°</span>` : ''}</div>
+      <div class="wb-page-acts">${acts}</div>
+    </div>`;
+  }).join('');
+  return `<div class="wb-bar"><span class="small muted" data-testid="wb-summary">${esc(t('org.summary', { total: it.pages.length, live: live.length, dead: dead.length, splits: splitCount }))}</span><span class="small muted">${esc(t('org.hint'))}</span></div>
+    <div class="wb-grid">${cards}</div>
+    ${!live.length ? `<div class="wb-empty">${esc(t('org.allDeleted'))}</div>` : ''}`;
+}
+function updateWorkbenchDom(ts) {
+  const wb = ts && ts.wb;
+  if (!wb) return;
+  const body = document.getElementById('wbBody');
+  const active = document.activeElement;
+  const keep = active && active.dataset && active.dataset.act
+    ? { act: String(active.dataset.act), idx: active.dataset.idx == null ? '' : String(active.dataset.idx) }
+    : null;
+  const gridOld = body && body.querySelector ? body.querySelector('.wb-grid') : null;
+  const scrollTop = gridOld ? gridOld.scrollTop : 0;
+  if (body) body.innerHTML = renderWorkbenchBody(ts, wb);
+  const tabs = document.getElementById('wbTabs');
+  if (tabs) tabs.innerHTML = wbTabsHtml(ts, wb);
+  // 局部刷新保持页网格滚动位置与键盘焦点（不整页重绘）
+  if (body) {
+    const grid = body.querySelector ? body.querySelector('.wb-grid') : null;
+    if (grid && scrollTop) grid.scrollTop = scrollTop;
+    if (keep && body.querySelectorAll) {
+      for (const b of body.querySelectorAll('[data-act]')) {
+        if (b.dataset && String(b.dataset.act) === keep.act && String(b.dataset.idx == null ? '' : b.dataset.idx) === keep.idx) {
+          try { b.focus({ preventScroll: true }); } catch { /* ignore */ }
+          break;
+        }
+      }
+    }
+  }
+}
+function renderPdfWorkbenchPanel() {
+  const ts = state.tool;
+  const wb = wbState(ts);
+  wbWritePlan(ts);
+  const hasFiles = (ts.files || []).length > 0;
+  return `<section class="wb-panel" id="pdfWorkbenchPanel" data-testid="pdf-workbench-panel">
+    <div class="wb-head"><div><div class="panel-title">${esc(t('org.title'))}</div><div class="panel-sub">${esc(t('org.sub'))}</div></div>
+      <button type="button" class="btn btn-sm" data-act="wb-reload" data-testid="wb-reload" ${hasFiles ? '' : 'disabled'}>${esc(t('org.reload'))}</button></div>
+    ${hasFiles ? `<div class="wb-tabs" id="wbTabs">${wbTabsHtml(ts, wb)}</div>` : ''}
+    <div id="wbBody" data-testid="wb-body">${renderWorkbenchBody(ts, wb)}</div>
+  </section>`;
+}
+function wbPageAction(ts, act, idx) {
+  const wb = wbState(ts);
+  const files = (ts.files || []).map(String);
+  const it = wb.items[files[wb.active]];
+  if (!it) return;
+  const pages = it.pages || [];
+  const i = Number(idx);
+  if (!(i >= 0 && i < pages.length)) return;
+  const pg = pages[i];
+  if (act === 'wb-rotate') { if (pg.deleted) return; pg.rotate = ((Number(pg.rotate) || 0) + 90) % 360; }
+  else if (act === 'wb-delete') { pg.deleted = true; }
+  else if (act === 'wb-restore') { pg.deleted = false; }
+  else if (act === 'wb-split') { if (pg.deleted) return; pg.splitAfter = !pg.splitAfter; }
+  else if (act === 'wb-up') {
+    if (pg.deleted) return;
+    let j = i - 1; while (j >= 0 && pages[j].deleted) j -= 1;
+    if (j >= 0) { const x = pages[j]; pages[j] = pages[i]; pages[i] = x; }
+  } else if (act === 'wb-down') {
+    if (pg.deleted) return;
+    let j = i + 1; while (j < pages.length && pages[j].deleted) j += 1;
+    if (j < pages.length) { const x = pages[j]; pages[j] = pages[i]; pages[i] = x; }
+  } else if (act === 'wb-first') {
+    if (pg.deleted) return;
+    let j = 0; while (j < pages.length && pages[j].deleted) j += 1;
+    if (j < i) { pages.splice(i, 1); pages.splice(j, 0, pg); }
+  } else if (act === 'wb-last') {
+    if (pg.deleted) return;
+    if (i < pages.length - 1) { pages.splice(i, 1); pages.push(pg); }
+  } else return;
+  wbWritePlan(ts);
+  updateWorkbenchDom(ts);
+}
+function wbMovePage(ts, from, insertAt) {
+  const wb = wbState(ts);
+  const files = (ts.files || []).map(String);
+  const it = wb.items[files[wb.active]];
+  if (!it) return;
+  const pages = it.pages || [];
+  const i = Number(from);
+  if (!(i >= 0 && i < pages.length) || pages[i].deleted) return;
+  const moved = pages[i];
+  pages.splice(i, 1);
+  let at = Math.max(0, Math.min(pages.length, Number(insertAt) || 0));
+  if (i < at) at = Math.max(0, at - 1);
+  pages.splice(at, 0, moved);
+  wbWritePlan(ts);
+  updateWorkbenchDom(ts);
+}
+function wbSyncAndLoad(ts) {
+  if (!ts || ts.id !== 'pdf-visual-organize') return;
+  wbState(ts);
+  wbEnsureLoaded(ts);
+  wbWritePlan(ts);
+  updateWorkbenchDom(ts);
+}
+
+/* ---------- S8：image-pipeline 可视化步骤构建器 ---------- */
+function pipelineMode(ts) {
+  return String((ts.options && ts.options.stepsMode) || 'visual') === 'advanced' ? 'advanced' : 'visual';
+}
+function pipelineState(ts) {
+  const text = String(ts.options && ts.options.steps != null ? ts.options.steps : '');
+  if (!ts.pipe || ts.pipe.text !== text || !ts.pipe.parsed) ts.pipe = { text, parsed: parsePipelineSteps(text) };
+  return ts.pipe.parsed;
+}
+function pipeOpLabel(op) { return t('pipe.op.' + op); }
+function pipeParseErrorText(parsed) {
+  if (parsed && parsed.error === 'empty') return t('pipe.empty');
+  if (parsed && parsed.line) return t('pipe.parseError', { n: parsed.line });
+  return t('pipe.parseErrorNoLine');
+}
+function pipeInputHtml(step, i, field, opts) {
+  const o = opts || {};
+  const id = `pipe-${i}-${field}`;
+  const val = step[field] == null ? '' : String(step[field]);
+  if (o.kind === 'select') {
+    const choices = (o.choices || []).map((c) => `<option value="${esc(c[0])}" ${String(c[0]) === val ? 'selected' : ''}>${esc(c[1])}</option>`).join('');
+    return `<select id="${id}" data-change="pipe-field" data-idx="${i}" data-field="${field}">${choices}</select>`;
+  }
+  const typeAttr = o.kind === 'number' ? 'number' : 'text';
+  const extra = o.kind === 'number' ? ` min="${o.min != null ? o.min : ''}" max="${o.max != null ? o.max : ''}" step="${o.step != null ? o.step : 'any'}"` : '';
+  return `<input type="${typeAttr}" id="${id}" data-input="pipe-field" data-change="pipe-field" data-idx="${i}" data-field="${field}" value="${esc(val)}" placeholder="${esc(o.placeholder || '')}" autocomplete="off"${extra}>`;
+}
+function pipeFieldHtml(step, i, field, label, opts) {
+  const hint = opts && opts.hint ? `<span class="pipe-field-hint">${esc(opts.hint)}</span>` : '';
+  return `<label class="pipe-field" for="pipe-${i}-${field}"><span class="pipe-field-label">${esc(label)}</span>${pipeInputHtml(step, i, field, opts)}${hint}</label>`;
+}
+function pipeCheckHtml(step, i, field, label) {
+  return `<label class="pipe-field pipe-field-check" for="pipe-${i}-${field}"><input type="checkbox" id="pipe-${i}-${field}" data-change="pipe-field" data-idx="${i}" data-field="${field}" ${step[field] === true || step[field] === 'true' ? 'checked' : ''}><span>${esc(label)}</span></label>`;
+}
+function pipeFieldsHtml(step, i) {
+  const F = (field, label, opts) => pipeFieldHtml(step, i, field, label, opts);
+  switch (step.op) {
+    case 'resize': {
+      const mode = String(step.mode || 'fit');
+      const modeSel = F('mode', t('pipe.field.mode'), { kind: 'select', choices: [['fit', t('pipe.mode.fit')], ['fill', t('pipe.mode.fill')], ['stretch', t('pipe.mode.stretch')], ['percent', t('pipe.mode.percent')]] });
+      if (mode === 'percent') return `${modeSel}${F('percent', t('pipe.field.percent'), { kind: 'number', placeholder: '50', min: 1, max: 1000 })}`;
+      return `${modeSel}${F('width', t('pipe.field.width'), { kind: 'number', placeholder: '800', min: 1 })}${F('height', t('pipe.field.height'), { kind: 'number', placeholder: t('pipe.field.auto'), min: 1, hint: t('pipe.field.heightHint') })}${pipeCheckHtml(step, i, 'allowEnlarge', t('pipe.field.allowEnlarge'))}`;
+    }
+    case 'crop':
+      return `${F('left', t('pipe.field.left'), { placeholder: t('pipe.field.zeroPct') })}${F('top', t('pipe.field.top'), { placeholder: t('pipe.field.zeroPct') })}${F('right', t('pipe.field.right'), { placeholder: t('pipe.field.zeroPct') })}${F('bottom', t('pipe.field.bottom'), { placeholder: t('pipe.field.zeroPct') })}`;
+    case 'rotate': {
+      const deg = String(step.deg == null ? '' : step.deg);
+      const base = [['90', '90°'], ['180', '180°'], ['270', '270°']];
+      const choices = ['90', '180', '270'].includes(deg) ? base : base.concat([[deg || '90', `${deg || '90'}°`]]);
+      return F('deg', t('pipe.field.angle'), { kind: 'select', choices });
+    }
+    case 'watermark':
+      return `${F('text', t('pipe.field.text'), { placeholder: t('pipe.field.textPh') })}${F('position', t('pipe.field.position'), { kind: 'select', choices: [['top-left', t('pipe.pos.tl')], ['top-right', t('pipe.pos.tr')], ['bottom-left', t('pipe.pos.bl')], ['bottom-right', t('pipe.pos.br')], ['center', t('pipe.pos.center')]] })}${F('opacity', t('pipe.field.opacity'), { kind: 'number', min: 0, max: 1, step: '0.05' })}${F('fontSize', t('pipe.field.fontSize'), { kind: 'number', min: 6, max: 5000, placeholder: t('pipe.field.auto') })}${F('color', t('pipe.field.color'), { placeholder: '#ffffff' })}`;
+    case 'compress':
+      return `${F('targetBytes', t('pipe.field.target'), { placeholder: '300KB / 307200' })}${F('quality', t('pipe.field.quality'), { kind: 'number', min: 1, max: 100 })}`;
+    case 'convert':
+      return `${F('format', t('pipe.field.format'), { kind: 'select', choices: [['jpeg', 'JPEG'], ['png', 'PNG'], ['webp', 'WebP']] })}${F('quality', t('pipe.field.quality'), { kind: 'number', min: 1, max: 100 })}`;
+    default:
+      return `<div class="small muted pipe-no-params">${esc(t('pipe.noParams'))}</div>`;
+  }
+}
+function renderPipelinePreview(ts) {
+  const pv = ts.pipePreview;
+  if (!pv) return `<div class="small muted">${esc(t('pipe.previewIdle'))}</div>`;
+  if (pv.loading) return `<div class="small muted" data-testid="pipe-preview-loading">${esc(t('pipe.previewLoading'))}</div>`;
+  if (pv.error) return `<div class="note note-danger" data-testid="pipe-preview-error">${esc(t('pipe.previewFailed', { msg: pv.error }))}</div>`;
+  if (!pv.dataUrl) return '';
+  const meta = [];
+  if (pv.width && pv.height) meta.push(`${pv.width}×${pv.height}`);
+  if (pv.format) meta.push(String(pv.format).toUpperCase());
+  if (Number(pv.outputBytes) > 0) meta.push(fmtBytes(pv.outputBytes));
+  return `<div class="pipe-preview-box" data-testid="pipe-preview-result"><img src="${esc(pv.dataUrl)}" alt="${esc(t('pipe.previewAlt'))}" draggable="false"><div class="small muted">${esc(t('pipe.previewMeta', { meta: meta.join(' · ') }))}</div></div>`;
+}
+function updatePipelinePreviewDom(ts) {
+  const box = document.getElementById('pipePreviewBox');
+  if (box) box.innerHTML = renderPipelinePreview(ts);
+}
+let _pipePreviewTimer = 0;
+function schedulePipelinePreview(ts, force, wait) {
+  if (!ts || ts.id !== 'image-pipeline') return;
+  if (!force && !ts.pipePreview) return;
+  if (_pipePreviewTimer) clearTimeout(_pipePreviewTimer);
+  ts.pipePreview = Object.assign({}, ts.pipePreview || {}, { loading: true, error: '' });
+  updatePipelinePreviewDom(ts);
+  _pipePreviewTimer = setTimeout(() => { _pipePreviewTimer = 0; runPipelinePreview(ts); }, wait != null ? wait : 420);
+}
+async function runPipelinePreview(ts) {
+  if (state.tool !== ts || ts.id !== 'image-pipeline') return;
+  const tl = toolById(ts.id);
+  if (!tl) return;
+  const files = (ts.files || []).map(String);
+  if (!files.length) { ts.pipePreview = { error: t('pipe.needPreviewFile') }; updatePipelinePreviewDom(ts); return; }
+  const parsed = pipelineState(ts);
+  if (!parsed.ok) { ts.pipePreview = { error: pipeParseErrorText(parsed) }; updatePipelinePreviewDom(ts); return; }
+  const options = buildRunOptions(tl, ts);
+  const steps = String(options.steps == null ? '' : options.steps);
+  ts.pipePreview = Object.assign({}, ts.pipePreview || {}, { loading: true, error: '' });
+  updatePipelinePreviewDom(ts);
+  let res = null; let err = null;
+  try { res = await call('pipeline-preview', { files: [files[0]], options: { steps, format: options.format, quality: options.quality } }); }
+  catch (e) { err = e; }
+  if (state.tool !== ts || ts.id !== 'image-pipeline') return;
+  if (err) {
+    const code = String((err && err.code) || '');
+    ts.pipePreview = { error: code === 'BAD_ACTION' || code === 'BAD_TOOL' ? t('pipe.previewUnavailable') : errMsg(err) };
+    updatePipelinePreviewDom(ts);
+    return;
+  }
+  const data = (res && typeof res === 'object') ? (res.data && typeof res.data === 'object' ? res.data : res) : {};
+  if (!data.dataUrl) { ts.pipePreview = { error: t('pipe.previewEmpty') }; updatePipelinePreviewDom(ts); return; }
+  ts.pipePreview = { dataUrl: String(data.dataUrl), width: Number(data.width) || 0, height: Number(data.height) || 0, outputBytes: Number(data.outputBytes) || 0, format: String(data.format || ''), error: '' };
+  updatePipelinePreviewDom(ts);
+}
+function renderPipelinePanel() {
+  const ts = state.tool;
+  const parsed = pipelineState(ts);
+  const text = String((ts.options && ts.options.steps) || '');
+  const head = `<div class="panel-head"><div><div class="panel-title">${esc(t('pipe.title'))}</div><div class="panel-sub">${esc(t('pipe.sub'))}</div></div></div>`;
+  if (!parsed.ok && parsed.error !== 'empty') {
+    return `<section class="pipe-panel" id="pipelinePanel" data-testid="pipeline-panel">${head}
+      <div class="note note-warn" data-testid="pipe-parse-error">${esc(pipeParseErrorText(parsed))}</div>
+      <div class="pipe-tools"><button type="button" class="btn btn-sm" data-act="pipeline-advanced" data-testid="pipeline-advanced">${esc(t('pipe.toAdvanced'))}</button></div>
+    </section>`;
+  }
+  const steps = parsed.ok ? parsed.steps.slice() : [];
+  const addOptions = PIPELINE_STEP_OPS.map((op) => `<option value="${esc(op)}">${esc(pipeOpLabel(op))}</option>`).join('');
+  const list = steps.map((step, i) => `<div class="pipe-step" data-pipe-step="${i}" data-testid="pipe-step-${i}">
+    <div class="pipe-step-head"><span class="pipe-step-n">${i + 1}</span><span class="pipe-step-op">${esc(pipeOpLabel(step.op))}</span><span class="grow"></span>
+      <button type="button" class="wb-btn" id="pipe-up-${i}" data-act="pipeline-up" data-idx="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('pipe.up'))}" title="${esc(t('pipe.up'))}">↑</button>
+      <button type="button" class="wb-btn" id="pipe-down-${i}" data-act="pipeline-down" data-idx="${i}" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="${esc(t('pipe.down'))}" title="${esc(t('pipe.down'))}">↓</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="pipe-remove-${i}" data-act="pipeline-remove" data-idx="${i}">${esc(t('common.delete'))}</button>
+    </div>
+    <div class="pipe-fields">${pipeFieldsHtml(step, i)}</div>
+  </div>`).join('');
+  return `<section class="pipe-panel" id="pipelinePanel" data-testid="pipeline-panel">${head}
+    ${steps.length ? `<div class="pipe-steps">${list}</div>` : `<div class="wb-empty" data-testid="pipe-empty">${esc(t('pipe.emptyHint'))}</div>`}
+    <div class="pipe-add"><label class="small muted" for="pipelineAddOp">${esc(t('pipe.addOp'))}</label>
+      <select id="pipelineAddOp" data-testid="pipeline-add-op">${addOptions}</select>
+      <button type="button" class="btn btn-sm btn-primary" id="pipelineAdd" data-act="pipeline-add" data-testid="pipeline-add" ${steps.length >= PIPELINE_STEP_LIMIT ? 'disabled' : ''}>${esc(t('pipe.add'))}</button>
+      <span class="small muted">${esc(t('pipe.limit', { n: PIPELINE_STEP_LIMIT }))}</span>
+    </div>
+    <div class="pipe-preview" data-testid="pipe-preview">
+      <div class="pipe-preview-head"><span class="small muted">${esc(t('pipe.previewTitle'))}</span><span class="grow"></span>
+        <button type="button" class="btn btn-sm" data-act="pipeline-preview" data-testid="pipeline-preview" ${(ts.files || []).length ? '' : 'disabled'}>${esc(t('pipe.preview'))}</button></div>
+      <div id="pipePreviewBox">${renderPipelinePreview(ts)}</div>
+    </div>
+    <details class="pipe-text" data-testid="pipe-text"><summary class="small muted">${esc(t('pipe.textSummary'))}</summary><pre id="pipeTextPreview">${esc(text)}</pre></details>
+  </section>`;
+}
+function pipelineFieldChanged(el) {
+  const ts = state.tool;
+  const tl = toolById(ts && ts.id);
+  if (!tl || tl.id !== 'image-pipeline') return;
+  const parsed = pipelineState(ts);
+  if (!parsed.ok) return;
+  const i = Number(el.dataset.idx);
+  const field = String(el.dataset.field || '');
+  const step = parsed.steps[i];
+  if (!step || !field) return;
+  if (el.type === 'checkbox') step[field] = !!el.checked;
+  else step[field] = el.value;
+  const text = serializePipelineSteps(parsed.steps);
+  ts.options.steps = text;
+  ts.pipe = { text, parsed };
+  rememberToolDraft();
+  const ta = document.getElementById('opt-image-pipeline-steps');
+  if (ta && document.activeElement !== ta && ta.value !== text) ta.value = text;
+  const pre = document.getElementById('pipeTextPreview');
+  if (pre && pre.textContent !== text) pre.textContent = text;
+  if (field === 'mode') scheduleRender();
+  schedulePipelinePreview(ts, false);
+}
+function pipelineMutate(fn) {
+  const ts = state.tool;
+  const parsed = pipelineState(ts);
+  let steps = parsed.ok ? parsed.steps.slice() : (parsed.error === 'empty' ? [] : null);
+  if (!steps) return;
+  if (fn(steps) === false) return;
+  const text = serializePipelineSteps(steps);
+  ts.options.steps = text;
+  ts.pipe = { text, parsed: steps.length ? { ok: true, steps, error: '', line: 0 } : { ok: false, steps: [], error: 'empty', line: 0 } };
+  rememberToolDraft();
+  schedulePipelinePreview(ts, false);
+  scheduleRender();
+}
+
+/* ---------- S8：batch-rename 实时预览 / 撤销 ---------- */
+let _renamePreviewTimer = 0;
+function renameKeyOf(tl, ts) {
+  const files = uniq((ts.files || []).map(String));
+  let options = {};
+  try { options = buildRunOptions(tl, ts); } catch { options = normalizeOptions(tl, ts.options); }
+  return JSON.stringify([files, options]);
+}
+function scheduleRenamePreview() {
+  if (_renamePreviewTimer) clearTimeout(_renamePreviewTimer);
+  _renamePreviewTimer = setTimeout(() => { _renamePreviewTimer = 0; runRenamePreview(); }, 320);
+}
+async function runRenamePreview() {
+  const tl = toolById('batch-rename');
+  const ts = state.tool;
+  if (!tl || !ts || ts.id !== 'batch-rename' || state.route.name !== 'tool' || state.route.id !== 'batch-rename') return;
+  const files = uniq((ts.files || []).map(String));
+  const options = buildRunOptions(tl, ts);
+  const key = JSON.stringify([files, options]);
+  if (!files.length) {
+    ts.rename = Object.assign({}, ts.rename || {}, { key, loading: false, preview: [], error: '' });
+    updateRenamePreviewDom();
+    return;
+  }
+  if (ts.rename && ts.rename.key === key && (ts.rename.loading || Array.isArray(ts.rename.preview))) return;
+  ts.rename = Object.assign({}, ts.rename || {}, { key, loading: true, error: '' });
+  updateRenamePreviewDom();
+  let res = null;
+  try { res = await call('rename-preview', { files, options }); }
+  catch {
+    if (state.tool !== ts || ts.id !== 'batch-rename') return;
+    ts.rename = Object.assign({}, ts.rename || {}, { key, loading: false, error: 'preview', preview: null });
+    updateRenamePreviewDom();
+    return;
+  }
+  if (state.tool !== ts || ts.id !== 'batch-rename') return;
+  if (!ts.rename || ts.rename.key !== key) return;
+  const data = (res && typeof res === 'object') ? (res.data && typeof res.data === 'object' ? res.data : res) : {};
+  const preview = Array.isArray(data.preview) ? data.preview : [];
+  ts.rename = Object.assign({}, ts.rename || {}, { key, loading: false, preview, error: '' });
+  updateRenamePreviewDom();
+}
+function renameReasonText(reason) {
+  if (reason == null) return '';
+  return noteTextOf(reason) || '';
+}
+function renderRenamePreviewInner() {
+  const ts = state.tool;
+  const r = ts.rename || {};
+  if (!(ts.files || []).length) return `<div class="small muted">${esc(t('rename.needFiles'))}</div>`;
+  if (r.loading) return `<div class="small muted" data-testid="rename-loading">${esc(t('rename.loading'))}</div>`;
+  if (r.error) return `<div class="small muted" data-testid="rename-error">${esc(t('rename.previewFailed'))}</div>`;
+  const list = Array.isArray(r.preview) ? r.preview : null;
+  if (!list) return `<div class="small muted">${esc(t('rename.waiting'))}</div>`;
+  if (!list.length) return `<div class="small muted">${esc(t('rename.empty'))}</div>`;
+  const skipped = list.filter((x) => x && x.skipped).length;
+  const rows = list.map((x) => {
+    if (!x || typeof x !== 'object') return '';
+    const from = baseName(x.from || '');
+    const to = baseName(x.to || '');
+    const reason = renameReasonText(x.reason);
+    return `<div class="rename-row ${x.skipped ? 'is-skipped' : ''}" data-testid="rename-row"><span class="rename-from" title="${esc(x.from || '')}">${esc(from)}</span><span class="rename-arrow" aria-hidden="true">→</span><span class="rename-to" title="${esc(x.to || '')}">${esc(to || '—')}</span>${x.skipped ? `<span class="badge badge-warn">${esc(t('rename.skipped'))}</span>${reason ? `<span class="rename-reason small muted">${esc(reason)}</span>` : ''}` : ''}</div>`;
+  }).join('');
+  return `<div class="rename-summary small muted" data-testid="rename-summary">${esc(t('rename.summary', { n: list.length, skipped }))}</div><div class="rename-list" data-testid="rename-list">${rows}</div>`;
+}
+function renderRenamePanel() {
+  const ts = state.tool;
+  const undo = ts.rename && ts.rename.undo ? ts.rename.undo : null;
+  return `<section class="rename-panel" id="renamePanel" data-testid="rename-panel">
+    <div class="panel-head"><div><div class="panel-title">${esc(t('rename.title'))}</div><div class="panel-sub">${esc(t('rename.sub'))}</div></div>
+      <button type="button" class="btn btn-sm" data-act="rename-undo" data-testid="rename-undo">${esc(t('rename.undo'))}</button></div>
+    <div id="renamePreviewBox">${renderRenamePreviewInner()}</div>
+    ${undo ? `<div class="note note-info" data-testid="rename-undo-summary">${esc(t('rename.undoSummary', { restored: undo.restored, skipped: undo.skipped }))}</div>` : ''}
+  </section>`;
+}
+function updateRenamePreviewDom() {
+  const box = document.getElementById('renamePreviewBox');
+  if (box) box.innerHTML = renderRenamePreviewInner();
+}
+
+/* ---------- S8：OCR 校对（ocr-recognize / ocr-scan 的 .txt / .docx 输出项） ---------- */
+function ocrResultItems(res) {
+  const d = (res && res.data) || {};
+  const result = d.result || (res && res.result) || {};
+  const items = result.items || result.files || [];
+  return Array.isArray(items) ? items : [];
+}
+function ocrItemForOutput(res, p) {
+  return ocrResultItems(res).find((it) => it && it.ok !== false && String(it.output || '') === String(p)) || null;
+}
+function ocrToolActive() {
+  const tl = toolById(state.tool && state.tool.id);
+  return !!(tl && (tl.id === 'ocr-recognize' || tl.id === 'ocr-scan'));
+}
+function ocrProofBtnHtml(p, res) {
+  if (!ocrToolActive()) return '';
+  const ext = extOfPath(p);
+  if (ext !== '.txt' && ext !== '.docx') return '';
+  const info = ocrLowInfo(ocrItemForOutput(res, p));
+  const badge = info.warn
+    ? `<span class="badge badge-warn" data-testid="ocr-low-badge">${esc(info.avg != null ? t('ocr.lowBadge', { n: info.avg }) : t('ocr.lowBadgeShort'))}</span>`
+    : '';
+  return `${badge}<button type="button" class="btn btn-sm" data-act="ocr-proof" data-path="${esc(p)}" data-testid="ocr-proof">${esc(t('ocr.proof'))}</button>`;
+}
+async function openOcrProof(path) {
+  if (!path) return;
+  openModal({ title: t('ocr.proofTitle'), wide: true, body: `<div class="small muted">${esc(t('ocr.loading'))}</div>` });
+  let text = null; let err = null;
+  try { const r = await call('ocr-proof-read', { path }); text = r && typeof r.text === 'string' ? r.text : ''; }
+  catch (e) { err = e; }
+  if (err) { closeModal(); toast(errMsg(err)); return; }
+  const res = state.tool.result || (state.lastResultByTool && state.lastResultByTool[state.tool.id]) || null;
+  const info = ocrLowInfo(res ? ocrItemForOutput(res, path) : null);
+  const tips = [];
+  if (info.lowLines > 0) tips.push(t('ocr.lowLines', { n: info.lowLines }));
+  if (info.avg != null && info.avg < 70) tips.push(t('ocr.lowAvg', { n: info.avg }));
+  else if (info.avg != null) tips.push(t('ocr.confidenceAvg', { n: info.avg }));
+  const tipHtml = tips.length
+    ? `<div class="note ${info.warn ? 'note-warn' : 'note-info'}" data-testid="ocr-confidence-tip">${tips.map((x) => esc(x)).join('<br>')}</div>`
+    : '';
+  openModal({
+    title: t('ocr.proofTitle'),
+    wide: true,
+    body: `<div class="ocr-proof" data-testid="ocr-proof-editor" data-path="${esc(path)}">
+      <div class="small muted ocr-proof-file">${esc(path)}</div>
+      ${tipHtml}
+      <textarea id="ocrProofText" class="ocr-proof-text" data-testid="ocr-proof-text" spellcheck="false" aria-label="${esc(t('ocr.proofTitle'))}">${esc(text == null ? '' : text)}</textarea>
+      <div class="small muted">${esc(t('ocr.proofHint'))}</div>
+    </div>`,
+    actions: [
+      { label: t('common.cancel'), cls: 'btn-ghost', id: 'ocr-proof-cancel', onClick: () => closeModal() },
+      {
+        label: t('ocr.proofSave'), cls: 'btn-primary', id: 'ocr-proof-save',
+        onClick: async () => {
+          const el = document.getElementById('ocrProofText');
+          const val = el ? el.value : '';
+          try { await call('ocr-proof-save', { path, text: val }); closeModal(); toast(t('ocr.proofSaved')); }
+          catch (e) { toast(errMsg(e)); }
+        },
+      },
+    ],
+  });
+}
+
+/* ---------- S8：pdf-repair 逐页可读性检查（按钮触发，不自动调用） ---------- */
+function repairTargetOf(ts) {
+  const files = (ts.files || []).map(String);
+  if (!files.length) return '';
+  if (!ts.repairTarget || !files.includes(ts.repairTarget)) ts.repairTarget = files[0];
+  return ts.repairTarget;
+}
+function renderRepairPanel() {
+  const ts = state.tool;
+  const files = (ts.files || []).map(String);
+  const target = repairTargetOf(ts);
+  const rc = ts.repairCheck || null;
+  const picker = files.length > 1
+    ? `<select id="repairTarget" data-change="repair-file" data-testid="repair-file" aria-label="${esc(t('repair.pickFile'))}">${files.map((p) => `<option value="${esc(p)}" ${p === target ? 'selected' : ''}>${esc(baseName(p))}</option>`).join('')}</select>`
+    : '';
+  let body = '';
+  if (!target) body = `<div class="small muted">${esc(t('repair.needFile'))}</div>`;
+  else if (rc && rc.path === target && rc.loading) body = `<div class="small muted" data-testid="repair-loading">${esc(t('repair.loading'))}</div>`;
+  else if (rc && rc.path === target && rc.error) body = `<div class="note note-danger" data-testid="repair-error">${esc(t('repair.failed', { msg: rc.error }))}</div>`;
+  else if (rc && rc.path === target && Array.isArray(rc.pages) && rc.pages.length) {
+    const readable = rc.pages.filter((x) => x && x.readable === true).length;
+    const list = rc.pages.map((x, i) => {
+      const ok = !!(x && x.readable === true);
+      const reason = x && x.reason ? (noteTextOf(x.reason) || '') : '';
+      return `<div class="repair-row ${ok ? 'is-ok' : 'is-bad'}" data-testid="repair-row"><span class="repair-page">${esc(t('repair.page', { n: Number(x && x.page) || i + 1 }))}</span><span class="badge ${ok ? 'badge-ok' : 'badge-danger'}">${esc(ok ? t('repair.readable') : t('repair.unreadable'))}</span>${reason ? `<span class="small muted repair-reason">${esc(reason)}</span>` : ''}</div>`;
+    }).join('');
+    body = `<div class="repair-summary small muted" data-testid="repair-summary">${esc(t('repair.summary', { readable, total: rc.pages.length }))}</div><div class="repair-list" data-testid="repair-list">${list}</div>`;
+  } else body = `<div class="small muted" data-testid="repair-idle">${esc(t('repair.idle'))}</div>`;
+  return `<section class="repair-panel" id="repairPanel" data-testid="repair-panel">
+    <div class="repair-head"><div><div class="panel-title">${esc(t('repair.title'))}</div><div class="panel-sub">${esc(t('repair.sub'))}</div></div>
+      <div class="repair-actions">${picker}<button type="button" class="btn btn-sm" data-act="repair-check" data-testid="repair-check" ${target ? '' : 'disabled'}>${esc(t('repair.check'))}</button></div></div>
+    <div id="repairBox">${body}</div>
+  </section>`;
+}
+async function runRepairCheck() {
+  const ts = state.tool;
+  const tl = toolById(ts && ts.id);
+  if (!tl || tl.id !== 'pdf-repair') return;
+  const path = repairTargetOf(ts);
+  if (!path) { toast(t('repair.needFile')); return; }
+  ts.repairCheck = { path, loading: true, error: '', pages: [], total: 0 };
+  scheduleRender();
+  let res = null; let err = null;
+  try { res = await call('pdf-repair-pages', { path, password: String((ts.options && ts.options.password) || '') }); }
+  catch (e) { err = e; }
+  if (state.tool !== ts || ts.id !== 'pdf-repair') return;
+  if (err) {
+    const code = String((err && err.code) || '');
+    ts.repairCheck = { path, loading: false, error: code === 'BAD_ACTION' || code === 'BAD_TOOL' ? t('repair.unavailable') : errMsg(err), pages: [], total: 0 };
+    scheduleRender();
+    return;
+  }
+  const data = (res && typeof res === 'object') ? (res.data && typeof res.data === 'object' ? res.data : res) : {};
+  const pages = Array.isArray(data.pages) ? data.pages : [];
+  ts.repairCheck = { path, loading: false, error: '', pages, total: Number(data.total) || pages.length };
+  scheduleRender();
+}
+
 function renderOptionsPanel(tl) {
   const ts = state.tool;
-  const opts = tl.options || [];
+  const visualSteps = tl.id === 'image-pipeline' && pipelineMode(ts) === 'visual';
+  const opts = (tl.options || []).filter((o) => !(visualSteps && o.key === 'steps'));
   const fold = opts.length > 4;
   const primary = fold ? opts.slice(0, 4) : opts;
   const extra = fold ? opts.slice(4) : [];
@@ -1466,19 +2365,37 @@ function renderOptionsPanel(tl) {
         <div id="formFieldsBox">${renderFormFieldsInner()}</div>
       </section>`
     : '';
+  const customPanels = [
+    formPanel,
+    tl.id === 'pdf-visual-organize' ? renderPdfWorkbenchPanel() : '',
+    visualSteps ? renderPipelinePanel() : '',
+    tl.id === 'pdf-repair' ? renderRepairPanel() : '',
+  ].join('');
+  const afterPanel = tl.id === 'batch-rename' ? renderRenamePanel() : '';
+  if (tl.id === 'batch-rename') {
+    const curKey = renameKeyOf(tl, ts);
+    if (!ts.rename || ts.rename.key !== curKey) scheduleRenamePreview();
+  }
   return `<section class="panel" id="optionsPanel" data-testid="options-panel">
     <div class="panel-head"><div class="panel-title">${esc(t('tool.options'))}</div>
       ${opts.length ? `<button type="button" class="link-btn" data-act="reset-options">${esc(t('tool.reset'))}</button>` : ''}</div>
-    ${formPanel}
+    ${customPanels}
     ${opts.length ? `<div class="opt-list">${primary.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div>
       ${extra.length ? `<details class="opt-more" data-opt-more="${esc(tl.id)}" ${moreOpen ? 'open' : ''}><summary><span class="opt-more-title">${esc(t('tool.moreOptions', { n: extra.length }))}</span>${extraChanged ? `<span class="small muted"> · ${esc(t('tool.extraOptionsSet', { n: extraChanged }))}</span>` : ''}</summary>
         <div class="opt-list opt-more-list">${extra.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div></details>` : ''}` : `<div class="small muted">${esc(t('tool.noOptions'))}</div>`}
+    ${afterPanel}
   </section>`;
+}
+
+/** 工具所需的最少输入数：目录里 min=0 表示可以零文件运行（如二维码生成），不能按缺省值 1 处理。 */
+function toolMin(tl) {
+  const n = Number(tl && tl.min);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 1;
 }
 
 function renderRunPanel(tl, entry) {
   const ts = state.tool; const n = ts.files.length;
-  const min = Math.max(1, Number(tl.min) || 1);
+  const min = toolMin(tl);
   if (entry && entry.status === 'running') {
     const shown = Math.max(1, Math.min(entry.current || 0, entry.total || 1));
     const pct = entry.total > 0 ? Math.max(0, Math.min(100, Math.round((shown / entry.total) * 100))) : 0;
@@ -1607,11 +2524,12 @@ function retryInfoOf(res) {
   return { files: inputs, explicit: false, count: inputs.length };
 }
 
-function renderOutputRows(outputs, outDir, showAll) {
+function renderOutputRows(outputs, outDir, showAll, res) {
   const list = outputs || [];
   const shown = showAll ? list : list.slice(0, 14);
   return `<div class="output-list">${shown.map((p) => `<div class="output-row" data-testid="result-output">
       <span class="oname" title="${esc(p)}">${esc(baseName(p))}</span>
+      ${ocrProofBtnHtml(p, res)}
       <button type="button" class="btn btn-sm btn-ghost" data-act="open-output" data-path="${esc(p)}">${esc(t('result.open'))}</button>
       <button type="button" class="btn btn-sm btn-ghost" data-act="reveal-output" data-path="${esc(p)}" title="${esc(t('common.reveal'))}" aria-label="${esc(t('common.reveal'))}${esc(baseName(p))}">${esc(t('common.reveal'))}</button>
     </div>`).join('')}</div>
@@ -1638,6 +2556,7 @@ function renderResultCard(tl, res) {
   const retryBtn = failed > 0 && retry.count > 0 ? `<button type="button" class="btn btn-sm btn-primary" data-act="result-retry" data-testid="result-retry">${esc(t(retry.explicit ? 'result.retryFailed' : 'result.retryAll', { n: retry.count }))}</button>` : '';
   const retryNote = failed > 0 && retry.count > 0 && !retry.explicit ? `<div class="small muted result-retry-note" data-testid="result-retry-note">${esc(t('result.retryAllNote', { n: retry.count }))}</div>` : '';
   const historyBtn = `<button type="button" class="btn btn-sm btn-ghost" data-act="goto-history" data-testid="result-goto-history">${esc(t('result.viewHistory'))}</button>`;
+  const renameUndoBtn = tl && tl.id === 'batch-rename' ? `<button type="button" class="btn btn-sm" data-act="rename-undo" data-testid="rename-undo-result">${esc(t('rename.undo'))}</button>` : '';
   if (kind === 'failed' || kind === 'cancelled' || (res.error && res.error.code === 'CANCELLED')) {
     const cancelled = kind === 'cancelled';
     const err = res.error || {};
@@ -1648,10 +2567,11 @@ function renderResultCard(tl, res) {
       <div class="result-head"><span class="r-ico" aria-hidden="true">${cancelled ? '◷' : '✕'}</span><div class="result-title" id="resultTitle" tabindex="-1">${esc(title)}</div></div>
       <div class="result-out">${esc(msg)}</div>
       ${failGroup}
-      ${outputs.length ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${outDir ? copyBtn : ''}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs)}` : ''}
+      ${outputs.length ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${outDir ? copyBtn : ''}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs, res)}` : ''}
       ${!cancelled && (err.code || err.message || err.detail) ? `<details class="err-details" data-testid="result-error-details"><summary>${esc(t('err.details'))}</summary><pre>${esc(errDetailText(err))}</pre></details>` : ''}
       <div class="result-actions">
         ${retryBtn}
+        ${renameUndoBtn}
         ${outDir ? `<button type="button" class="btn btn-sm" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
         ${outDir && !outputs.length ? copyBtn : ''}
         ${historyBtn}
@@ -1689,10 +2609,11 @@ function renderResultCard(tl, res) {
     <div class="result-counts" data-testid="result-counts">${counts.join('')}</div>
     ${failGroup}
     ${outDir ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${copyBtn}</div>` : ''}
-    ${outputs.length ? renderOutputRows(outputs, outDir, ts.showAllOutputs) : `<div class="small muted">${esc(t('result.noOutputs'))}</div>`}
+    ${outputs.length ? renderOutputRows(outputs, outDir, ts.showAllOutputs, res) : `<div class="small muted">${esc(t('result.noOutputs'))}</div>`}
     ${notes.length ? `<div class="result-notes"><div style="font-weight:600;margin-bottom:2px">${esc(t('result.notes'))}</div><ul>${notes.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}
     <div class="result-actions">
       ${retryBtn}
+      ${renameUndoBtn}
       ${outDir ? `<button type="button" class="btn btn-sm" id="open-out-folder" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
       ${historyBtn}
       <button type="button" class="btn btn-sm btn-ghost" data-act="result-close">${esc(t('result.close'))}</button>
@@ -1866,6 +2787,9 @@ function openTool(id, opts = {}) {
   navigate({ name: 'tool', id });
   if (ts.files.length) ensureFileMeta(ts.files).then((got) => { if (got && state.tool === ts) scheduleRender(); });
   if (tool.id === 'pdf-fill-form' && ts.files.length === 1) refreshFormFields();
+  if (tool.id === 'pdf-visual-organize') wbSyncAndLoad(ts);
+  if (tool.id === 'batch-rename') scheduleRenamePreview();
+  if (tool.id === 'pdf-repair') { ts.repairCheck = null; ts.repairTarget = ts.files[0] || ''; }
 }
 
 function openEditor(path, initial) {
@@ -1955,6 +2879,12 @@ async function afterToolFilesChanged(tsRef) {
     if (got && state.tool === ts) scheduleRender();
   }
   if (tl && tl.id === 'pdf-fill-form') refreshFormFields();
+  if (tl && tl.id === 'pdf-visual-organize') wbSyncAndLoad(ts);
+  if (tl && tl.id === 'batch-rename') scheduleRenamePreview();
+  if (tl && tl.id === 'pdf-repair') {
+    ts.repairCheck = null;
+    if (!(ts.files || []).includes(ts.repairTarget)) ts.repairTarget = (ts.files || [])[0] || '';
+  }
 }
 async function addPathsToTool(paths) {
   if (!paths || !paths.length) return 0;
@@ -2066,7 +2996,8 @@ function reminderOn() { return LS.get('zj.reminder.v1', true) !== false; }
 function enqueueRunWith(tl, files, options, outDir) {
   if (!tl) return false;
   const list = uniq((files || []).map(String).filter(Boolean)).slice(0, 300);
-  if (!list.length) { toast(t('tool.needFile')); return false; }
+  // 目录里 min=0 的工具（如二维码生成）允许零文件入队；其余工具仍要求至少一个输入。
+  if (!list.length && toolMin(tl) > 0) { toast(t('tool.needFile')); return false; }
   const opts = options && typeof options === 'object' ? options : {};
   const entry = {
     id: uid('task'), tool: tl.id, files: list, options: opts, outDir: outDir || opts.outDir || '',
@@ -2085,8 +3016,8 @@ function enqueueRun() {
   const tl = toolById(state.tool.id);
   if (!tl) return;
   const ts = state.tool; const n = ts.files.length;
-  const min = Math.max(1, Number(tl.min) || 1);
-  if (n === 0) { toast(t('tool.needFile')); return; }
+  const min = toolMin(tl);
+  if (n === 0 && min > 0) { toast(t('tool.needFile')); return; }
   if (n < min) { toast(t('tool.needMore', { n: min, m: min - n })); return; }
   if (Date.now() - (state.enqueueAt || 0) < 350) return;
   state.enqueueAt = Date.now();
@@ -2790,6 +3721,13 @@ function renderGeneralPanel() {
             <button type="button" class="btn btn-sm btn-ghost" id="settingsOutDirReset" data-act="settings-outdir-reset" ${s.outputDir ? '' : 'disabled'}>${esc(t('settings.outDirReset'))}</button>
           </div>
           <div class="small muted">${esc(t('settings.outDirDefault'))}</div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label"><div class="sl-title">${esc(t('settings.outputName'))}</div><div class="sl-hint">${esc(t('settings.outputNameHint'))}</div></div>
+        <div class="set-control">
+          <input type="text" id="settingOutputName" data-testid="setting-output-name" data-change="setting-output-name" maxlength="200" value="${esc(s.outputNameTemplate || '')}" placeholder="{name}-{date}-{index}" autocomplete="off" spellcheck="false" aria-label="${esc(t('settings.outputName'))}">
+          <div class="small muted">${esc(t('settings.outputNameVars'))}</div>
         </div>
       </div>
       <div class="set-row">
@@ -3597,6 +4535,81 @@ async function onAction(act, el, e) {
     }
     case 'files-dismiss-rejected': state.tool.rejectedFiles = []; scheduleRender(); break;
     case 'form-refresh': await refreshFormFields(); break;
+    case 'wb-tab': {
+      const ts = state.tool; const wb = wbState(ts);
+      wb.active = Math.max(0, Math.min(Math.max(0, (ts.files || []).length - 1), Number(ds.idx) || 0));
+      updateWorkbenchDom(ts);
+      const tb = document.getElementById('wbTab-' + wb.active);
+      if (tb && tb.focus) { try { tb.focus({ preventScroll: true }); } catch { /* ignore */ } }
+      break;
+    }
+    case 'wb-reload':
+    case 'wb-retry': {
+      const ts = state.tool; const wb = wbState(ts);
+      const path = (ts.files || [])[wb.active];
+      if (path) { const it = wb.items[path]; if (it) it.error = ''; wbLoadItem(ts, path, true); }
+      break;
+    }
+    case 'wb-first': case 'wb-up': case 'wb-down': case 'wb-last':
+    case 'wb-rotate': case 'wb-split': case 'wb-delete': case 'wb-restore':
+      wbPageAction(state.tool, act, Number(ds.idx));
+      break;
+    case 'pipeline-add': {
+      const sel = document.getElementById('pipelineAddOp');
+      const op = (sel && sel.value) || 'resize';
+      pipelineMutate((steps) => {
+        if (steps.length >= PIPELINE_STEP_LIMIT) { toast(t('pipe.limit', { n: PIPELINE_STEP_LIMIT })); return false; }
+        steps.push(pipelineStepDefaults(op));
+        return true;
+      });
+      break;
+    }
+    case 'pipeline-up':
+      pipelineMutate((steps) => {
+        const i = Number(ds.idx);
+        if (i <= 0 || i >= steps.length) return false;
+        const x = steps[i - 1]; steps[i - 1] = steps[i]; steps[i] = x;
+        return true;
+      });
+      break;
+    case 'pipeline-down':
+      pipelineMutate((steps) => {
+        const i = Number(ds.idx);
+        if (i < 0 || i >= steps.length - 1) return false;
+        const x = steps[i + 1]; steps[i + 1] = steps[i]; steps[i] = x;
+        return true;
+      });
+      break;
+    case 'pipeline-remove':
+      pipelineMutate((steps) => {
+        const i = Number(ds.idx);
+        if (i < 0 || i >= steps.length) return false;
+        steps.splice(i, 1);
+        return true;
+      });
+      break;
+    case 'pipeline-advanced': {
+      const ts = state.tool; const tl = toolById(ts.id);
+      if (tl && tl.id === 'image-pipeline') { ts.options.stepsMode = 'advanced'; rememberToolDraft(); scheduleRender(); }
+      break;
+    }
+    case 'pipeline-preview': schedulePipelinePreview(state.tool, true, 30); break;
+    case 'rename-undo': {
+      const ts = state.tool; const tl = toolById(ts.id);
+      if (!tl || tl.id !== 'batch-rename') break;
+      try {
+        const r = await call('rename-undo', {});
+        const restored = Number(r && r.restored) || 0;
+        const skipped = Number(r && r.skipped) || 0;
+        ts.rename = { key: '', loading: false, preview: null, undo: { restored, skipped, items: Array.isArray(r && r.items) ? r.items.slice(0, 30) : [] } };
+        toast(t('rename.undoDone', { restored, skipped }));
+        scheduleRender();
+        scheduleRenamePreview();
+      } catch (err) { toast(errMsg(err)); }
+      break;
+    }
+    case 'ocr-proof': await openOcrProof(ds.path || ''); break;
+    case 'repair-check': await runRepairCheck(); break;
     case 'copy-path': {
       const ok = await copyToClipboard(ds.path || '');
       toast(ok ? t('result.copied') : t('err.copyFailed'));
@@ -3720,6 +4733,8 @@ function onChange(e) {
     // 保留当前预设选中状态，改为显示"已修改 · 覆盖更新"（不静默清空预设）
     rememberToolDraft();
     updatePresetDirtyDom();
+    if (ts.id === 'image-pipeline' && key === 'stepsMode') scheduleRender();
+    if (ts.id === 'batch-rename') scheduleRenamePreview();
     return;
   }
   if (kind === 'file-check') {
@@ -3752,6 +4767,26 @@ function onChange(e) {
     return;
   }
   switch (kind) {
+    case 'pipe-field': pipelineFieldChanged(el); break;
+    case 'setting-output-name': {
+      const raw = String(el.value || '').trim().slice(0, 200);
+      saveSetting({ outputNameTemplate: raw }).then((next) => {
+        if (!next || typeof next !== 'object') return;
+        if (!Object.prototype.hasOwnProperty.call(next, 'outputNameTemplate')) { toast(t('settings.outputNameUnavailable')); return; }
+        const saved = typeof next.outputNameTemplate === 'string' ? next.outputNameTemplate : raw;
+        const inp = document.getElementById('settingOutputName');
+        if (inp && inp.value !== saved) inp.value = saved;
+        toast(saved ? t('settings.outputNameSaved', { tpl: saved }) : t('settings.outputNameCleared'));
+      });
+      break;
+    }
+    case 'repair-file': {
+      const ts = state.tool;
+      ts.repairTarget = String(el.value || '');
+      ts.repairCheck = null;
+      scheduleRender();
+      break;
+    }
     case 'tool-preset': {
       const pid = el.value;
       const ok = applyPresetToTool(pid);
@@ -3796,6 +4831,14 @@ function onInput(e) {
   if (!kind) return;
   if (kind === 'tools-q') { state.toolsFilter.q = el.value; refreshToolsBody(); }
   else if (kind === 'history-q') { state.historyFilter.q = el.value; renderHistoryGroupsInto(); }
+  else if (kind === 'rename-pattern') {
+    const ts = state.tool;
+    if (ts && ts.id === 'batch-rename') {
+      ts.options.pattern = el.value;
+      rememberToolDraft();
+      scheduleRenamePreview();
+    }
+  } else if (kind === 'pipe-field') pipelineFieldChanged(el);
 }
 
 function isTypingTarget(el) {
@@ -3928,6 +4971,41 @@ function bindEventsOnce() {
     moveFileByDrag(from, after ? idx + 1 : idx);
   });
   document.addEventListener('dragend', () => { fileDrag.from = null; clearFileDragMarks(); });
+  // 页面可视化整理：页卡片拖拽排序（同一输入文件内；按钮移动兜底）
+  const wbDrag = { from: null };
+  const clearWbMarks = () => { $$('.wb-page.is-dragging, .wb-page.is-drag-over-before, .wb-page.is-drag-over-after').forEach((x) => x.classList.remove('is-dragging', 'is-drag-over-before', 'is-drag-over-after')); };
+  document.addEventListener('dragstart', (e) => {
+    const card = e.target && e.target.closest && e.target.closest('[data-wb-page]');
+    if (!card || state.route.name !== 'tool' || state.tool.id !== 'pdf-visual-organize') return;
+    if (card.classList.contains('is-deleted')) { e.preventDefault(); return; }
+    wbDrag.from = Number(card.dataset.idx);
+    if (!Number.isFinite(wbDrag.from)) { wbDrag.from = null; return; }
+    card.classList.add('is-dragging');
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-zj-wb-idx', String(wbDrag.from)); e.dataTransfer.setData('text/plain', ''); } catch { /* ignore */ }
+  });
+  document.addEventListener('dragover', (e) => {
+    if (wbDrag.from == null) return;
+    const card = e.target && e.target.closest && e.target.closest('[data-wb-page]');
+    if (!card || card.classList.contains('is-deleted')) return;
+    e.preventDefault(); e.stopPropagation();
+    try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+    const rect = card.getBoundingClientRect ? card.getBoundingClientRect() : null;
+    const after = rect ? e.clientY > rect.top + rect.height / 2 : false;
+    $$('.wb-page.is-drag-over-before, .wb-page.is-drag-over-after').forEach((x) => x.classList.remove('is-drag-over-before', 'is-drag-over-after'));
+    card.classList.add(after ? 'is-drag-over-after' : 'is-drag-over-before');
+  });
+  document.addEventListener('drop', (e) => {
+    if (wbDrag.from == null) return;
+    const card = e.target && e.target.closest && e.target.closest('[data-wb-page]');
+    if (!card || card.classList.contains('is-deleted') || state.route.name !== 'tool' || state.tool.id !== 'pdf-visual-organize') { wbDrag.from = null; clearWbMarks(); return; }
+    e.preventDefault(); e.stopPropagation();
+    const from = wbDrag.from; const idx = Number(card.dataset.idx);
+    const rect = card.getBoundingClientRect ? card.getBoundingClientRect() : null;
+    const after = rect ? e.clientY > rect.top + rect.height / 2 : false;
+    wbDrag.from = null; clearWbMarks();
+    wbMovePage(state.tool, from, after ? idx + 1 : idx);
+  });
+  document.addEventListener('dragend', () => { wbDrag.from = null; clearWbMarks(); });
   // "更多设置"折叠状态按工具记忆
   document.addEventListener('toggle', (e) => {
     const d = e.target;

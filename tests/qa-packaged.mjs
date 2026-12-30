@@ -5,7 +5,7 @@
 // 隔离：所有数据写入临时目录（ZHIJIAN_DATA_DIR），统计上报关闭，打开结果/文件夹/官网被记录到日志而不真的拉起窗口。
 // 截图：默认写入 test-output/qa-shots/；可用 ZHIJIAN_QA_SHOTS 指定目录；ZHIJIAN_QA_KEEP=1 保留临时夹具目录。
 // 1.2.0：界面 DOM 统一为 kebab-case（侧栏 nav-*、工具盘 .tool-card、文件 #pick-files-btn、运行 #run-button 等），
-//        45 个工具；本脚本按 1.2.0 的界面与语义维护（图片压缩"最小可达"、历史"再次处理"、表单点选填写等）。
+//        57 个工具（1.2.0 的 45 个 + 2026-12-30 核心迭代新增 12 个）；本脚本按当前界面与语义维护。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -420,7 +420,7 @@ async function main() {
   await launch();
 
   // ===== A. 启动与中文首屏 =====
-  await check('启动', '中文首屏：45 工具、分类 13/18/7/3/1/3、独立 userData', async () => {
+  await check('启动', '中文首屏：57 工具、分类 15/22/9/3/1/7、独立 userData', async () => {
     const info = await evalJS(`(() => {
       const s = window.ZJApp.state;
       const cats = s.categories.filter((c) => c.id !== 'all').map((c) => ({ id: c.id, n: s.tools.filter((t) => t.cat === c.id).length }));
@@ -436,18 +436,18 @@ async function main() {
         brand: q('#brandName'),
       };
     })()`);
-    assert.equal(info.tools, 45, '首页/选择器应有 45 个工具');
-    assert.deepEqual(info.cats.map((c) => c.n), [13, 18, 7, 3, 1, 3], '分类工具数应为 13/18/7/3/1/3: ' + JSON.stringify(info.cats));
-    assert.equal(info.homeCards, 45, '首页应渲染 45 张工具卡片');
+    assert.equal(info.tools, 57, '首页/选择器应有 57 个工具');
+    assert.deepEqual(info.cats.map((c) => c.n), [15, 22, 9, 3, 1, 7], '分类工具数应为 15/22/9/3/1/7: ' + JSON.stringify(info.cats));
+    assert.equal(info.homeCards, 57, '首页应渲染 57 张工具卡片');
     assert.ok(/历史/.test(info.nav), '默认界面应为中文: ' + info.nav);
     assert.ok(/今天想处理/.test(info.title), info.title);
-    assert.ok(/45/.test(info.allToolsText), '全部工具入口应写明 45 个工具: ' + info.allToolsText);
+    assert.ok(/57/.test(info.allToolsText), '全部工具入口应写明 57 个工具: ' + info.allToolsText);
     assert.ok(info.brand.length > 0);
     const st = await stateInfo();
     assert.equal(st.ok, true);
     assert.equal(st.data.userData, dataDir, 'userData 必须指向测试临时目录');
     assert.equal(st.data.platform, process.platform);
-    assert.equal(st.data.tools.length, 45);
+    assert.equal(st.data.tools.length, 57);
     appVersion = st.data.version;
     assert.equal(appVersion, PKG_VERSION, '打包版版本号应与 package.json 一致');
     await shot('zh-01-首屏.png');
@@ -1029,24 +1029,24 @@ async function main() {
   });
 
   // ===== N. 全部工具 / 切换工具 / 新建任务 / 搜索统一 =====
-  await check('新建任务', '侧栏「新建任务」回工作台；全部工具页 45 个工具、6 个分类筛选', async () => {
+  await check('新建任务', '侧栏「新建任务」回工作台；全部工具页 57 个工具、6 个分类筛选', async () => {
     await clickSel('#nav-new-task');
     await waitFor(`window.ZJApp.state.route.name === 'workbench' && !!document.querySelector('#homeDropzone')`, 6000);
     const homeCards = await evalJS(`document.querySelectorAll('#tool-grid .tool-card').length`);
-    assert.equal(homeCards, 45);
+    assert.equal(homeCards, 57);
     await clickSel('#nav-tools');
     await waitFor(`window.ZJApp.state.route.name === 'tools' && !!document.querySelector('#toolsBody')`, 6000);
     const info = await evalJS(`({ cards: document.querySelectorAll('#toolsBody .tool-card').length, chips: document.querySelectorAll('#tools-cats .chip').length, count: (document.querySelector('#toolsCount') || {}).textContent || '' })`);
-    assert.equal(info.cards, 45, '全部工具页应有 45 个工具');
+    assert.equal(info.cards, 57, '全部工具页应有 57 个工具');
     assert.equal(info.chips, 7, '分类筛选应为 全部 + 6 分类');
-    assert.ok(/45/.test(info.count), info.count);
+    assert.ok(/57/.test(info.count), info.count);
     await clickSel('#tools-cats [data-testid="cat-filter-pdf"]');
-    await waitFor(`document.querySelectorAll('#toolsBody .tool-card').length === 18`, 5000);
+    await waitFor(`document.querySelectorAll('#toolsBody .tool-card').length === 22`, 5000);
     await clickSel('#tools-cats [data-cat="all"]');
-    await waitFor(`document.querySelectorAll('#toolsBody .tool-card').length === 45`, 5000);
+    await waitFor(`document.querySelectorAll('#toolsBody .tool-card').length === 57`, 5000);
     assert.ok(await visible('#nav-history'), '左侧历史入口应常驻可见');
     await shot('zh-15b-全部工具页.png');
-    return `home=${homeCards} tools=45 chips=${info.chips} pdfCat=18`;
+    return `home=${homeCards} tools=57 chips=${info.chips} pdfCat=22`;
   });
   await check('切换工具', '工具页「返回」回全部工具，可直接换类型；侧栏导航常驻', async () => {
     await clickSel('.tool-card[data-id="pdf-merge"]');
@@ -1061,7 +1061,7 @@ async function main() {
   await check('工具页', '下拉选项标签本地化（不是 none/keep 等原始值）', async () => {
     await freshTool('pdf-split');
     const zhMode = await evalJS(`[...document.querySelectorAll('#opt-pdf-split-mode option')].map((o) => o.textContent.trim())`);
-    assert.deepEqual(zhMode, ['每页一个文件', '每 N 页一个', '按页码范围'], '中文下拉标签: ' + zhMode.join(' | '));
+    assert.deepEqual(zhMode, ['每页一个文件', '每 N 页一个', '按页码范围', '按书签拆分'], '中文下拉标签: ' + zhMode.join(' | '));
     await freshTool('pdf-compress');
     const zhPreset = await evalJS(`[...document.querySelectorAll('#opt-pdf-compress-preset option')].map((o) => o.textContent.trim())`);
     assert.deepEqual(zhPreset, ['更清晰', '均衡（推荐）', '更小', '强压缩'], '压缩档位中文标签: ' + zhPreset.join(' | '));
@@ -1094,7 +1094,8 @@ async function main() {
         assert.deepEqual(pageIds, ['batch-rename'], '改名应只命中批量重命名: ' + pageIds.join(','));
       } else if (q === '表格') {
         assert.ok(['pdf-to-excel', 'ocr-table', 'table-convert'].every((id) => pageIds.includes(id)), '表格应命中 PDF 转 Excel / 表格识别 / 表格转换: ' + pageIds.join(','));
-        assert.ok(!pageIds.includes('xlsx-compress') && !pageIds.includes('pdf-to-word'), '表格不应命中 Excel 压缩 / PDF 转 Word: ' + pageIds.join(','));
+        // 2026-12-30：PDF 转 Word/Markdown、Office 转文本、表单批量填写都新增了表格能力，命中“表格”属合理；Excel 压缩仍不应被误命中。
+        assert.ok(!pageIds.includes('xlsx-compress'), '表格不应命中 Excel 压缩: ' + pageIds.join(','));
       }
       report.push(`${q}→${pageIds.length}`);
       await clickSel('#paletteClose');
@@ -1105,15 +1106,15 @@ async function main() {
     await sleep(80);
     return report.join(' | ');
   });
-  await check('搜索统一', '⌘K 空查询与清空后无重复项（45 工具 + 5 快捷入口，各出现一次）', async () => {
+  await check('搜索统一', '⌘K 空查询与清空后无重复项（57 工具 + 5 快捷入口，各出现一次）', async () => {
     // 键盘 ⌘K 打开
     await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))`);
     await waitFor(`!document.querySelector('#palette').hidden && !!document.querySelector('#palette-input')`, 5000);
     const readPal = () => evalJS(`(() => { const items = [...document.querySelectorAll('#paletteList .palette-item')]; const tools = items.map((e) => e.getAttribute('data-testid') || '').filter((v) => !v.startsWith('palette-item-cmd:')).map((v) => v.replace('palette-item-', '')); return { total: items.length, tools, cmds: items.length - tools.length }; })()`);
     const empty = await readPal();
-    assert.equal(empty.tools.length, 45, '空查询应列出全部 45 个工具: ' + empty.tools.length);
-    assert.equal(new Set(empty.tools).size, 45, '空查询工具不应重复');
-    assert.equal(empty.total, 50, '空查询 = 45 工具 + 5 快捷入口，实际 ' + empty.total);
+    assert.equal(empty.tools.length, 57, '空查询应列出全部 57 个工具: ' + empty.tools.length);
+    assert.equal(new Set(empty.tools).size, 57, '空查询工具不应重复');
+    assert.equal(empty.total, 62, '空查询 = 57 工具 + 5 快捷入口，实际 ' + empty.total);
     await evalJS(`(() => { const el = document.querySelector('#palette-input'); el.value = '改名'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await sleep(120);
     const typed = await readPal();
@@ -1121,9 +1122,9 @@ async function main() {
     await evalJS(`(() => { const el = document.querySelector('#palette-input'); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await sleep(120);
     const cleared = await readPal();
-    assert.equal(cleared.tools.length, 45, '清空后应回到 45 个工具: ' + cleared.tools.length);
-    assert.equal(new Set(cleared.tools).size, 45, '清空后工具不应重复');
-    assert.equal(cleared.total, 50, '清空后总数应回到 50，实际 ' + cleared.total);
+    assert.equal(cleared.tools.length, 57, '清空后应回到 57 个工具: ' + cleared.tools.length);
+    assert.equal(new Set(cleared.tools).size, 57, '清空后工具不应重复');
+    assert.equal(cleared.total, 62, '清空后总数应回到 62，实际 ' + cleared.total);
     await shot('zh-16a-搜索面板空查询.png');
     await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await waitFor(`document.querySelector('#palette').hidden`, 4000);
@@ -1636,7 +1637,7 @@ async function main() {
     assert.ok(!/[\u3400-\u9fff]/.test(visibleErr), '英文界面可见错误不应含中文: ' + visibleErr);
     assert.ok(/range|page/i.test(visibleErr), visibleErr);
     const labels = await evalJS(`[...document.querySelectorAll('#opt-pdf-split-mode option')].map((o) => o.textContent.trim())`);
-    assert.deepEqual(labels, ['One per page', 'Every N pages', 'By ranges'], '英文下拉标签: ' + labels.join(' | '));
+    assert.deepEqual(labels, ['One per page', 'Every N pages', 'By ranges', 'By bookmarks'], '英文下拉标签: ' + labels.join(' | '));
     await shot('en-06-错误文案英文.png');
     // 切回中文，后续用例保持中文界面
     await openSettings('general');

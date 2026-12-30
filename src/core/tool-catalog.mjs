@@ -1,4 +1,4 @@
-// 指间轻转 · 45 工具统一目录（主进程与渲染层共用）
+// 指间轻转 · 57 工具统一目录（主进程与渲染层共用）
 // 字段：id, cat, num, name/desc (zh/en), kind, multiple, min, options[], component?
 
 const sel = (key, zhLabel, enLabel, choices, def) => ({
@@ -27,6 +27,8 @@ const lenText = (key, zhLabel, enLabel, def = '0') => ({
     en: 'Accepts percent (e.g. 10%), pixels (e.g. 200px), or a plain number (pixels)',
   },
 });
+// PDF 输入密码（可选）：key 含 password，界面自动渲染为掩码；历史/队列/预设不落盘。
+const pw = () => txt('password', '打开密码（可选）', 'Open password (optional)', '', '仅用于打开加密 PDF', 'Only used to open encrypted PDFs');
 
 const C = (id, cat, numId, nameZh, nameEn, kind, multiple, labels = {}) => ({
   id, cat, num: numId, kind, multiple,
@@ -144,13 +146,15 @@ export const TOOLS = [
     ],
   }),
   C('image-to-pdf', 'image', 'I09', '图片转 PDF', 'Images to PDF', 'images', true, {
-    d: '把多张图片按顺序合成一份 PDF。', ed: 'Combine images in order into one PDF.',
+    d: '把多张图片按顺序合成一份 PDF；可选每页排 2/4/6/9 张，并可加页码。', ed: 'Combine images in order into one PDF; optionally place 2/4/6/9 images per page and add page numbers.',
     options: [
       txt('filename', '输出文件名', 'Output name', '图片合集', '图片合集', 'image-collection'),
       sel('pageSize', '页面大小', 'Page size', [['auto', '跟随图片', 'Match image'], ['a4', 'A4', 'A4']], 'auto'),
       sel('orientation', '方向', 'Orientation', [['auto', '自动', 'Auto'], ['portrait', '竖向', 'Portrait'], ['landscape', '横向', 'Landscape']], 'auto'),
       num('marginMm', '页边距（毫米）', 'Margin (mm)', 0, 'mm', 0, 60),
       num('quality', '画质', 'Quality', 86, '1–100', 40, 100),
+      sel('perPage', '每页张数', 'Images per page', [['1', '1 张', '1'], ['2', '2 张', '2'], ['4', '4 张（2×2）', '4 (2×2)'], ['6', '6 张（2×3）', '6 (2×3)'], ['9', '9 张（3×3）', '9 (3×3)']], '1'),
+      sw('pageNumbers', '每页加页码', 'Add page numbers', false),
     ], order: true,
   }),
   C('pdf-to-images', 'image', 'I10', 'PDF 转图片', 'PDF to images', 'pdfs', false, {
@@ -159,6 +163,7 @@ export const TOOLS = [
       sel('format', '格式', 'Format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG'], ['webp', 'WebP', 'WebP']], 'png'),
       num('dpi', '清晰度（DPI）', 'Resolution (DPI)', 150, '72–600', 72, 600),
       txt('ranges', '页码范围（如 1-3,5）', 'Pages (e.g. 1-3,5)', '', '', ''),
+      pw(),
     ],
   }),
   C('image-info', 'image', 'I11', '照片信息', 'Photo info', 'images', true, {
@@ -170,6 +175,7 @@ export const TOOLS = [
   C('image-pipeline', 'image', 'I12', '多步处理', 'Multi-step images', 'images', true, {
     d: '把改尺寸、裁剪、水印、压缩、转格式、去信息串起来一次跑完。', ed: 'Chain resize, crop, watermark, compress, convert and strip metadata.',
     options: [
+      sel('stepsMode', '步骤编辑方式', 'Step editor', [['visual', '可视化步骤', 'Visual steps'], ['advanced', '高级：文本语法', 'Advanced: text syntax']], 'visual'),
       area('steps', '步骤（每行一个，如 resize 800 fit / watermark 文字 / convert webp）', 'Steps (one per line)', 'resize,1024,fit\nconvert,webp,80', '', ''),
     ],
   }),
@@ -185,11 +191,32 @@ export const TOOLS = [
       sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
     ],
   }),
-  // ───────── PDF 18 ─────────
+  C('image-ico', 'image', 'I14', 'ICO 图标', 'ICO icons', 'images', true, {
+    d: '把图片做成 Windows 图标（.ico），每个尺寸以 PNG 内嵌；默认 16/32/48/64/128/256。', ed: 'Turn images into Windows icons (.ico) with PNG-embedded sizes; default 16/32/48/64/128/256.',
+    options: [
+      txt('sizes', '尺寸列表（像素，逗号分隔）', 'Sizes (px, comma separated)', '16,32,48,64,128,256', '', ''),
+      sel('square', '非正方形图片', 'Non-square images', [['pad', '补透明边成方形', 'Pad to square (transparent)'], ['stretch', '直接拉伸成方形', 'Stretch to square']], 'pad'),
+    ],
+  }),
+  C('image-effects', 'image', 'I15', '圆角与阴影', 'Rounded corners & shadow', 'images', true, {
+    d: '批量为图片加圆角、阴影和边框，输出新文件；默认透明背景 PNG。', ed: 'Batch add rounded corners, a shadow and a border, saving new files; default is a transparent PNG.',
+    options: [
+      num('radius', '圆角半径', 'Corner radius', 24, 'px', 0, 500),
+      sw('shadow', '加阴影', 'Add shadow', false),
+      num('shadowBlur', '阴影模糊', 'Shadow blur', 12, 'px', 0, 100),
+      num('shadowOpacity', '阴影不透明度', 'Shadow opacity', 30, '%', 0, 100),
+      num('shadowOffsetY', '阴影下移', 'Shadow offset Y', 4, 'px', 0, 200),
+      num('borderWidth', '边框宽度（0=无）', 'Border width (0 = none)', 0, 'px', 0, 100),
+      txt('borderColor', '边框颜色', 'Border colour', '#000000', '#000000', '#000000'),
+      sel('format', '输出格式', 'Output format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG'], ['webp', 'WebP', 'WebP']], 'png'),
+    ],
+  }),
+  // ───────── PDF 22 ─────────
   C('pdf-to-word', 'pdf', 'P01', 'PDF 转 Word', 'PDF to Word', 'pdfs', false, {
-    d: '保留原版式（整页图片）或提取文字重建可编辑段落。', ed: 'Keep original layout as page images, or rebuild editable paragraphs.',
+    d: '保留原版式（整页图片）或可编辑文字：可编辑模式逐页说明（可编辑页/图片页/识别页），扫描页走 OCR 回填，保留图片，简单表格尽量转成 Word 表格。', ed: 'Keep the original layout (page images) or editable text: editable mode reports each page (editable / image / recognized), OCRs scanned pages, keeps images and turns simple tables into Word tables where possible.',
     options: [
       sel('mode', '方式', 'Mode', [['layout', '保留原版式（整页图片）', 'Keep layout (page images)'], ['editable', '可编辑文字', 'Editable text']], 'layout'),
+      pw(),
     ],
   }),
   C('pdf-to-excel', 'pdf', 'P02', 'PDF 转 Excel', 'PDF to Excel', 'pdfs', false, {
@@ -197,6 +224,7 @@ export const TOOLS = [
     options: [
       sel('mode', '模式', 'Mode', [['table', '表格提取（推荐）', 'Table (recommended)'], ['layout', '保留分行', 'Keep lines']], 'table'),
       txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
+      pw(),
     ],
   }),
   C('pdf-to-ppt', 'pdf', 'P03', 'PDF 转 PPT', 'PDF to PowerPoint', 'pdfs', false, {
@@ -204,6 +232,7 @@ export const TOOLS = [
     options: [
       txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
       num('dpi', '图片清晰度（DPI）', 'Image DPI', 150, '72–300', 72, 300),
+      pw(),
     ],
   }),
   C('pdf-extract-text', 'pdf', 'P04', '提取文字', 'Extract text', 'pdfs', false, {
@@ -211,6 +240,7 @@ export const TOOLS = [
     options: [
       txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
       sw('merge', '连起来读更顺', 'Read continuously', true),
+      pw(),
     ],
   }),
   C('pdf-extract-images', 'pdf', 'P05', '提取 PDF 图片', 'Extract images', 'pdfs', false, {
@@ -218,18 +248,24 @@ export const TOOLS = [
     options: [
       txt('pages', '页码（留空全部）', 'Pages (blank all)', '', '1-3,5', '1-3,5'),
       sw('pageRenders', '整页截图（不提取内嵌图）', 'Render full pages instead', false),
+      pw(),
     ],
   }),
   C('pdf-merge', 'pdf', 'P06', '合并 PDF', 'Merge PDFs', 'pdfs', true, {
-    d: '把多个 PDF 按顺序合成一个。', ed: 'Merge PDFs in the listed order.',
-    options: [txt('filename', '输出文件名', 'Output name', '合并文档', '合并文档', 'merged')], order: true,
+    d: '把多个 PDF 按顺序合成一个，并可为每个源文件加顶级书签。', ed: 'Merge PDFs in the listed order and optionally add a top-level bookmark per source file.',
+    options: [
+      txt('filename', '输出文件名', 'Output name', '合并文档', '合并文档', 'merged'),
+      sw('addBookmarks', '按源文件加书签', 'Add bookmarks per source file', true),
+      pw(),
+    ], order: true,
   }),
   C('pdf-split', 'pdf', 'P07', '拆分 PDF', 'Split PDF', 'pdfs', false, {
-    d: '按页、每 N 页或页码范围拆分成多个文件。', ed: 'Split by page, every N pages or ranges.',
+    d: '按页、每 N 页、页码范围或按书签拆分成多个文件。', ed: 'Split by page, every N pages, ranges or bookmarks.',
     options: [
-      sel('mode', '方式', 'Mode', [['each', '每页一个文件', 'One per page'], ['every', '每 N 页一个', 'Every N pages'], ['ranges', '按页码范围', 'By ranges']], 'each'),
+      sel('mode', '方式', 'Mode', [['each', '每页一个文件', 'One per page'], ['every', '每 N 页一个', 'Every N pages'], ['ranges', '按页码范围', 'By ranges'], ['bookmarks', '按书签拆分', 'By bookmarks']], 'each'),
       num('every', '每 N 页', 'Every N pages', 2, '', 1, 1000),
       txt('ranges', '页码范围（逗号分隔）', 'Ranges (comma separated)', '', '1-3,5', '1-3,5'),
+      pw(),
     ],
   }),
   C('pdf-organize', 'pdf', 'P08', '页面整理', 'Organize pages', 'pdfs', false, {
@@ -239,22 +275,27 @@ export const TOOLS = [
       txt('deletePages', '删除页码（如 2,5-6）', 'Delete pages (e.g. 2,5-6)', '', '', ''),
       num('rotate', '旋转度数（0/90/180/270）', 'Rotate degrees', 0, '', 0, 270),
       txt('filename', '输出文件名', 'Output name', '', '', ''),
+      pw(),
     ],
   }),
   C('pdf-compress', 'pdf', 'P09', '压缩 PDF', 'Compress PDF', 'pdfs', false, {
-    d: '自动比较页面重排与无损重写，取更小结果；不改原文件。', ed: 'Compare raster and lossless results, keeping the smaller copy.',
+    d: '把 PDF 压到更小：可选目标大小与是否保留文字层。保留文字层时只重编码图片、不把页面转成图片；关掉后强压可能栅格化（不可搜索/复制，结果里会说明）。本身已经很小会提示无需压缩。', ed: 'Shrink a PDF: optionally set a target size and choose whether to keep the text layer. When keeping it, only images are re-encoded — pages are not rasterised; turning it off may rasterise (the text becomes unsearchable/unselectable and the result says so). A PDF that is already small reports that no compression was needed.',
     options: [
       sel('preset', '压缩档位', 'Preset', [['light', '更清晰', 'Clearer'], ['balanced', '均衡（推荐）', 'Balanced'], ['small', '更小', 'Smaller'], ['strong', '强压缩', 'Strong']], 'balanced'),
+      num('targetSize', '目标大小（KB，0=不设目标）', 'Target size (KB, 0 = no target)', 0, 'KB', 0, 1000000),
+      sw('keepTextLayer', '保留文字层（不栅格化页面）', 'Keep the text layer (never rasterise pages)', true),
+      pw(),
     ],
   }),
   C('pdf-encrypt', 'pdf', 'P10', '加密 PDF', 'Encrypt PDF', 'pdfs', true, {
-    d: '给 PDF 加打开密码与使用限制；密码不记录。', ed: 'Add an open password and permissions; passwords are never stored.',
+    d: '给 PDF 加打开密码与使用限制；源文件已加密时可在「打开密码」填写，密码不记录。', ed: 'Add an open password and permissions; use "Open password" if the source is already encrypted. Passwords are never stored.',
     options: [
       txt('userPassword', '打开密码', 'Open password', '', '至少 8 位', '8+ characters'),
       txt('ownerPassword', '权限密码（可选）', 'Owner password (optional)', '', '', ''),
       sw('allowPrinting', '允许打印', 'Allow printing', true),
       sw('allowCopying', '允许复制文字', 'Allow copying', true),
       sw('allowEditing', '允许编辑与批注', 'Allow editing', true),
+      pw(),
     ],
   }),
   C('pdf-remove-password', 'pdf', 'P11', '解除密码与限制', 'Remove password', 'pdfs', true, {
@@ -270,6 +311,7 @@ export const TOOLS = [
       txt('color', '颜色', 'Color', '#888888', '#888888', '#888888'),
       sel('position', '位置', 'Position', [['center', '居中', 'Center'], ['tile', '平铺', 'Tile']], 'center'),
       num('rotation', '角度', 'Rotation', 45, '°', -90, 90),
+      pw(),
     ],
   }),
   C('pdf-page-numbers', 'pdf', 'P13', '加页码', 'Add page numbers', 'pdfs', false, {
@@ -279,6 +321,7 @@ export const TOOLS = [
       num('start', '起始编号', 'Start number', 1, '', 0, 100000),
       sel('position', '位置', 'Position', [['bottom-center', '底部居中', 'Bottom center'], ['bottom-right', '底部右侧', 'Bottom right'], ['top-center', '顶部居中', 'Top center']], 'bottom-center'),
       num('fontSize', '字号', 'Font size', 10, 'pt', 6, 48),
+      pw(),
     ],
   }),
   C('pdf-metadata', 'pdf', 'P14', '编辑文件信息', 'Edit metadata', 'pdfs', true, {
@@ -288,17 +331,22 @@ export const TOOLS = [
       txt('author', '作者', 'Author', '', '', ''),
       txt('subject', '主题', 'Subject', '', '', ''),
       txt('keywords', '关键词', 'Keywords', '', '', ''),
+      pw(),
     ],
   }),
   C('pdf-repair', 'pdf', 'P15', '修复 PDF', 'Repair PDF', 'pdfs', true, {
-    d: '尝试重新读取并重写结构损坏的 PDF。', ed: 'Try to salvage a structurally damaged PDF by rewriting it.',
-    options: [],
+    d: '检查并尽量修复结构损坏的 PDF：逐页判断可读性；可选择只保留可读页后另存。原文件不动。', ed: 'Inspect and try to salvage a damaged PDF: checks readability page by page and can keep only readable pages in a new copy. The original stays untouched.',
+    options: [
+      sel('mode', '方式', 'Mode', [['repair', '尽量修复全部页面', 'Repair all pages where possible'], ['keepReadable', '只保留可读页', 'Keep readable pages only']], 'repair'),
+      pw(),
+    ],
   }),
   C('pdf-fill-form', 'pdf', 'P16', '填写表单', 'Fill form', 'pdfs', false, {
     d: '填写 PDF 表单域，另存可继续编辑或固定内容副本。', ed: 'Fill PDF form fields and save a new copy.',
     options: [
       area('fields', '字段（每行 字段名=值）', 'Fields (one per line name=value)', '', '姓名=张三\n日期=2026-01-01', 'name=value'),
       sw('flatten', '固定内容（不再可填）', 'Flatten form', false),
+      pw(),
     ],
   }),
   C('pdf-annotate', 'pdf', 'P17', '批注与签名', 'Annotate & sign', 'pdfs', false, {
@@ -306,6 +354,7 @@ export const TOOLS = [
     options: [
       area('notes', '文本框（每行：页, x, y, 文字；x/y 为 0–1 归一化）', 'Text notes (page,x,y,text; x/y 0–1)', '', '1,0.1,0.1,已阅', '1,0.1,0.1,Reviewed'),
       txt('signatureImage', '签名图片路径（PNG，可选）', 'Signature image path (PNG, optional)', '', '', ''),
+      pw(),
     ],
   }),
   C('pdf-inspect', 'pdf', 'P18', 'PDF 体检', 'Inspect PDF', 'pdfs', true, {
@@ -314,6 +363,39 @@ export const TOOLS = [
     options: [
       sel('report', '报告格式', 'Report format', [['md', 'Markdown', 'Markdown'], ['txt', 'TXT 文本', 'TXT'], ['json', 'JSON', 'JSON']], 'md'),
       txt('password', '打开密码（可选）', 'Open password (optional)', '', '仅用于打开加密 PDF，不会写入报告', 'Only used to open encrypted PDFs; never written to the report'),
+    ],
+  }),
+  C('pdf-to-markdown', 'pdf', 'P19', 'PDF 转 Markdown', 'PDF to Markdown', 'pdfs', true, {
+    d: '把文字型 PDF 转成 Markdown（标题/段落/列表/表格尽力而为）。扫描页没有文字层时，可开启「扫描页先 OCR」（需要文字识别组件）；输出为 <原名>.md。', ed: 'Convert a text-based PDF to Markdown (headings, paragraphs, lists and tables are best effort). For scanned pages without a text layer, turn on "OCR scanned pages" (requires the OCR component). Output: <name>.md.',
+    options: [
+      sw('ocrScanned', '扫描页先 OCR（需要文字识别组件）', 'OCR scanned pages (needs OCR component)', false),
+      sw('mergeParagraphs', '按行距合并段落', 'Merge paragraphs by line spacing', true),
+      pw(),
+    ],
+  }),
+  C('pdf-bookmarks', 'pdf', 'P20', 'PDF 书签', 'PDF bookmarks', 'pdfs', false, {
+    d: '提取 PDF 书签为 JSON/TXT；用 JSON 编辑书签并另存带书签的副本（层级/页码从 1 起）。合并 PDF 可在「合并 PDF」勾选带书签，按书签拆分用「拆分 PDF」的「按书签」方式。', ed: 'Extract PDF bookmarks to JSON/TXT, or edit them from JSON and save a new copy with bookmarks (levels and pages start at 1). Turn on bookmarks in "Merge PDFs", and use "By bookmarks" in "Split PDF".',
+    options: [
+      sel('action', '操作', 'Action', [['extract', '提取书签', 'Extract'], ['edit', '编辑并写回书签', 'Edit and write back']], 'extract'),
+      sel('format', '提取格式', 'Extract format', [['json', 'JSON', 'JSON'], ['txt', 'TXT 文本', 'TXT']], 'json'),
+      area('bookmarks', '书签（JSON：title/page/level，页码与层级从 1 起）', 'Bookmarks (JSON: title/page/level, 1-based)', '', '[{"title":"第一章","page":1,"level":1}]', '[{"title":"Chapter 1","page":1,"level":1}]'),
+      pw(),
+    ],
+  }),
+  C('pdf-fill-batch', 'pdf', 'P21', '表单批量填写', 'Fill form from table', 'any', true, {
+    d: '用 CSV/Excel 批量填写同一份 PDF 表单：表头按字段名匹配，一行生成一份 PDF，并输出字段匹配报告。把模板 PDF 与数据表（CSV/XLSX）一起选入即可，第一份 PDF 为模板、第一份表格为数据。', ed: 'Fill one PDF form from a CSV/Excel table: column headers match field names, one row produces one PDF, and a field-matching report is written. Select the template PDF together with the data table (CSV/XLSX); the first PDF is the template and the first spreadsheet the data.',
+    options: [
+      txt('nameColumn', '输出文件名取哪一列（留空自动）', 'Column for output file name (blank = auto)', '', '留空自动找 文件名/name/filename', 'blank = look for name/filename'),
+      sw('flatten', '固定内容（不再可填）', 'Flatten form', false),
+      sw('matchLoose', '宽松匹配字段名（忽略空格/大小写）', 'Loose field-name matching (ignore spaces/case)', true),
+      pw(),
+    ],
+  }),
+  C('pdf-visual-organize', 'pdf', 'P22', '页面可视化整理', 'Visual page organizer', 'pdfs', true, {
+    d: '缩略图工作台：拖拽/按钮调整页面顺序、旋转、删除、切分，也可把多个 PDF 合并/插入后另存（不覆盖原文件）。缩略图上限 300 页。', ed: 'Thumbnail workbench: reorder pages by drag or buttons, rotate, delete and split; merge/insert multiple PDFs and save a new copy (originals untouched). Up to 300 pages.',
+    options: [
+      area('plan', '页面计划（由工作台写入的 JSON）', 'Page plan (JSON written by the workbench)', '', '{"pages":[{"source":0,"page":1,"rotate":0}],"splits":[2]}', '{"pages":[{"source":0,"page":1,"rotate":0}],"splits":[2]}'),
+      pw(),
     ],
   }),
   // ───────── Office 7 ─────────
@@ -362,29 +444,45 @@ export const TOOLS = [
       sw('safe', '公式注入防护（导出 CSV/TSV 时）', 'Formula-injection protection (CSV/TSV export)', true),
     ],
   }),
+  C('office-to-image', 'office', 'O08', 'Office 转图片', 'Office to images', 'office', true, {
+    d: '把 Word/PPT/Excel 先转成 PDF 再逐页导出图片（需要已安装 Office 转换组件）。', ed: 'Convert Word/PPT/Excel to PDF first, then export each page as an image (requires the Office conversion component).',
+    component: 'C2',
+    options: [
+      sel('format', '图片格式', 'Image format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG']], 'png'),
+      num('dpi', '清晰度（DPI）', 'Resolution (DPI)', 150, '72–300', 72, 300),
+    ],
+  }),
+  C('office-to-text', 'office', 'O09', 'Office 转文本', 'Office to text', 'office', true, {
+    d: '提取 Office 文本：.docx 直接解析段落与表格；其他格式经 Office 转换组件转 PDF 后提取文字（图片/公式/批注可能丢失）。', ed: 'Extract Office text: .docx is parsed directly (paragraphs and tables); other formats go through the Office conversion component to PDF and then to text (images/formulas/comments may be lost).',
+    options: [
+      sw('tabular', '表格用制表符分行', 'Tables as tab-separated rows', true),
+    ],
+  }),
   // ───────── OCR 3 ─────────
   C('ocr-recognize', 'ocr', 'R01', '文字识别', 'Recognize text', 'images-pdf', true, {
-    d: '使用本机系统识别把图片/扫描 PDF 转成 TXT 或 Word。', ed: 'Use system OCR to convert images/scanned PDFs to text.',
+    d: '使用本机系统识别把图片/扫描 PDF 转成 TXT、Word 或可搜索 PDF；运行后可在结果区对 TXT/Word 做校对（可搜索 PDF 暂不支持文字回写）。', ed: 'Use system OCR to convert images/scanned PDFs to TXT, Word or searchable PDF; after the run, TXT/Word results can be proofread in the result area (searchable PDF text is not rewritten yet).',
     options: [
       sel('format', '输出', 'Output', [['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word'], ['pdf', '可搜索 PDF', 'Searchable PDF']], 'txt'),
       txt('languages', '语言（逗号分隔，可多选）', 'Languages (comma separated, multiple allowed)', 'zh-Hans,en-US', '', ''),
       txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'),
       sw('skipTextPages', '跳过已有文字层的页面', 'Skip pages that already have a text layer', true),
+      pw(),
     ],
   }),
   C('ocr-scan', 'ocr', 'R02', '扫描件工作流', 'Scan workflow', 'images-pdf', true, {
-    d: '整理、识别并输出可搜索 PDF 或文本。', ed: 'Enhance, recognize and produce a searchable PDF/text.',
+    d: '整理、识别并输出可搜索 PDF 或文本；运行后可在结果区对 TXT/Word 做校对。', ed: 'Enhance, recognize and produce a searchable PDF/text; TXT/Word results can be proofread in the result area.',
     options: [
       sel('format', '输出', 'Output', [['pdf', '可搜索 PDF', 'Searchable PDF'], ['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word']], 'pdf'),
       txt('languages', '语言（逗号分隔，可多选）', 'Languages (comma separated, multiple allowed)', 'zh-Hans,en-US', '', ''),
       txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'),
       sw('skipTextPages', '跳过已有文字层的页面', 'Skip pages that already have a text layer', true),
       sw('enhance', '整理（转正/增强对比）', 'Enhance (rotate/contrast)', true),
+      pw(),
     ],
   }),
   C('ocr-table', 'ocr', 'R03', '表格识别', 'Table OCR', 'images-pdf', true, {
-    d: '把图片/扫描页里的表格识别为 Excel（启发式，可能需要核对）。', ed: 'Recognize tables from images/scans into Excel (heuristic).',
-    options: [txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', '')],
+    d: '把图片/扫描件 PDF 里的表格识别为 Excel（启发式：合并单元格/多表头尽力而为，结果请核对；每页一个工作表）。', ed: 'Recognize tables from images/scanned PDFs into Excel (heuristic: merged cells and multi-row headers are best effort — verify the output; one sheet per page).',
+    options: [txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''), txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'), pw()],
   }),
   // ───────── Web 1 ─────────
   C('html-edit', 'web', 'W01', '编辑网页', 'Edit webpage', 'html', false, {
@@ -393,8 +491,9 @@ export const TOOLS = [
   }),
   // ───────── File 3 ─────────
   C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
-    d: '按查找替换/前缀后缀/序号批量重命名，先预览；默认不覆盖。', ed: 'Batch rename by find/replace, prefix/suffix and numbering with preview.',
+    d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area.',
     options: [
+      txt('pattern', '命名规则（如 {name}_{index}、{date}_{name}；留空用下面规则）', 'Naming pattern (e.g. {name}_{index}, {date}_{name}; blank uses the rules below)', '', '可用：{name} {index} {index:3} {date} {parent} {ext}', 'Available: {name} {index} {index:3} {date} {parent} {ext}'),
       txt('find', '查找', 'Find', '', '', ''),
       txt('replace', '替换为', 'Replace with', '', '', ''),
       txt('prefix', '前缀', 'Prefix', '', '', ''),
@@ -428,6 +527,37 @@ export const TOOLS = [
       sw('mdTable', 'Markdown 表格转 Excel（.xlsx）', 'Markdown tables to Excel (.xlsx)', false),
       sw('bom', '文本输出带 BOM', 'Add BOM to text output', false),
       sw('stats', '结果里给出行数 / 字符数 / 去重统计', 'Report line / character / dedupe stats', true),
+    ],
+  }),
+  C('zip-tool', 'file', 'F04', 'ZIP 压缩与解压', 'ZIP pack & extract', 'any', true, {
+    d: '打包文件/文件夹为 ZIP，或解压 ZIP（仅 ZIP：不支持加密与分卷，会明确报错；解压前校验路径，拒绝越界条目）。', ed: 'Pack files/folders into a ZIP, or extract a ZIP (ZIP only: encrypted and multi-volume archives are rejected with a clear error; extraction validates paths and rejects entries escaping the target).',
+    options: [
+      sel('action', '操作', 'Action', [['pack', '打包为 ZIP', 'Pack to ZIP'], ['unpack', '解压 ZIP', 'Extract ZIP']], 'pack'),
+      txt('filename', '压缩包名称（打包时）', 'Archive name (packing)', '压缩包', '压缩包', 'archive'),
+    ],
+  }),
+  C('file-duplicates', 'file', 'F05', '重复文件查找', 'Find duplicate files', 'any', true, {
+    d: '先按文件大小分组，再对同大小文件流式计算 SHA-256 找重复；只报告或把多余副本移到指定文件夹，不删除。', ed: 'Group files by size, then stream SHA-256 over equal-size files to find duplicates; report only or move extra copies to a chosen folder, never delete.',
+    options: [
+      sel('action', '操作', 'Action', [['report', '只生成报告', 'Report only'], ['move', '把多余副本移到文件夹', 'Move extra copies']], 'report'),
+      txt('moveDir', '移动目标文件夹（移动时必填）', 'Destination folder (required when moving)', '', '', ''),
+    ],
+  }),
+  C('qr-code', 'file', 'F06', '二维码', 'QR code', 'any', true, {
+    d: '生成二维码 PNG（内容必填），或从图片识别二维码并输出文本。只识别单码、正对、清晰的图片，不识别条形码。', ed: 'Generate a QR code PNG from text, or decode a QR code from images into text. Decoding supports a single, sharp, straight-on code; 1D barcodes are not supported.',
+    min: 0,
+    options: [
+      sel('action', '操作', 'Action', [['generate', '生成二维码', 'Generate'], ['decode', '识别二维码', 'Decode']], 'generate'),
+      area('text', '二维码内容（生成时必填）', 'QR content (required to generate)', '', '要写进二维码的文字或网址', 'Text or URL to encode'),
+      num('size', '图片边长（像素）', 'Image size (px)', 256, 'px', 64, 2048),
+      sel('level', '容错级别', 'Error correction', [['L', 'L（低，约 7%）', 'L (low, ~7%)'], ['M', 'M（中，约 15%，推荐）', 'M (medium, ~15%, recommended)'], ['Q', 'Q（较高，约 25%）', 'Q (quartile, ~25%)'], ['H', 'H（高，约 30%）', 'H (high, ~30%)']], 'M'),
+    ],
+  }),
+  C('file-organize', 'file', 'F07', '按规则归类', 'Organize into folders', 'any', true, {
+    d: '按规则把文件归到子文件夹：按扩展名，或按修改时间的年/月；先预览（默认只预览），开启移动后才移动，不删除。', ed: 'File files into subfolders by extension or by modification date (year/month). Preview by default; files move only when preview is off, and nothing is deleted.',
+    options: [
+      sel('layout', '归类方式', 'Group by', [['ext', '按扩展名', 'Extension'], ['date', '按修改时间（年/月）', 'Modified date (year/month)']], 'ext'),
+      sw('dryRun', '只预览（不移动，推荐先看）', 'Preview only (do not move)', true),
     ],
   }),
 ];

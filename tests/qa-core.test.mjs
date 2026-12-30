@@ -229,12 +229,12 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   const data = fresh('data');
   assert.deepEqual(loadSettingsFrom(data), DEFAULT_SETTINGS); // 无文件 → 默认
   assert.deepEqual(DEFAULT_SETTINGS, {
-    lang: 'zh-CN', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false,
+    lang: 'zh-CN', theme: 'system', outputDir: '', usageConsent: 'granted', onboarded: false, outputNameTemplate: '',
   });
   let cur = loadSettingsFrom(data);
   cur = saveSettingsTo(data, cur, { lang: 'en-US', theme: 'dark', outputDir: '' });
   assert.deepEqual(cur, {
-    lang: 'en-US', theme: 'dark', outputDir: '', usageConsent: 'granted', onboarded: false,
+    lang: 'en-US', theme: 'dark', outputDir: '', usageConsent: 'granted', onboarded: false, outputNameTemplate: '',
   });
   assert.deepEqual(loadSettingsFrom(data), cur);
   // 未知字段/非法取值被忽略
@@ -270,7 +270,7 @@ test('settings：保存→重载、白名单字段、非法输出目录拒绝且
   const legacyTrue = fresh('legacy-true');
   fs.writeFileSync(path.join(legacyTrue, 'config.json'), JSON.stringify({ lang: 'zh-CN', theme: 'light', outputDir: '', usage: true, extra: 1 }));
   const migrated = loadSettingsFrom(legacyTrue);
-  assert.deepEqual(migrated, { lang: 'zh-CN', theme: 'light', outputDir: '', usageConsent: 'granted', onboarded: false });
+  assert.deepEqual(migrated, { lang: 'zh-CN', theme: 'light', outputDir: '', usageConsent: 'granted', onboarded: false, outputNameTemplate: '' });
   assert.equal(JSON.parse(fs.readFileSync(path.join(legacyTrue, 'config.json'), 'utf8')).usage, true, '读取迁移不删除旧数据');
   assert.equal(normalizeSettings({ usage: false }).usageConsent, 'declined');
   assert.equal(normalizeSettings({ usageConsent: 'unknown' }).usageConsent, 'granted');

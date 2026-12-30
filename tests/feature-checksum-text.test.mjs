@@ -25,10 +25,10 @@ const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
 const md5 = (buf) => crypto.createHash('md5').update(buf).digest('hex');
 
 // ===========================================================================
-// tool-catalog 契约：45 个工具、5 个新工具的 id/编号/分类/kind/选项默认值、拼接新选项
+// tool-catalog 契约：57 个工具（1.2.0 的 45 个 + 2026-12-30 核心迭代新增 12 个）
 // ===========================================================================
-test('tool-catalog：45 个工具；新工具 id/编号/分类/kind/选项默认值与中英标签；image-stitch 网格选项', () => {
-  assert.equal(TOOLS.length, 45);
+test('tool-catalog：57 个工具；新工具 id/编号/分类/kind/选项默认值与中英标签；image-stitch 网格选项', () => {
+  assert.equal(TOOLS.length, 57);
   const idx = (id) => TOOLS.findIndex((t) => t.id === id);
   // 新工具都在各自分类末尾，且保持分类计数：图片 13 / PDF 18 / Office 7 / 文件 3
   assert.equal(idx('image-idphoto'), idx('image-pipeline') + 1);
@@ -39,7 +39,7 @@ test('tool-catalog：45 个工具；新工具 id/编号/分类/kind/选项默认
   // 每类工具数量
   const counts = {};
   for (const t of TOOLS) counts[t.cat] = (counts[t.cat] || 0) + 1;
-  assert.deepEqual(counts, { image: 13, pdf: 18, office: 7, ocr: 3, web: 1, file: 3 });
+  assert.deepEqual(counts, { image: 15, pdf: 22, office: 9, ocr: 3, web: 1, file: 7 });
 
   const check = (id, exp) => {
     const t = getTool(id);

@@ -419,7 +419,7 @@ test('P0-4/D8/D9 IPC 接线：main.mjs 存在 form-fields 分支与相关分派'
   assert.match(src, /action === 'form-fields'/);
   assert.match(src, /readPdfFormFields/);
   assert.match(src, /compressOfficeWithMode/);
-  assert.match(src, /pick\('format', 'languages', 'dpi', 'pages', 'skipTextPages'\)/);
-  assert.match(src, /pick\('languages', 'enhance', 'dpi', 'pages', 'skipTextPages'\)/);
+  assert.match(src, /pick\('format', 'languages', 'dpi', 'pages', 'skipTextPages', 'password'\)/);
+  assert.match(src, /pick\('languages', 'enhance', 'dpi', 'pages', 'skipTextPages', 'password'\)/);
   assert.match(src, /target: o\.target \|\| 'same'/);
 });
