@@ -36,6 +36,8 @@ const {
   PDFSignature,
   PDFName,
   PDFNull,
+  PDFHexString,
+  PDFString,
 } = pdfLib;
 
 const PDFJS_DIR = path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json')));
@@ -52,16 +54,24 @@ const CJK_FONT_CANDIDATES = [
   ...BUNDLED_CJK_FONTS,
   '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
   '/Library/Fonts/Arial Unicode.ttf',
+  // macOS 的 PingFang/STHeiti/Songti 在多数系统上是 TTC 集合（pdf-lib 无法嵌入，见 getCjkFontFiles 的 ttcf 过滤，会自动跳过）；
+  // 旧版系统上若是单独 ttf/otf 则可作为候选起作用。
+  '/System/Library/Fonts/PingFang.ttc',
+  '/System/Library/Fonts/Supplemental/PingFang.ttc',
+  '/Library/Fonts/PingFang.ttc',
   '/System/Library/Fonts/STHeiti Medium.ttc',
   '/System/Library/Fonts/STHeiti Light.ttc',
   '/System/Library/Fonts/Supplemental/Songti.ttc',
   '/System/Library/Fonts/Hiragino Sans GB.ttc',
   'C:/Windows/Fonts/msyh.ttf',
   'C:/Windows/Fonts/msyh.ttc',
+  'C:/Windows/Fonts/msyhbd.ttc',
   'C:/Windows/Fonts/simsun.ttc',
   'C:/Windows/Fonts/simhei.ttf',
   'C:/Windows/Fonts/simkai.ttf',
+  'C:/Windows/Fonts/Deng.ttf',
   '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+  '/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf',
   '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc',
@@ -78,7 +88,19 @@ async function getCjkFontFiles() {
   for (const p of CJK_FONT_CANDIDATES) {
     try {
       const st = await fsp.stat(p);
-      if (st.isFile() && st.size > 1000) found.push(p);
+      if (!st.isFile() || st.size <= 1000) continue;
+      // @pdf-lib/fontkit 对 TrueType Collection 返回集合，pdf-lib 的 embedFont 会因
+      // `this.font.createSubset is not a function` 失败。先看文件头 ttcf，直接跳过（不读整个大文件）。
+      const fh = await fsp.open(p, 'r');
+      let isCollection = false;
+      try {
+        const head = Buffer.alloc(4);
+        const { bytesRead } = await fh.read(head, 0, 4, 0);
+        isCollection = bytesRead >= 4 && head[0] === 0x74 && head[1] === 0x74 && head[2] === 0x63 && head[3] === 0x66;
+      } finally {
+        await fh.close();
+      }
+      if (!isCollection) found.push(p);
     } catch {
       /* 不存在，继续下一个 */
     }
@@ -87,25 +109,102 @@ async function getCjkFontFiles() {
   return found;
 }
 
+// 候选字体解析结果缓存：{ bytes, parsed(fontkit font) }；解析失败为 null。
+// 覆盖检查（hasGlyphForCodePoint）与真正嵌入（embedFont）共用同一份字体文件。
+const fontProbeCache = new Map();
+function probeCjkFont(p) {
+  if (!fontProbeCache.has(p)) {
+    fontProbeCache.set(
+      p,
+      (async () => {
+        try {
+          const bytes = await fsp.readFile(p);
+          const parsed = fontkit.create(bytes);
+          if (!parsed || Array.isArray(parsed.fonts) || typeof parsed.hasGlyphForCodePoint !== 'function') return null;
+          return { bytes, parsed };
+        } catch {
+          return null;
+        }
+      })(),
+    );
+  }
+  return fontProbeCache.get(p);
+}
+
+/** 文本里某个字体缺失的字符（按出现顺序去重；控制字符不参与绘制，跳过）。 */
+function missingGlyphsForText(parsed, text) {
+  const missing = [];
+  for (const ch of String(text == null ? '' : text)) {
+    const cp = ch.codePointAt(0);
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) continue;
+    let has = false;
+    try {
+      has = parsed.hasGlyphForCodePoint(cp);
+    } catch {
+      has = false;
+    }
+    if (!has && !missing.includes(ch)) missing.push(ch);
+  }
+  return missing;
+}
+
+// 同一文档（如 fillPdfForm 的多个字段）复用已嵌入的字体对象，避免重复嵌入子集。
+const docFontCache = new WeakMap();
+function embeddedFontsOf(doc) {
+  let m = docFontCache.get(doc);
+  if (!m) {
+    m = new Map();
+    docFontCache.set(doc, m);
+  }
+  return m;
+}
+
 /**
  * 给文档嵌入一个能显示非 WinAnsi 字符（中文等）的字体。成功返回 { font, path }，找不到返回 null。
+ * - text 省略：保持旧行为，嵌入第一个可嵌入的候选字体（水印/批注等调用点）。
+ * - text 给出：要求嵌入的字体覆盖 text 的全部字符；逐候选检查字形覆盖（fontkit hasGlyphForCodePoint），
+ *   跳过缺字或无法嵌入（如 TTC）的候选；全都不覆盖时抛 UserError('FONT_GLYPH_MISSING') 并列出缺失字符，
+ *   绝不返回一个会印成方框的字体。
  */
-async function embedUnicodeFont(doc) {
+async function embedUnicodeFont(doc, text) {
   const candidates = await getCjkFontFiles();
   if (!candidates.length) return null;
   let registered = false;
+  const requireText = text === undefined || text === null ? null : String(text);
+  const missingCases = [];
   for (const p of candidates) {
+    const probe = await probeCjkFont(p);
+    if (!probe) continue;
+    if (requireText !== null) {
+      const missing = missingGlyphsForText(probe.parsed, requireText);
+      if (missing.length) {
+        missingCases.push({ path: p, missing });
+        continue;
+      }
+    }
     try {
       if (!registered) {
         doc.registerFontkit(fontkit);
         registered = true;
       }
-      const bytes = await fsp.readFile(p);
-      const font = await doc.embedFont(bytes, { subset: true });
+      const cached = embeddedFontsOf(doc).get(p);
+      if (cached) return { font: cached, path: p };
+      const font = await doc.embedFont(probe.bytes, { subset: true });
+      embeddedFontsOf(doc).set(p, font);
       return { font, path: p };
     } catch {
       /* 该字体无法嵌入（例如部分 TTC），尝试下一个 */
     }
+  }
+  if (requireText !== null && missingCases.length) {
+    // 有可嵌入的候选字体，但没有一个能完整覆盖文本：列出所有候选都缺的字符（去重）。
+    const missing = [...new Set(missingCases.flatMap((c) => c.missing))];
+    const tried = missingCases.map((c) => path.basename(c.path));
+    throw new UserError(
+      'FONT_GLYPH_MISSING',
+      `没有可嵌入的字体能完整显示该文本，缺失字符：${missing.join(' ')}（已尝试：${tried.join('、')}）`,
+      { missing, tried: missingCases.map((c) => c.path) },
+    );
   }
   return null;
 }
@@ -1262,6 +1361,83 @@ function sanitizePermissions(p) {
   return Object.keys(out).length ? out : undefined;
 }
 
+// Info 字典的六项元数据（Title/Author/Subject/Keywords/Creator/Producer）。
+const PDF_INFO_FIELDS = [
+  ['title', 'setTitle', 'getTitle'],
+  ['author', 'setAuthor', 'getAuthor'],
+  ['subject', 'setSubject', 'getSubject'],
+  ['keywords', 'setKeywords', 'getKeywords'],
+  ['creator', 'setCreator', 'getCreator'],
+  ['producer', 'setProducer', 'getProducer'],
+];
+
+function snapshotPdfInfo(doc) {
+  const snap = {};
+  for (const [key, , getter] of PDF_INFO_FIELDS) {
+    try {
+      const v = doc[getter]();
+      if (v !== undefined && v !== null) {
+        snap[key] = key === 'keywords' ? (Array.isArray(v) ? v.slice() : String(v)) : String(v);
+      }
+    } catch {
+      /* 该字段无法读取，不写入快照 */
+    }
+  }
+  return snap;
+}
+
+function restorePdfInfo(doc, snap) {
+  for (const [key, setter] of PDF_INFO_FIELDS) {
+    if (!(key in snap)) continue;
+    if (key === 'keywords') {
+      // @cantoo/pdf-lib 的 setKeywords 只接受数组；getKeywords() 读回是空格连接的字符串。
+      const raw = snap.keywords;
+      const arr = Array.isArray(raw) ? raw.map(String) : String(raw).split(/\s+/).filter(Boolean);
+      doc.setKeywords(arr);
+    } else {
+      doc[setter](String(snap[key]));
+    }
+  }
+}
+
+/**
+ * @cantoo/pdf-lib 2.4.0 写加密文档时只加密流对象（PDFWriter.encrypt），不加密字符串对象，
+ * 而带密码读取时 parser 会对所有对象（含 Info）的字符串按对象号解密 → Info 的 Title/Author 等
+ * 在加密后读回为空/乱码（reviewer-2 A4 实测）。这里在 save 前用同一个 security 加密函数、
+ * 按 Info 对象的 objectNumber/generation 对 Info 里的字符串逐项加密，使带密码的阅读器能还原原值。
+ */
+function encryptInfoStringsForWrite(doc) {
+  const security = doc.context.security;
+  const infoRef = doc.context.trailerInfo && doc.context.trailerInfo.Info;
+  if (!security || !infoRef || typeof security.getEncryptFn !== 'function') return;
+  let info;
+  try {
+    info = doc.context.lookup(infoRef);
+  } catch {
+    return;
+  }
+  if (!info || typeof info.keys !== 'function' || typeof info.lookup !== 'function') return;
+  for (const key of info.keys()) {
+    let value;
+    try {
+      value = info.lookup(key);
+    } catch {
+      continue;
+    }
+    if (!(value instanceof PDFHexString) && !(value instanceof PDFString)) continue;
+    let plain;
+    try {
+      plain = typeof value.asBytes === 'function' ? value.asBytes() : PDFHexString.fromText(String(value)).asBytes();
+    } catch {
+      continue;
+    }
+    // 每个字符串单独取一次加密函数：AES 模式下每次生成新的随机 IV，避免多个字段复用同一 IV。
+    const encryptFn = security.getEncryptFn(infoRef.objectNumber, infoRef.generationNumber);
+    const encrypted = encryptFn(plain);
+    info.set(key, PDFHexString.fromBytes(encrypted));
+  }
+}
+
 export async function encryptPdf(file, opts = {}) {
   await assertFiles([file], isPdf, 'PDF 加密只能处理 .pdf 文件');
   const outDir = outDirOf(opts);
@@ -1269,18 +1445,31 @@ export async function encryptPdf(file, opts = {}) {
   const ownerPassword = typeof opts.ownerPassword === 'string' ? opts.ownerPassword : '';
   if (!userPassword && !ownerPassword) throw new UserError('PASSWORD_REQUIRED', '请设置用户密码或所有者密码');
   const { doc } = await loadPdfLib(file, opts.password);
+  // 加密前捕获六项元数据：doc.encrypt 后重新写回，再手动加密 Info 字符串（见 helper），最后带密码自检读回。
+  const infoSnapshot = snapshotPdfInfo(doc);
   const permissions = sanitizePermissions(opts.permissions);
   const encryptOptions = {};
   if (userPassword) encryptOptions.userPassword = userPassword;
   if (ownerPassword) encryptOptions.ownerPassword = ownerPassword;
   if (permissions) encryptOptions.permissions = permissions;
   doc.encrypt(encryptOptions);
+  restorePdfInfo(doc, infoSnapshot);
+  encryptInfoStringsForWrite(doc);
   const outBytes = await doc.save({ useObjectStreams: false });
-  // 自检：用设置的密码必须能打开；有用户密码时不带密码不能打开
+  // 自检：用设置的密码必须能打开，且六项元数据读回与加密前一致；有用户密码时不带密码不能打开
   try {
-    await PDFDocument.load(outBytes, { updateMetadata: false, password: userPassword || ownerPassword });
-  } catch {
-    throw new UserError('ENCRYPT_FAILED', '加密后的 PDF 无法用设置的密码打开，已终止输出');
+    const check = await PDFDocument.load(outBytes, { updateMetadata: false, password: userPassword || ownerPassword });
+    for (const [key, , getter] of PDF_INFO_FIELDS) {
+      if (!(key in infoSnapshot)) continue;
+      const gotRaw = check[getter]();
+      const got = gotRaw === undefined || gotRaw === null ? '' : String(gotRaw);
+      if (got !== String(infoSnapshot[key])) {
+        throw new Error(`metadata ${key} mismatch`);
+      }
+    }
+  } catch (err) {
+    if (err instanceof UserError) throw err;
+    throw new UserError('ENCRYPT_FAILED', '加密后的 PDF 无法用设置的密码打开或元数据校验失败，已终止输出');
   }
   if (userPassword) {
     let openedWithout = false;
@@ -1496,6 +1685,8 @@ function formatPageLabel(format, n, total) {
   if (f === 'n/N') return `${n}/${total}`;
   // 目录（tool-catalog.mjs）的样式值：zh → 「第 N 页」，en → 「Page N of M」。
   if (f === 'zh') return `第 ${n} 页`;
+  // zhN：第二轮新增「第 N 页 / 共 M 页」（A4/D4 场景），其余格式不变。
+  if (f === 'zhN') return `第 ${n} 页 / 共 ${total} 页`;
   if (f === 'en') return `Page ${n} of ${total}`;
   if (f === '第n页') return `第${n}页`;
   if (f.toLowerCase() === 'page n') return `Page ${n}`;
@@ -1527,7 +1718,15 @@ export async function addPageNumbers(file, opts = {}) {
   let font;
   let fontName;
   if (needsUnicodeFont(probe)) {
-    const r = await embedUnicodeFont(doc);
+    // 校验所有实际会出现的页码文案（start 与页码范围会让数字与 probe 不同），缺字即 FONT_GLYPH_MISSING。
+    const last = start + pages.length - 1;
+    const needText = [
+      probe,
+      formatPageLabel(format, start, total),
+      formatPageLabel(format, last, total),
+      formatPageLabel(format, total, total),
+    ].join('');
+    const r = await embedUnicodeFont(doc, needText);
     if (!r) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法按「${format}」格式添加页码`);
     font = r.font;
     fontName = r.path;
@@ -1577,6 +1776,15 @@ export async function addPageNumbers(file, opts = {}) {
 export async function editPdfMetadata(file, opts = {}) {
   await assertFiles([file], isPdf, 'PDF 编辑文件信息只能处理 .pdf 文件');
   const outDir = outDirOf(opts);
+  const sourceBytes = await fsp.readFile(file);
+  // 加密源探测（不带密码 load）：仅用于在输出未加密时给出明确警告，不改变加载/密码校验流程。
+  let sourceEncrypted = false;
+  try {
+    await PDFDocument.load(sourceBytes, { updateMetadata: false });
+  } catch (err) {
+    const m = msgOf(err);
+    if (isEncryptedError(err, m) || isPasswordError(m)) sourceEncrypted = true;
+  }
   const { doc } = await loadPdfLib(file, opts.password);
   const setters = [
     ['title', 'setTitle', 'getTitle'],
@@ -1586,6 +1794,16 @@ export async function editPdfMetadata(file, opts = {}) {
     ['creator', 'setCreator', 'getCreator'],
     ['producer', 'setProducer', 'getProducer'],
   ];
+  const clearAll = opts.clearAll === true || opts.clearAll === 1 || opts.clearAll === 'true' || opts.clearAll === '1';
+  if (clearAll) {
+    // clearAll：先清空六项元数据（含 creator/producer），再写入传入值。
+    doc.setTitle('');
+    doc.setAuthor('');
+    doc.setSubject('');
+    doc.setKeywords([]);
+    doc.setCreator('');
+    doc.setProducer('');
+  }
   const applied = {};
   for (const [key, setter] of setters) {
     if (opts[key] === undefined || opts[key] === null) continue;
@@ -1605,6 +1823,28 @@ export async function editPdfMetadata(file, opts = {}) {
     doc[setter](value);
     applied[key] = value;
   }
+  // 编辑元数据时总是同步清除 XMP：删除 Catalog /Metadata 引用及其间接对象，
+  // 避免 XMP 里残留旧的 Administrator / 电脑名（A4 场景的 Word 导出同时带 Info 与 XMP）。
+  let xmpCleared = false;
+  try {
+    const metaRef = doc.catalog.get(PDFName.of('Metadata'));
+    if (metaRef !== undefined && metaRef !== null) {
+      doc.catalog.delete(PDFName.of('Metadata'));
+      if (typeof doc.context.delete === 'function' && metaRef && typeof metaRef === 'object' && 'objectNumber' in metaRef) {
+        doc.context.delete(metaRef);
+      }
+      xmpCleared = true;
+    }
+  } catch {
+    /* 删除 XMP 失败时仍完成 Info 写入；xmpCleared 返回 false 供上层判断 */
+  }
+  const warnings = [];
+  if (sourceEncrypted) {
+    warnings.push({
+      code: 'OUTPUT_NOT_ENCRYPTED',
+      message: '源 PDF 受密码或加密保护，本次编辑后的输出未加密；如需继续保护，请对输出重新设置打开密码',
+    });
+  }
   const outBytes = await doc.save({ useObjectStreams: true });
   const out = uniquePath(outDir, `${fileBase(file)}-metadata`, '.pdf');
   await fsp.writeFile(out, outBytes);
@@ -1617,7 +1857,7 @@ export async function editPdfMetadata(file, opts = {}) {
       metadata[key] = '';
     }
   }
-  return { ok: true, output: out, size: outBytes.length, metadata, applied };
+  return { ok: true, output: out, size: outBytes.length, metadata, applied, clearAll, xmpCleared, warnings };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1891,19 +2131,24 @@ export async function fillPdfForm(file, opts = {}) {
   const items = [];
 
   let helv = null;
-  const unicodeInfo = { tried: false, font: null, path: null };
   const getHelv = async () => {
     if (!helv) helv = await doc.embedFont(StandardFonts.Helvetica);
     return helv;
   };
-  const getUni = async () => {
-    if (!unicodeInfo.tried) {
-      unicodeInfo.tried = true;
-      const r = await embedUnicodeFont(doc);
-      unicodeInfo.font = r ? r.font : null;
-      unicodeInfo.path = r ? r.path : null;
+  // 按文本校验字体字形覆盖并嵌入（字段的全部绘制路径共用）：
+  // 有可嵌入且覆盖的候选 → 返回字体；候选都缺字 → 抛 FONT_GLYPH_MISSING（带缺失字符与字段名）；无字体 → FONT_MISSING。
+  const ensureUniFor = async (text, fieldName) => {
+    let r;
+    try {
+      r = await embedUnicodeFont(doc, text);
+    } catch (err) {
+      if (err instanceof UserError && err.code === 'FONT_GLYPH_MISSING') {
+        throw new UserError('FONT_GLYPH_MISSING', `字段 ${fieldName} 无法填写：${err.message}`, err.detail);
+      }
+      throw err;
     }
-    return unicodeInfo.font;
+    if (!r) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法填写字段 ${fieldName}`);
+    return r.font;
   };
 
   for (const [name, rawValue] of entries) {
@@ -1926,10 +2171,8 @@ export async function fillPdfForm(file, opts = {}) {
 
       if (field instanceof PDFTextField) {
         const value = rawValue === undefined || rawValue === null ? '' : Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue);
-        if (needsUnicodeFont(value)) {
-          const u = await getUni();
-          if (!u) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法把文字写入字段 ${name}`);
-        }
+        // setText 只设值；外观在下方 updateAppearances(f) 时用我们选的字体绘制，两处都做覆盖校验（此处先校验，避免先写入缺字值）。
+        if (needsUnicodeFont(value)) await ensureUniFor(value, name);
         field.setText(value);
       } else if (field instanceof PDFCheckBox) {
         const on = rawValue === true || rawValue === 1 || TRUTHY_VALUES.has(String(rawValue).trim().toLowerCase());
@@ -1939,7 +2182,7 @@ export async function fillPdfForm(file, opts = {}) {
         const values = (Array.isArray(rawValue) ? rawValue : rawValue === undefined || rawValue === null || rawValue === '' ? [] : [rawValue]).map(String);
         if (!values.length) throw new UserError('INVALID_VALUE', `下拉字段 ${name} 需要至少一个选项值`);
         assertOptionValues(field, name, values);
-        if (values.some((v) => needsUnicodeFont(v)) && !(await getUni())) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法填写字段 ${name}`);
+        if (values.some((v) => needsUnicodeFont(v))) await ensureUniFor(values.join('\n'), name);
         if (Array.isArray(rawValue) || values.length > 1) field.select(values);
         else field.select(values[0]);
       } else if (field instanceof PDFRadioGroup) {
@@ -1947,13 +2190,13 @@ export async function fillPdfForm(file, opts = {}) {
         if (value === undefined || value === null || value === '') throw new UserError('INVALID_VALUE', `单选字段 ${name} 需要一个选项值`);
         const v = String(value);
         assertOptionValues(field, name, [v]);
-        if (needsUnicodeFont(v) && !(await getUni())) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法填写字段 ${name}`);
+        if (needsUnicodeFont(v)) await ensureUniFor(v, name);
         field.select(v);
       } else if (field instanceof PDFOptionList) {
         const values = (Array.isArray(rawValue) ? rawValue : rawValue === undefined || rawValue === null || rawValue === '' ? [] : [rawValue]).map(String);
         if (!values.length) throw new UserError('INVALID_VALUE', `列表字段 ${name} 需要至少一个选项值`);
         assertOptionValues(field, name, values);
-        if (values.some((v) => needsUnicodeFont(v)) && !(await getUni())) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法填写字段 ${name}`);
+        if (values.some((v) => needsUnicodeFont(v))) await ensureUniFor(values.join('\n'), name);
         field.select(Array.isArray(rawValue) ? values : values[0]);
       } else if (field instanceof PDFButton) {
         throw new UserError('UNSUPPORTED_FIELD', `按钮字段不支持填写：${name}`);
@@ -1980,24 +2223,22 @@ export async function fillPdfForm(file, opts = {}) {
     }
     if (!needs) continue;
     const fname = safeCall(() => field.getName(), '');
-    const item = items.find((i) => i.field === fname && i.ok);
+    const item = items.find((i) => i.field === fname);
+    // 填写失败的字段（找不到/只读/缺字/非法值）不改写外观，避免旧外观或方框被误当成功结果。
+    if (item && !item.ok) continue;
     try {
       const h = await getHelv();
       let f = h;
       if (field instanceof PDFTextField) {
         const txt = safeCall(() => field.getText(), '') || '';
         if (needsUnicodeFont(txt)) {
-          const u = await getUni();
-          if (!u) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法更新字段 ${fname} 的外观`);
-          f = u;
+          f = await ensureUniFor(txt, fname);
         }
         field.updateAppearances(f);
       } else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
         const sel = (safeCall(() => field.getSelected(), []) || []).join('');
         if (needsUnicodeFont(sel)) {
-          const u = await getUni();
-          if (!u) throw new UserError('FONT_MISSING', `未找到可显示中文的系统字体，无法更新字段 ${fname} 的外观`);
-          f = u;
+          f = await ensureUniFor(sel, fname);
         }
         field.defaultUpdateAppearances(f);
       } else if (field instanceof PDFCheckBox || field instanceof PDFRadioGroup) {

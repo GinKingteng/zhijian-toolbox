@@ -126,7 +126,7 @@ test('xlsx → csv/tsv：sheet=first、sep 选项、TSV 固定制表符且无 BO
   await rejectsCode(convertTables([xlsx], { outDir: out, to: 'xlsx' }), 'SAME_FORMAT');
 });
 
-test('csv → xlsx：引号/字段内换行/BOM、全按文本写入（=1+1 不是公式、前导 0 保留）、numFmt @', async () => {
+test('csv → xlsx：引号/字段内换行/BOM、数字恢复为数值 + 文本保持（=1+1 不是公式、前导 0 保留）、numFmt @', async () => {
   const csv = P('quoted.csv');
   fs.writeFileSync(csv, '\uFEFFName,Note\r\n"张三","a,b"\r\n"x ""y""","line1\nline2"\r\n=1+1,00123\r\n');
   const out = O('csv-xlsx');
@@ -165,7 +165,8 @@ test('csv/tsv → xlsx：GB18030、UTF-16LE BOM 与分隔符自动探测（分�
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(r.outputs[0]);
   const ws = wb.worksheets[0];
-  assert.deepEqual([ws.getCell('A1').value, ws.getCell('B1').value, ws.getCell('A2').value, ws.getCell('B2').value], ['姓名', '年龄', '张三', '20']);
+  // 第二轮优化起：无前导零、≤15 位有效数字的纯数字文本（此处 '20'）恢复为数值类型（第二轮 G1 第 3 条）
+  assert.deepEqual([ws.getCell('A1').value, ws.getCell('B1').value, ws.getCell('A2').value, ws.getCell('B2').value], ['姓名', '年龄', '张三', 20]);
   // UTF-16LE + BOM，分号分隔（csv 扩展名 → 自动探测分号）
   const f16 = P('utf16.csv');
   fs.writeFileSync(f16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('a;b\n1;2\n', 'utf16le')]));
@@ -174,7 +175,8 @@ test('csv/tsv → xlsx：GB18030、UTF-16LE BOM 与分隔符自动探测（分�
   const wb2 = new ExcelJS.Workbook();
   await wb2.xlsx.readFile(r2.outputs[0]);
   const ws2 = wb2.worksheets[0];
-  assert.deepEqual([ws2.getCell('A1').value, ws2.getCell('B1').value, ws2.getCell('A2').value, ws2.getCell('B2').value], ['a', 'b', '1', '2']);
+  // 纯数字文本 '1'/'2' 恢复为数值类型（第二轮 G1 第 3 条）
+  assert.deepEqual([ws2.getCell('A1').value, ws2.getCell('B1').value, ws2.getCell('A2').value, ws2.getCell('B2').value], ['a', 'b', 1, 2]);
   // TSV 输入按制表符解析
   const tsv = P('in.tsv');
   fs.writeFileSync(tsv, 'k\tv\n1\t2\n3\t4\n');

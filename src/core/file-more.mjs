@@ -890,20 +890,78 @@ export async function findDuplicates(files, opts = {}) {
 // ---------------------------------------------------------------------------
 
 /**
+ * 解析自定义归类规则（2026-12-30 G5）。
+ *   rules 为字符串，每行 `目标文件夹: 关键词1, 关键词2, *.扩展名`；中英文冒号/逗号均可，空行忽略。
+ *   目标文件夹经 safeName 清洗；关键词统一转小写，匹配时不区分大小写。
+ *   非法规则（缺冒号 / 空目标文件夹 / 没有关键词；或一条规则都没有）抛 UserError('INVALID_RULES')。
+ */
+function parseOrganizeRules(rules) {
+  const text = typeof rules === 'string' ? rules : (rules === undefined || rules === null ? '' : String(rules));
+  const parsed = [];
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue; // 空行忽略
+    const lineNo = i + 1;
+    const m = line.match(/^([^:：]*)[:：](.*)$/);
+    if (!m) {
+      throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则缺少冒号（每行格式：目标文件夹: 关键词1, 关键词2, *.扩展名）：${line}`);
+    }
+    const rawFolder = m[1].trim();
+    if (!rawFolder) {
+      throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则缺少目标文件夹：${line}`);
+    }
+    const folder = safeName(rawFolder, '未分类');
+    const keywords = [];
+    for (const part of m[2].split(/[,，]/)) {
+      const kw = part.trim();
+      if (kw) keywords.push(kw.toLowerCase());
+    }
+    if (keywords.length === 0) {
+      throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则没有匹配项（冒号后需填写关键词或 *.扩展名）：${line}`);
+    }
+    parsed.push({ folder, keywords });
+  }
+  if (parsed.length === 0) {
+    throw new UserError('INVALID_RULES', '请至少填写一条归类规则（每行格式：目标文件夹: 关键词1, 关键词2, *.扩展名）');
+  }
+  return parsed;
+}
+
+/** 用一条规则匹配文件基本名（含扩展名），不区分大小写；`*.ext` 按扩展名，其余按子串。 */
+function matchOrganizeRule(rule, baseName) {
+  const lowerName = baseName.toLowerCase();
+  for (const kw of rule.keywords) {
+    if (/^\*\.[^*?]+$/.test(kw)) {
+      if (lowerName.endsWith(kw.slice(1))) return true; // `*.docx` → 以 .docx 结尾
+    } else if (lowerName.includes(kw)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 规则归类。
  *   layout='ext'（默认）：<outDir>/<扩展名小写 | 无扩展名>/<文件名>
  *   layout='date'：按 mtime（本地时间）<outDir>/<YYYY>/<YYYY-MM>/<文件名>
+ *   layout='custom'：按 opts.rules 自定义规则归类（见 parseOrganizeRules）；匹配对象为文件基本名（含扩展名），
+ *     不区分大小写；从上到下第一条命中归入对应文件夹（文件夹名经 safeName 清洗，同名文件夹合并）；
+ *     都不命中 → <outDir>/未分类/<文件名>。layout 为 ext/date 时忽略 rules。
  *   dryRun 默认 true：只返回计划（dryRun:true, plan:[{from,to,category}]），不动文件、不创建目录；
  *   dryRun=false 才创建目录并移动。重名在扩展名前加 -2/-3…，不覆盖任何已有文件。
  *   同一卷 rename；rename 抛 EXDEV 时回退 copyFile（EXCL）+ 大小/SHA-256 校验 + unlink 源；
  *   校验失败清理副本并保留源，item ok:false。
  *   单项失败记入 items[].ok=false（不整体抛错）；全部失败才抛首个错误（与 core 其它工具一致）。
+ *   非法自定义规则抛 UserError('INVALID_RULES')（不创建任何目录）。
  * 返回 { ok, dryRun, layout, plan, items, outputs, failed, warnings? }。
  */
 export async function organizeFiles(files, opts = {}) {
   checkCancelled(opts);
   if (!Array.isArray(files) || files.length === 0) throw new UserError('NO_FILES', '请先选择文件');
-  const layout = pickEnum(opts.layout, ['ext', 'date'], 'ext', 'INVALID_LAYOUT', '归类方式');
+  const layout = pickEnum(opts.layout, ['ext', 'date', 'custom'], 'ext', 'INVALID_LAYOUT', '归类方式');
+  // ext/date 时忽略 rules（即使规则内容非法也不校验）
+  const customRules = layout === 'custom' ? parseOrganizeRules(opts.rules) : null;
   const dryRun = toBool(opts.dryRun, true);
   const outDir = requireOutDir(opts, { create: !dryRun });
   const progress = makeProgress(opts);
@@ -935,7 +993,16 @@ export async function organizeFiles(files, opts = {}) {
   for (const info of infos) {
     const input = info.input;
     let category;
-    if (layout === 'date') {
+    if (layout === 'custom') {
+      category = '未分类';
+      const baseName = path.basename(String(input));
+      for (const rule of customRules) {
+        if (matchOrganizeRule(rule, baseName)) {
+          category = rule.folder;
+          break; // 从上到下第一条命中
+        }
+      }
+    } else if (layout === 'date') {
       const d = new Date(info.st.mtimeMs ?? info.st.mtime);
       const yyyy = String(d.getFullYear());
       const mm = String(d.getMonth() + 1).padStart(2, '0');

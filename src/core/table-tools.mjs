@@ -15,7 +15,11 @@
 //   - 空工作簿 / 空文件给出明确提示；多工作表 → 每表一个文件 <原名>-<表名>.csv|tsv
 //   - 公式注入防护（safe 默认 true，仅作用于导出到 CSV/TSV 的文本单元格）：
 //       文本以 = + - @ 或制表符/回车开头时前置单引号 '（纯数字如 -5、+3 除外，保持原样）
-//     xlsx 输出不做破坏性改写：所有值按文本写入（numFmt '@'），字符串 '=SUM(A1)' 不会成为公式
+//     xlsx 输出不做破坏性改写：字符串 '=SUM(A1)' 不会成为公式；但 CSV/TSV 的纯数字文本会恢复为数值：
+//       仅当「无前导零（0301 不行；0/0.5 可以）、无千分位、非科学计数、整数+小数 ≤15 位有效数字」时写 number；
+//       前导零、长号码（身份证/电话）、带空格/逗号/单位的一律保持文本（numFmt '@'），空串保持空。
+//     新选项：skipRows（0–1000，默认 0；跳过输入前 N 行，仅 CSV/TSV 输入生效）；
+//       textColumns（逗号分隔的列名或 1 起列号，强制这些列保持文本，仅 CSV/TSV→xlsx 的 xlsx 输出生效）。
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -238,6 +242,60 @@ function isPlainNumberText(s) {
 }
 
 /**
+ * CSV/TSV → XLSX 的数字恢复：纯数字串且可被 Excel 精确表示时返回 number，否则返回 null（调用方保持文本）。
+ * 规则：无前导零（0301/00 不行；0/0.5 可以）、无千分位、非科学计数、无首尾空格、整数+小数 ≤15 位有效数字。
+ * 带单位（95分）、破折号（—）、长号码（>15 位有效数字）一律保持文本。
+ */
+function numericValueOf(text) {
+  const s = String(text);
+  if (s === '' || s !== s.trim()) return null; // 空 / 带首尾空格 → 保持文本
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s)) return null; // 排除千分位、科学计数、单位、破折号等
+  const unsigned = s.replace(/^[+-]/, '');
+  const [intPartRaw, fracPart = ''] = unsigned.split('.');
+  const intPart = intPartRaw === '' ? '0' : intPartRaw;
+  if (intPart.length > 1 && intPart.startsWith('0')) return null; // 前导零（0301、00、00.5）保持文本
+  const sigDigits = (intPart + fracPart).replace(/^0+/, ''); // 有效数字：去掉整数/小数开头连续的 0
+  if (sigDigits.length > 15) return null; // 超过 Excel 的 15 位有效数字精度 → 保持文本（身份证/电话等）
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** skipRows 选项：0–1000 的整数（接受数字或纯数字字符串），默认 0；非法抛 INVALID_SKIP_ROWS。 */
+function parseSkipRows(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  const label = '跳过行数 skipRows 必须是 0–1000 的整数';
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 0 && value <= 1000) return value;
+    throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  }
+  const s = String(value).trim();
+  if (s === '') return 0;
+  if (!/^\d+$/.test(s)) throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 0 || n > 1000) throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  return n;
+}
+
+/** textColumns 选项：逗号分隔（中英文逗号均可）的列名或 1 起列号；返回 [{kind:'index'|'name'|'invalid', ...}]。 */
+function parseTextColumns(raw) {
+  const list = [];
+  const text = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!text) return list;
+  for (const part of text.split(/[,，]/)) {
+    const token = part.trim();
+    if (!token) continue;
+    if (/^\d+$/.test(token)) {
+      const n = Number(token);
+      if (n >= 1) list.push({ kind: 'index', value: n, raw: token });
+      else list.push({ kind: 'invalid', raw: token });
+    } else {
+      list.push({ kind: 'name', value: token, raw: token });
+    }
+  }
+  return list;
+}
+
+/**
  * 公式注入防护：文本以 = + - @ 或制表符/回车开头、且不是纯数字时前置单引号。
  * 只用于导出到 CSV/TSV 的文本单元格。
  */
@@ -335,6 +393,8 @@ export async function convertTables(files, opts = {}) {
   const sepKey = pickEnum(opts.sep, ['comma', 'tab', 'semicolon'], 'comma', 'INVALID_SEP', '分隔符');
   const bom = toBool(opts.bom, true);
   const safe = toBool(opts.safe, true);
+  const skipRows = parseSkipRows(opts.skipRows);
+  const textColSpecs = parseTextColumns(opts.textColumns);
   // 输出分隔符：TSV 固定制表符；CSV 用 sep 选项
   const outDelimiter = to === 'tsv' ? '\t' : SEPARATORS[sepKey];
 
@@ -440,22 +500,49 @@ export async function convertTables(files, opts = {}) {
       checkCancelled(opts);
       const decoded = decodeTextBuffer(buf);
       const inDelimiter = detectInputDelimiter(decoded.text, ext);
-      const rows = parseDelimited(decoded.text, inDelimiter);
-      if (rows.length === 0) throw new UserError('EMPTY_FILE', `${name} 是空文件，没有可转换的内容`);
+      const parsedRows = parseDelimited(decoded.text, inDelimiter);
+      if (parsedRows.length === 0) throw new UserError('EMPTY_FILE', `${name} 是空文件，没有可转换的内容`);
+      // skipRows：跳过输入前 N 行（含标题/空行；仅 CSV/TSV 输入生效，xlsx 输入在上面的分支已直接 continue）。
+      const rows = skipRows > 0 ? parsedRows.slice(skipRows) : parsedRows;
+      if (rows.length === 0) throw new UserError('EMPTY_FILE', `${name} 跳过前 ${skipRows} 行后没有剩余内容`);
       const cols = Math.max(1, ...rows.map((r) => r.length));
 
       if (to === 'xlsx') {
         const wb = new ExcelJS.Workbook();
         wb.creator = '指间轻转';
         const ws = wb.addWorksheet(sheetNameOf(baseOf(input), 'Sheet1'));
+        // textColumns：列名按（跳过行后的）第一行表头精确匹配；列号 1 起；找不到/超界 → warning 后忽略。
+        const forcedCols = new Set();
+        if (textColSpecs.length) {
+          const headerRow = rows[0] || [];
+          for (const spec of textColSpecs) {
+            if (spec.kind === 'index') {
+              if (spec.value >= 1 && spec.value <= cols) forcedCols.add(spec.value - 1);
+              else warnings.push(`${name}：textColumns 指定的列号 ${spec.value} 超出列范围（1–${cols}），已忽略`);
+            } else if (spec.kind === 'name') {
+              const idx = headerRow.findIndex((h) => String(h).trim() === spec.value);
+              if (idx >= 0) forcedCols.add(idx);
+              else warnings.push(`${name}：textColumns 指定的列「${spec.value}」在表头里找不到，已忽略`);
+            } else {
+              warnings.push(`${name}：textColumns 里的「${spec.raw}」不是有效的列名或 1 起列号，已忽略`);
+            }
+          }
+        }
         for (let ri = 0; ri < rows.length; ri += 1) {
           checkCancelled(opts);
           const row = ws.getRow(ri + 1);
           for (let ci = 0; ci < cols; ci += 1) {
             const cell = row.getCell(ci + 1);
-            // 全部按文本写入（numFmt '@'）：'=1+1' 等字符串不会成为公式，前导 0 不丢
-            cell.value = ci < rows[ri].length ? String(rows[ri][ci]) : '';
-            cell.numFmt = '@';
+            const raw = ci < rows[ri].length ? String(rows[ri][ci]) : '';
+            // 数字恢复：符合数值规则的纯数字写成 number（可直接求和）；前导零/长号码/带单位/破折号/带空格保持文本；
+            // textColumns 指定的列强制文本。文本一律 numFmt '@'，字符串 '=1+1' 不会成为公式。
+            const numeric = forcedCols.has(ci) ? null : numericValueOf(raw);
+            if (numeric !== null) {
+              cell.value = numeric;
+            } else {
+              cell.value = raw;
+              cell.numFmt = '@';
+            }
           }
           row.commit();
         }
@@ -500,7 +587,11 @@ export async function convertTables(files, opts = {}) {
   const notes = [`已转换 ${okItems.length} 个文件，输出 ${outputs.length} 个：`
     + summary.map((s) => `${path.basename(s.output)}（${s.rows} 行 × ${s.cols} 列${s.sheet ? `，工作表 ${s.sheet}` : ''}）`).join('；')];
   if (safe && to !== 'xlsx') notes.push('已开启公式注入防护：导出 CSV/TSV 时，以 = + - @ 或制表符/回车开头的文本前已加单引号（纯数字除外）。');
-  if (to === 'xlsx') notes.push('写入 Excel 的单元格全部按文本保存（numFmt @），不写入公式。');
+  if (to === 'xlsx') {
+    notes.push('写入 Excel 时纯数字文本（无前导零、无千分位、非科学计数、≤15 位有效数字）按数值保存，可直接求和；前导零（如 0301）、长号码（身份证/电话）、带空格/逗号/单位/破折号的保持文本（numFmt @）；空串保持空；不写入公式。');
+    if (textColSpecs.length) notes.push(`textColumns 已生效（强制为文本的列）：${textColSpecs.map((s) => s.raw).join('、')}（找不到/超界的列会被忽略并写入 warnings）。`);
+    if (skipRows > 0) notes.push(`已跳过 CSV/TSV 输入的前 ${skipRows} 行（skipRows）；xlsx 输入不受 skipRows 影响。`);
+  }
 
   const result = { ok: true, items, outputs, summary, failed: failedItems.length, notes };
   if (warnings.length) result.warnings = warnings;
