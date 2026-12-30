@@ -55,7 +55,13 @@ export function normalizeOptions(toolId, rawOptions) {
   return out;
 }
 
-/** 把任意有 output/outputs/items/files/images 结构的结果归一为 {outputs, failed, notes}。 */
+/**
+ * 把任意有 output/outputs/items/files/images 结构的结果归一为 {outputs, failed, notes}。
+ * - outputs 只收真实成功产物：items/files/images 里 ok:false 的项即使带 output（如失败目标）也不收；
+ *   ok 缺省视为成功（兼容旧项，ok !== false 即收）。
+ * - failed 只统计 ok:false 且 skipped !== true 的项：{ ok:false, skipped:true } 是「跳过」（如证件照内容去重），
+ *   不算失败；显式 failed/failedCount 计数仍取较大值。
+ */
 export function normalizeResult(result) {
   const r = result && typeof result === 'object' ? result : {};
   const outputs = [];
@@ -72,13 +78,15 @@ export function normalizeResult(result) {
   for (const key of ['items', 'files', 'images']) {
     if (!Array.isArray(r[key])) continue;
     for (const it of r[key]) {
-      if (it && typeof it === 'object') add(it.output);
+      if (it && typeof it === 'object' && it.ok !== false) add(it.output);
     }
   }
   let itemFailures = 0;
   for (const key of ['items', 'files', 'images']) {
     if (!Array.isArray(r[key])) continue;
-    for (const it of r[key]) if (it && typeof it === 'object' && it.ok === false) itemFailures += 1;
+    for (const it of r[key]) {
+      if (it && typeof it === 'object' && it.ok === false && it.skipped !== true) itemFailures += 1;
+    }
   }
   const numeric = [r.failed, r.failedCount, r.failed_count]
     .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0);

@@ -7,9 +7,12 @@
 //   - mirror=水平翻转（单张与排版用图都先翻转再裁剪）
 //   - dedupe=按内容 SHA-256 去重：相同内容只处理第一张，其余跳过并列在 notes（不计 failed）
 //   - roster=名单文本（textarea，每行「匹配文本,工号,姓名」；空行与 # 注释忽略）：
-//     匹配文本等于原文件名（含或不含扩展名）优先，其次唯一子串；匹配到 → 单张输出 <工号>_<姓名><扩展名>（清理非法字符），
-//     匹配不到 → 沿用原名并在 notes 汇总；多个精确匹配取第一行并在 notes 提示；子串命中多条按未匹配处理并提示；
-//     同一人的多张照片输出同名时按现有防覆盖逻辑追加 -2/-3
+//     只做精确认定：匹配文本与原文件名（含扩展名）或去扩展名后的文件名完全相等才算命中（先去掉首尾空格，区分大小写），
+//     不做子串/模糊包含匹配；同一匹配文本在名单里出现多行时，按输入顺序逐行消费（第 1 张用第 1 行、第 2 张用第 2 行…），
+//     行用完后的剩余同名文件按未匹配处理（沿用原名，并在 notes 写明「名单中该匹配文本的行已用完」）；
+//     匹配到 → 单张输出 <工号>_<姓名><扩展名>（清理非法字符），item.roster.matchType='exact'；
+//     未精确匹配 → 沿用原名，并在 notes 逐项写清「未精确匹配，沿用原名」（不静默配对）；
+//     同一匹配文本多行但只有一个文件 → 取第一行并在 notes 提示；同一人的多张照片输出同名时按现有防覆盖逻辑追加 -2/-3
 //   - pad=white（默认，仅 contain 生效）→ 白底 JPEG；pad=transparent（仅 contain 生效）→ 输出 PNG（带透明通道）
 //   - layout=single（默认）只出单张；photo6 → 6 寸相纸 4×6in（1200×1800 @300dpi）；photo5 → 5 寸 3.5×5in（1050×1500 @300dpi）
 //     相纸四周留边与照片间隔各 3mm（300dpi 下 35px），证件照按所选 DPI 的像素尺寸等比放入，行列自动铺满，居中排布
@@ -81,19 +84,21 @@ function parseRoster(raw) {
 }
 
 /**
- * 名单匹配：先精确（匹配文本 === 原文件名，含或不含扩展名），取第一行；否则按唯一子串匹配
- * （匹配文本是原文件名/去掉扩展名的子串）。子串命中多条 → 歧义，不匹配。
- * 返回 { entry, exactCount, ambiguous }。
+ * 名单匹配（仅精确认定 + 逐行消费）：匹配文本（去首尾空格）=== 原文件名（含扩展名）或去扩展名后的文件名，
+ * 完全相等（区分大小写），不做子串/模糊包含匹配。
+ * 同一文件精确命中多行（典型：同一匹配文本在名单里出现多行，分别属不同工号/房号）时，
+ * 取其中「尚未使用」（不在 used 集合里）的第一条；整组行都用完 → entry=null（由调用方按未匹配处理并写明「行已用完」）。
+ * 返回 { entry, exactCount, matches }；exactCount 为精确命中行数，matches 为精确命中行的匹配文本（去重）；
+ * 无精确命中时 entry=null、matches=[]。
  */
-function matchRosterEntry(entries, input) {
-  const file = path.basename(input);
-  const base = baseOf(input);
-  const exact = entries.filter((e) => e.match === file || e.match === base);
-  if (exact.length > 0) return { entry: exact[0], exactCount: exact.length, ambiguous: null };
-  const hits = entries.filter((e) => file.includes(e.match) || base.includes(e.match));
-  if (hits.length === 1) return { entry: hits[0], exactCount: 1, ambiguous: null };
-  if (hits.length > 1) return { entry: null, exactCount: 0, ambiguous: hits.map((e) => e.match) };
-  return { entry: null, exactCount: 0, ambiguous: null };
+function matchRosterEntry(entries, input, used = new Set()) {
+  const file = path.basename(input).trim();
+  const base = baseOf(input).trim();
+  const exact = entries.filter((e) => e.match.trim() === file || e.match.trim() === base);
+  if (exact.length === 0) return { entry: null, exactCount: 0, matches: [] };
+  const matches = [...new Set(exact.map((e) => e.match.trim()))];
+  const free = exact.find((e) => !used.has(e));
+  return { entry: free || null, exactCount: exact.length, matches };
 }
 
 function requireOutDir(opts) {
@@ -313,8 +318,8 @@ export async function makeIdPhotos(files, opts = {}) {
   const hashSeen = new Map(); // 内容 SHA-256 → 首次出现的输入（dedupe 用）
   const rosterUsed = new Set();
   const rosterUnmatched = [];
-  const rosterAmbiguous = [];
   const rosterRepeated = [];
+  const rosterExhausted = []; // 精确命中但该匹配文本的名单行已被前面同名照片逐行用完的输入
   let orientedCount = 0;
   const total = files.length;
   for (let i = 0; i < total; i += 1) {
@@ -342,11 +347,14 @@ export async function makeIdPhotos(files, opts = {}) {
         }
         hashSeen.set(hash, input);
       }
-      // 名单匹配：匹配到 → <工号>_<姓名>；未匹配 / 子串不唯一 → 沿用原名
+      const photo = await renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi, mirror, autoOrient, cropAnchor });
+      if (photo.rotated) orientedCount += 1;
+      // 名单匹配（仅精确认定 + 逐行消费）：只有成功渲染的照片才消费名单行；
+      // 同一匹配文本多行 → 第 1 张用第 1 行、第 2 张用第 2 行…；行用完后的剩余同名文件按未匹配处理（沿用原名）
       let displayBase = baseOf(input);
       let rosterHit = null;
       if (roster.length > 0) {
-        const m = matchRosterEntry(roster, input);
+        const m = matchRosterEntry(roster, input, rosterUsed);
         if (m.entry) {
           rosterHit = m.entry;
           rosterUsed.add(m.entry);
@@ -354,14 +362,14 @@ export async function makeIdPhotos(files, opts = {}) {
           if (m.exactCount > 1 && !rosterRepeated.some((x) => x.match === m.entry.match)) {
             rosterRepeated.push({ match: m.entry.match, count: m.exactCount, id: m.entry.id, name: m.entry.name });
           }
-        } else if (m.ambiguous) {
-          rosterAmbiguous.push({ input, hits: m.ambiguous });
         } else {
           rosterUnmatched.push(input);
+          if (m.matches.length > 0) {
+            // 精确命中但该匹配文本下的名单行已被前面的同名照片逐行用完 → 记下耗尽说明
+            for (const mt of m.matches) rosterExhausted.push({ input, match: mt });
+          }
         }
       }
-      const photo = await renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi, mirror, autoOrient, cropAnchor });
-      if (photo.rotated) orientedCount += 1;
       const singleOut = availablePath(outDir, rosterHit ? displayBase : `${baseOf(input)}-证件照`, outExt, blocked);
       await fsp.writeFile(singleOut, photo.data);
       blocked.add(path.resolve(singleOut));
@@ -369,7 +377,7 @@ export async function makeIdPhotos(files, opts = {}) {
         input, ok: true, output: singleOut, width: targetW, height: targetH, dpi, spec, fit,
         pad: padMode, format: outFormat, outputBytes: photo.data.length,
       };
-      if (rosterHit) item.roster = { id: rosterHit.id, name: rosterHit.name, matchedText: rosterHit.match };
+      if (rosterHit) item.roster = { id: rosterHit.id, name: rosterHit.name, matchedText: rosterHit.match, matchType: 'exact' };
       if (groupMode) {
         rendered.push({ item, input, data: photo.data, displayBase });
         items.push(item);
@@ -464,12 +472,26 @@ export async function makeIdPhotos(files, opts = {}) {
   }
   if (roster.length > 0) {
     const matchedCount = okItems.filter((it) => it.roster).length;
-    notes.push(`名单匹配：${matchedCount} 张按「工号_姓名」命名；未匹配 ${rosterUnmatched.length} 张（沿用原名）${rosterUnmatched.length ? `：${rosterUnmatched.map((f) => path.basename(f)).join('、')}` : ''}`);
-    if (rosterAmbiguous.length > 0) {
-      notes.push(`名单匹配不唯一（子串命中多条，已沿用原名）：${rosterAmbiguous.map((x) => `${path.basename(x.input)}（命中匹配文本：${x.hits.join('、')}）`).join('；')}`);
-    }
+    notes.push(`名单匹配：${matchedCount} 张按「工号_姓名」命名；未精确匹配 ${rosterUnmatched.length} 张，沿用原名${rosterUnmatched.length ? `：${rosterUnmatched.map((f) => path.basename(f)).join('、')}` : ''}`);
     for (const r of rosterRepeated) {
-      notes.push(`名单匹配文本「${r.match}」出现 ${r.count} 次，已取第一行（${r.id} / ${r.name}）；同名输出按 -2/-3 防覆盖`);
+      const consumed = roster.filter((e) => rosterUsed.has(e) && e.match.trim() === String(r.match).trim());
+      if (consumed.length > 1) {
+        notes.push(`名单匹配文本「${r.match}」出现 ${r.count} 次，已按输入顺序逐行匹配 ${consumed.length} 张照片（依次：${consumed.map((e) => `${e.id} / ${e.name}`).join('、')}）；同名输出按 -2/-3 防覆盖`);
+      } else {
+        // 同一匹配文本多行但只有一个文件 → 仍取第一行并提示（现有行为）
+        notes.push(`名单匹配文本「${r.match}」出现 ${r.count} 次，已取第一行（${r.id} / ${r.name}）；同名输出按 -2/-3 防覆盖`);
+      }
+    }
+    if (rosterExhausted.length > 0) {
+      const byMatch = new Map();
+      for (const x of rosterExhausted) {
+        if (!byMatch.has(x.match)) byMatch.set(x.match, []);
+        byMatch.get(x.match).push(x.input);
+      }
+      for (const [mt, inputs] of byMatch) {
+        const uniq = [...new Set(inputs)];
+        notes.push(`名单中该匹配文本的行已用完（匹配文本「${mt}」的名单行已被前面的同名照片逐行用完）：${uniq.map((f) => path.basename(f)).join('、')}，沿用原名`);
+      }
     }
     const unused = roster.filter((e) => !rosterUsed.has(e));
     if (unused.length > 0) {

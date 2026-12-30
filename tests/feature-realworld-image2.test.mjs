@@ -1,6 +1,6 @@
 // 第三轮优化 · C4 图像增强（真实场景补缺口）
 // 覆盖：
-//   1. makeIdPhotos：roster 匹配命名（含/不含扩展名、唯一子串、非法字符清理、未匹配沿用原名并 notes）、
+//   1. makeIdPhotos：roster 仅精确匹配命名（含/不含扩展名，不做子串匹配；非法字符清理、未匹配沿用原名并 notes）、
 //      dedupe 内容哈希去重、mirror 水平翻转、autoOrient 横图顺时针转正、cropAnchor 顶部/居中裁剪，
 //      以及 per-file / group 排版模式下的命名与去重
 //   2. compressImages：platform=taobao（1200×1200 cover）/ xiaohongshu（1080×1440 cover）强制 JPEG，
@@ -75,7 +75,7 @@ const isWhite = ([r, g, b]) => r > 240 && g > 240 && b > 240;
 
 // ─────────────────────── 1. 证件照：roster / dedupe / mirror / autoOrient / cropAnchor ───────────────────────
 
-test('C4-1 makeIdPhotos：roster 精确（含/不含扩展名）与唯一子串匹配命名，非法字符清理，未匹配沿用原名并 notes 汇总', async () => {
+test('C4-1 makeIdPhotos：roster 仅精确匹配（含/不含扩展名，不做子串匹配）命名，非法字符清理，未匹配沿用原名并 notes 汇总', async () => {
   const f1 = await solid(P('张伟.jpg'), 300, 400, '#ff0000', 'jpeg');
   const f2 = await solid(P('李娜 已交.jpg'), 300, 400, '#00ff00', 'jpeg');
   const f3 = await solid(P('photo_王芳_001.jpg'), 300, 400, '#0000ff', 'jpeg');
@@ -92,19 +92,24 @@ test('C4-1 makeIdPhotos：roster 精确（含/不含扩展名）与唯一子串�
   assert.equal(r.ok, true);
   assert.equal(r.failed, 0);
   const names = r.items.map((it) => path.basename(it.output));
-  assert.deepEqual(names, ['E001_张伟.jpg', 'E002_李_娜.jpg', 'E003_王芳.jpg', '未登记-证件照.jpg', 'E005_钱七.jpg']);
+  // 第四轮审计 R4C-03：名单只做精确认定——「李娜」「王芳」不再以子串命中「李娜 已交.jpg」「photo_王芳_001.jpg」
+  assert.deepEqual(names, ['E001_张伟.jpg', '李娜 已交-证件照.jpg', 'photo_王芳_001-证件照.jpg', '未登记-证件照.jpg', 'E005_钱七.jpg']);
   for (const it of r.items) {
     assert.equal(it.width, 295);
     assert.equal(it.height, 413);
     assert.equal(fs.existsSync(it.output), true);
   }
+  assert.equal(r.items[0].roster.matchType, 'exact');
+  assert.equal(r.items[4].roster.matchType, 'exact');
+  for (const idx of [1, 2, 3]) assert.equal(r.items[idx].roster, undefined, '未精确匹配的项不得带 roster 配对信息');
   assert.ok(
-    r.notes.some((n) => n.includes('未匹配') && n.includes('未登记.jpg')),
-    `notes 应汇总未匹配文件：${JSON.stringify(r.notes)}`,
+    r.notes.some((n) => n.includes('未精确匹配') && n.includes('未登记.jpg')
+      && n.includes('李娜 已交.jpg') && n.includes('photo_王芳_001.jpg')),
+    `notes 应逐项写清未精确匹配、沿用原名：${JSON.stringify(r.notes)}`,
   );
 });
 
-test('C4-1 makeIdPhotos：roster 重复匹配文本取第一行；子串不唯一按未匹配；同一人两张按 -2 防覆盖', async () => {
+test('C4-1 makeIdPhotos：roster 重复匹配文本取第一行；仅精确匹配（张三丰不配张三）；同一人两张按 -2 防覆盖', async () => {
   const a = await solid(P('张伟.jpg'), 300, 400, '#aa0000', 'jpeg');
   const b = await solid(P('张伟 复件.jpg'), 300, 400, '#aa5500', 'jpeg');
   const c = await solid(P('张三丰.jpg'), 300, 400, '#005500', 'jpeg');
@@ -123,8 +128,8 @@ test('C4-1 makeIdPhotos：roster 重复匹配文本取第一行；子串不唯�
   assert.ok(fs.existsSync(r.items[0].output));
   assert.ok(fs.existsSync(r.items[1].output));
   assert.ok(
-    r.notes.some((n) => n.includes('张三丰.jpg') && (n.includes('不唯一') || n.includes('多条'))),
-    `子串命中多条应按未匹配并提示：${JSON.stringify(r.notes)}`,
+    r.notes.some((n) => n.includes('张三丰.jpg') && n.includes('未精确匹配')),
+    `名单「张三」「三丰」都不等于「张三丰」，应按未精确匹配并提示：${JSON.stringify(r.notes)}`,
   );
   assert.ok(
     r.notes.some((n) => n.includes('王芳') && n.includes('出现 2 次')),
@@ -254,7 +259,8 @@ test('C4-1 makeIdPhotos：group 排版使用去重后的照片与 roster 匹配�
   assert.deepEqual(r.sheets[0].photos, [a, b]);
   assert.equal(path.basename(r.sheets[0].output), 'E001_张伟-排版-01.jpg');
   const singleNames = r.items.filter((it) => it.ok).map((it) => path.basename(it.output)).sort();
-  assert.deepEqual(singleNames, ['E001_张伟.jpg', 'E002_李娜.jpg'].sort());
+  // R4C-03：「李娜」不再子串命中「合排李娜 已交.jpg」→ 未精确匹配，沿用原名
+  assert.deepEqual(singleNames, ['E001_张伟.jpg', '合排李娜 已交-证件照.jpg'].sort());
   assert.equal(r.outputs.length, 3); // 2 单张 + 1 版
 });
 
