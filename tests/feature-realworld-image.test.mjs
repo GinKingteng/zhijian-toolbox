@@ -303,10 +303,11 @@ test('G4-4 batchRenameFiles：cleanSpaces 去掉空格/全角空格/制表符后
   const d = path.join(SRC, 'rename');
   fs.mkdirSync(d, { recursive: true });
   const f1 = path.join(d, 'My File (1).png');
-  const f2 = path.join(d, 'Tab\tName.png');
+  // Windows 文件名不允许制表符（控制字符）：该平台只测全角空格，制表符清理在 macOS/Linux 上用真实文件覆盖
+  const f2 = process.platform === 'win32' ? null : path.join(d, 'Tab\tName.png');
   const f3 = path.join(d, 'Full\u3000Width.png');
   fs.writeFileSync(f1, 'one');
-  fs.writeFileSync(f2, 'two');
+  if (f2) fs.writeFileSync(f2, 'two');
   fs.writeFileSync(f3, 'three');
 
   // 预览同样应用 cleanSpaces
@@ -324,8 +325,11 @@ test('G4-4 batchRenameFiles：cleanSpaces 去掉空格/全角空格/制表符后
   assert.equal(fs.readFileSync(f1, 'utf8'), 'one');
 
   // 制表符 / 全角空格都去掉
-  const r2 = await batchRenameFiles([f2, f3], { outDir, pattern: '{name}_{index:2}', cleanSpaces: true, start: 1 });
-  assert.deepEqual(r2.items.map((it) => path.basename(it.output)).sort(), ['FullWidth_01.png', 'TabName_02.png'].sort());
+  const r2 = await batchRenameFiles(f2 ? [f2, f3] : [f3], { outDir, pattern: '{name}_{index:2}', cleanSpaces: true, start: 1 });
+  assert.deepEqual(
+    r2.items.map((it) => path.basename(it.output)).sort(),
+    (f2 ? ['FullWidth_01.png', 'TabName_02.png'] : ['FullWidth_01.png']).sort(),
+  );
 
   // 默认 cleanSpaces=false：保留单个空格（旧行为）
   const r3 = await batchRenameFiles([f1], { outDir, pattern: '{name}_{index:2}', start: 3 });

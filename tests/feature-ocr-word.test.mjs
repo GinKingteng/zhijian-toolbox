@@ -343,8 +343,9 @@ test('pdfToWord(editable)：本机 OCR 真实识别扫描页（组件不可用�
   const res = await withOcrBin(undefined, () => pdfToWord(pdf, { outDir, mode: 'editable' }));
 
   if (res.pageDetails[0].kind === 'image'
-    && res.warnings.some((w) => w.code === 'OCR_UNAVAILABLE')) {
-    t.skip(`本机 OCR 组件不可用：${(res.warnings.find((w) => w.code === 'OCR_UNAVAILABLE') || {}).message || '未知原因'}`);
+    && res.warnings.some((w) => ['OCR_UNAVAILABLE', 'OCR_EMPTY', 'OCR_FAILED'].includes(w.code))) {
+    const w = res.warnings.find((x) => ['OCR_UNAVAILABLE', 'OCR_EMPTY', 'OCR_FAILED'].includes(x.code)) || {};
+    t.skip(`本机 OCR 组件不可用/未识别出文字：${w.message || '未知原因'}`);
     return;
   }
   assert.equal(res.ok, true);

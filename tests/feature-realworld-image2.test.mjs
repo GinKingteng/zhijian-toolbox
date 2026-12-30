@@ -110,13 +110,13 @@ test('C4-1 makeIdPhotos：roster 仅精确匹配（含/不含扩展名，不做�
 });
 
 test('C4-1 makeIdPhotos：roster 重复匹配文本取第一行；仅精确匹配（张三丰不配张三）；同一人两张按 -2 防覆盖', async () => {
-  const a = await solid(P('张伟.jpg'), 300, 400, '#aa0000', 'jpeg');
-  const b = await solid(P('张伟 复件.jpg'), 300, 400, '#aa5500', 'jpeg');
+  const a = await solid(P('张伟冲突.jpg'), 300, 400, '#aa0000', 'jpeg');
+  const b = await solid(P('张伟冲突 复件.jpg'), 300, 400, '#aa5500', 'jpeg');
   const c = await solid(P('张三丰.jpg'), 300, 400, '#005500', 'jpeg');
   const d = await solid(P('王芳.jpg'), 300, 400, '#0000aa', 'jpeg');
   const roster = [
-    '张伟,E001,张伟',
-    '张伟 复件,E001,张伟',
+    '张伟冲突,E001,张伟',
+    '张伟冲突 复件,E001,张伟',
     '张三,A1,张三',
     '三丰,A2,三丰',
     '王芳,E003,王芳',

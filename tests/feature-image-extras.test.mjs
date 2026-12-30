@@ -510,6 +510,7 @@ function writeMockSoffice(dir) {
 }
 
 test('officeToImages：mock LibreOffice 链路 → PDF→图片，名 <原名>-pN.png', async (t) => {
+  if (process.platform === 'win32') { t.skip('mock soffice 是 POSIX shell 脚本；Windows runner 无 LibreOffice，Office 转换链路需真机验证'); return; }
   const dir = await makeTmpDir(t, 'zj-o2i-');
   const pdfSrc = await makeOfficePdf(path.join(dir, 'src.pdf'));
   const script = writeMockSoffice(dir);
@@ -555,6 +556,7 @@ test('officeToImages：mock LibreOffice 链路 → PDF→图片，名 <原名>-p
 });
 
 test('officeToTexts：mock LibreOffice 链路，非 docx 经 PDF 提取文字', async (t) => {
+  if (process.platform === 'win32') { t.skip('mock soffice 是 POSIX shell 脚本；Windows runner 无 LibreOffice，Office 转换链路需真机验证'); return; }
   const dir = await makeTmpDir(t, 'zj-o2t3-');
   const pdfSrc = await makeOfficePdf(path.join(dir, 'src.pdf'));
   const script = writeMockSoffice(dir);

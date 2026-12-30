@@ -16,7 +16,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8');
 const CSS = fs.readFileSync(path.join(ROOT, 'src/renderer/styles.css'), 'utf8');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'zhijian-feature-ui-'));
-after(() => { fs.rmSync(TMP, { recursive: true, force: true }); });
+after(async () => {
+  // Windows 上刚被 sharp 读过的临时文件可能短暂占用：重试清理，不让清理失败把界面测试判红。
+  for (let i = 0; i < 12; i += 1) {
+    try { fs.rmSync(TMP, { recursive: true, force: true }); return; } catch { await new Promise((r) => setTimeout(r, 150)); }
+  }
+  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* 忽略残留临时目录 */ }
+});
 
 function sliceBetween(startMarker, endMarker) {
   const a = APP.indexOf(startMarker);
