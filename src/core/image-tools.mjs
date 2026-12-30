@@ -8,7 +8,18 @@ import {
   assertFiles, baseOf, ensureDir, isImage, safeName, uniquePath,
 } from './files.mjs';
 
-const FORMAT_EXT = { jpeg: 'jpg', png: 'png', webp: 'webp' };
+const FORMAT_EXT = { jpeg: 'jpg', png: 'png', webp: 'webp', avif: 'avif', tiff: 'tif', gif: 'gif' };
+const CONVERT_FORMATS = ['jpeg', 'png', 'webp', 'avif', 'tiff', 'gif'];
+const COMPRESS_FORMATS = ['keep', 'jpeg', 'png', 'webp'];
+const SUPPORTED_INPUTS = '只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF / SVG）';
+
+// 画质模式档位：映射到各编码器的质量参数（PNG 为无损，不做调色板量化）。
+const QUALITY_PRESETS = {
+  small: { quality: 55, effort: 5, pngEffort: 7 },
+  balanced: { quality: 78, effort: 4, pngEffort: 7 },
+  clear: { quality: 88, effort: 5, pngEffort: 9 },
+  max: { quality: 100, effort: 6, pngEffort: 10 },
+};
 
 function effectiveFormat(meta, keep) {
   if (keep === 'jpeg' || keep === 'png' || keep === 'webp') return keep;
@@ -25,34 +36,86 @@ function orientedSize(meta) {
   };
 }
 
-function renderImage(input, { width, format, quality }) {
+function renderImage(input, { width, format, quality, preset = null, keepMetadata = false, pngPalette = false }) {
   let p = sharp(input, { failOn: 'none' }).rotate();
   if (width) p = p.resize({ width: Math.max(1, Math.round(width)), withoutEnlargement: true });
+  const effort = (preset && preset.effort) || 4;
   if (format === 'jpeg') {
     p = p.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
   } else if (format === 'webp') {
-    p = p.webp({ quality, effort: 4 });
+    p = p.webp({ quality, effort });
+  } else if (format === 'avif') {
+    p = p.avif({ quality, effort: Math.min(9, Math.max(0, effort)) });
+  } else if (format === 'tiff') {
+    // 有损压缩只支持 3 通道，先铺白底去掉透明通道。
+    p = p.flatten({ background: '#ffffff' }).tiff({ quality, compression: 'jpeg' });
+  } else if (format === 'gif') {
+    // 单帧 GIF（目录选项文案已说明）。
+    p = p.gif({ effort: Math.min(10, Math.max(1, effort)) });
+  } else if (format === 'png') {
+    if (pngPalette) {
+      p = p.png({ compressionLevel: 9, palette: true, quality, effort: 7 });
+    } else {
+      const pngEffort = (preset && preset.pngEffort) || 7;
+      p = p.png({ compressionLevel: 9, palette: false, effort: Math.min(10, Math.max(1, pngEffort)) });
+    }
   } else {
-    p = p.png({ compressionLevel: 9, palette: true, quality, effort: 7 });
+    throw new UserError('INVALID_FORMAT', `不支持的输出格式：${format}`);
   }
+  if (keepMetadata) p = p.withMetadata();
   return p.toBuffer();
+}
+
+function assertNotCancelled(opts) {
+  if ((opts.signal && opts.signal.aborted) || (typeof opts.isCancelled === 'function' && opts.isCancelled())) {
+    throw new UserError('CANCELLED', '已取消');
+  }
+}
+
+/** 先写同目录临时文件再 rename，避免取消/中断时留下半截成品；失败时清掉临时文件。 */
+async function writeOutput(out, buf, opts) {
+  const tmp = `${out}.part-${process.pid}`;
+  try {
+    await fsp.writeFile(tmp, buf);
+    assertNotCancelled(opts);
+    await fsp.rename(tmp, out);
+  } catch (err) {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 /**
  * 压缩图片到指定字节目标。
  * 优先保持原始尺寸，使用最高画质满足目标；被迫缩小时逐步缩小尺寸，不改原文件。
+ * qualityMode=true 时按 preset 画质档编码，不设目标、不缩尺寸。
+ * 目标不可达时仍输出最小可达结果，并在 item.minBytes / summary 里说明。
  */
 export async function compressImages(files, opts = {}) {
-  await assertFiles(files, isImage, '只能处理常见图片格式（JPG / PNG / WebP 等）');
+  await assertFiles(files, isImage, SUPPORTED_INPUTS);
   const outDir = ensureDir(String(opts.outDir || ''));
-  const rawTarget = Number(opts.targetBytes);
-  if (!Number.isFinite(rawTarget) || rawTarget < 1) throw new UserError('INVALID_TARGET', '请输入有效的目标大小');
-  const targetBytes = Math.floor(rawTarget);
-  const outFormat = ['keep', 'jpeg', 'png', 'webp'].includes(opts.outFormat) ? opts.outFormat : 'keep';
+  const qualityMode = opts.qualityMode === true;
+  const presetName = Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, opts.preset) ? opts.preset : 'balanced';
+  const preset = QUALITY_PRESETS[presetName];
+  const rawFormat = opts.outFormat === undefined || opts.outFormat === null || opts.outFormat === ''
+    ? 'keep'
+    : String(opts.outFormat).trim().toLowerCase().replace(/^jpg$/, 'jpeg');
+  if (!COMPRESS_FORMATS.includes(rawFormat)) {
+    throw new UserError('INVALID_FORMAT', `不支持的输出格式：${opts.outFormat}（可选：keep / jpeg / png / webp）`);
+  }
+  const outFormat = rawFormat;
+  let targetBytes = 0;
+  if (!qualityMode) {
+    const rawTarget = Number(opts.targetBytes);
+    if (!Number.isFinite(rawTarget) || rawTarget < 1) throw new UserError('INVALID_TARGET', '请输入有效的目标大小');
+    targetBytes = Math.floor(rawTarget);
+  }
   const allowResize = opts.allowResize !== false;
   const items = [];
+  const warnings = [];
   for (let i = 0; i < files.length; i += 1) {
     const input = files[i];
+    assertNotCancelled(opts);
     if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: path.basename(input), stage: 'image-compress' });
     try {
       const meta = await sharp(input, { failOn: 'none' }).metadata();
@@ -62,14 +125,29 @@ export async function compressImages(files, opts = {}) {
       const ext = FORMAT_EXT[format];
       const originalBytes = (await fsp.stat(input)).size;
       const out = uniquePath(outDir, baseOf(input), '.' + ext);
+      const baseItem = { input, output: out, ok: true, originalBytes, width: dims.width, height: dims.height };
 
-      // 目标已满足且格式不变：直接复制，不做无意义重编码
+      // ── 画质模式：按 preset 编码，不设目标、不缩尺寸 ──
+      if (qualityMode) {
+        assertNotCancelled(opts);
+        const quality = format === 'png' ? null : preset.quality;
+        const buf = await renderImage(input, {
+          width: undefined, format, quality: quality == null ? undefined : quality, preset, pngPalette: false,
+        });
+        assertNotCancelled(opts);
+        await writeOutput(out, buf, opts);
+        items.push({
+          ...baseItem, newBytes: buf.length, quality, mode: 'quality', preset: presetName, scale: 1, note: 'quality',
+        });
+        continue;
+      }
+
+      // ── 目标模式：目标已满足且格式不变，直接复制，不做无意义重编码 ──
       const sameFormat = format === meta.format || (format === 'jpeg' && meta.format === 'jpg');
       if (outFormat === 'keep' && sameFormat && originalBytes <= targetBytes && ['.jpg', '.jpeg', '.png', '.webp'].includes(path.extname(input).toLowerCase())) {
         await fsp.copyFile(input, out);
         items.push({
-          input, output: out, ok: true, note: 'kept', width: dims.width, height: dims.height,
-          originalBytes, newBytes: originalBytes, quality: null, scale: 1,
+          ...baseItem, note: 'kept', newBytes: originalBytes, quality: null, mode: 'target', targetBytes, scale: 1,
         });
         continue;
       }
@@ -77,47 +155,77 @@ export async function compressImages(files, opts = {}) {
       // 找满足目标的最大质量；不够小就按比例缩小尺寸
       let scale = 1;
       let best = null;
+      let smallest = null;
+      const recordSmallest = (buf, quality, sc, w, h) => {
+        if (!smallest || buf.length < smallest.buf.length) smallest = { buf, quality, scale: sc, width: w, height: h };
+      };
       for (let step = 0; step < 14; step += 1) {
+        assertNotCancelled(opts);
         const width = Math.max(1, Math.round(dims.width * scale));
-        const minBuf = await renderImage(input, { width, format, quality: 25 });
-        if (minBuf.length <= targetBytes) {
-          let lo = 26;
-          let hi = 100;
-          let bestBuf = minBuf;
-          let bestQ = 25;
-          while (lo <= hi) {
-            const mid = Math.floor((lo + hi) / 2);
-            const buf = await renderImage(input, { width, format, quality: mid });
-            if (buf.length <= targetBytes) {
-              bestBuf = buf;
-              bestQ = mid;
-              lo = mid + 1;
-            } else {
-              hi = mid - 1;
+        if (format === 'png') {
+          // PNG 默认不量化（palette=false），只按尺寸缩小来达成目标。
+          const buf = await renderImage(input, { width, format, quality: undefined, preset, pngPalette: false });
+          const info = await sharp(buf, { failOn: 'none' }).metadata();
+          const cand = { buf, quality: null, scale, width: info.width || width, height: info.height || dims.height };
+          recordSmallest(cand.buf, cand.quality, cand.scale, cand.width, cand.height);
+          if (buf.length <= targetBytes) { best = cand; break; }
+        } else {
+          const minBuf = await renderImage(input, { width, format, quality: 25, preset });
+          const minInfo = await sharp(minBuf, { failOn: 'none' }).metadata();
+          recordSmallest(minBuf, 25, scale, minInfo.width || width, minInfo.height || dims.height);
+          if (minBuf.length <= targetBytes) {
+            let lo = 26;
+            let hi = 100;
+            let bestBuf = minBuf;
+            let bestQ = 25;
+            while (lo <= hi) {
+              assertNotCancelled(opts);
+              const mid = Math.floor((lo + hi) / 2);
+              const buf = await renderImage(input, { width, format, quality: mid, preset });
+              if (buf.length <= targetBytes) {
+                bestBuf = buf;
+                bestQ = mid;
+                lo = mid + 1;
+              } else {
+                hi = mid - 1;
+              }
             }
+            const info = await sharp(bestBuf, { failOn: 'none' }).metadata();
+            best = { buf: bestBuf, quality: bestQ, scale, width: info.width || width, height: info.height || dims.height };
+            break;
           }
-          const info = await sharp(bestBuf).metadata();
-          best = { buf: bestBuf, quality: bestQ, scale, width: info.width || width, height: info.height || dims.height };
-          break;
         }
         if (!allowResize) break;
         if (Math.min(dims.width, dims.height) * scale * 0.85 < 24) break;
         scale *= 0.85;
       }
-      if (!best) {
+      assertNotCancelled(opts);
+      if (best) {
+        await writeOutput(out, best.buf, opts);
+        items.push({
+          ...baseItem, newBytes: best.buf.length, quality: best.quality, mode: 'target', targetBytes,
+          width: best.width, height: best.height, scale: Number(best.scale.toFixed(3)),
+          note: best.scale < 1 ? 'resized' : 'compressed',
+        });
+      } else if (smallest) {
+        // 目标不可达：仍写出最小可达结果，minBytes / summary 明确告知用户。
+        await writeOutput(out, smallest.buf, opts);
+        const minBytes = smallest.buf.length;
+        const message = `无法压到目标；最小约 ${(minBytes / 1024).toFixed(1)} KB`;
+        warnings.push(`${path.basename(input)}：${message}`);
+        items.push({
+          ...baseItem, newBytes: minBytes, quality: smallest.quality, mode: 'target', targetBytes,
+          width: smallest.width, height: smallest.height, scale: Number(smallest.scale.toFixed(3)),
+          minBytes, unreachable: true, note: 'min-reachable', message,
+        });
+      } else {
         items.push({
           input, ok: false, code: allowResize ? 'TARGET_TOO_SMALL' : 'TARGET_TOO_SMALL_NO_RESIZE',
           error: '无法压缩到目标大小', originalBytes, width: dims.width, height: dims.height,
         });
-        continue;
       }
-      await fsp.writeFile(out, best.buf);
-      items.push({
-        input, output: out, ok: true, width: best.width, height: best.height,
-        originalBytes, newBytes: best.buf.length, quality: best.quality, scale: Number(best.scale.toFixed(3)),
-        note: best.scale < 1 ? 'resized' : 'compressed',
-      });
     } catch (err) {
+      if (err instanceof UserError && err.code === 'CANCELLED') throw err;
       items.push({ input, ok: false, code: errorCodeOf(err, 'UNKNOWN'), error: err.message || String(err) });
     }
   }
@@ -126,19 +234,33 @@ export async function compressImages(files, opts = {}) {
     const first = items[0] || {};
     throw new UserError(first.code || 'TARGET_TOO_SMALL', first.error || '没有处理成功的文件');
   }
-  return { ok: true, items, failed: items.length - okItems.length };
+  const unreachable = items.filter((x) => x.minBytes !== undefined);
+  const result = { ok: true, items, failed: items.length - okItems.length };
+  if (unreachable.length) {
+    result.summary = unreachable.map((x) => `${path.basename(x.input)}：${x.message}`).join('；');
+    result.warnings = warnings;
+  }
+  return result;
 }
 
-/** 图片批量格式转换（JPEG / PNG / WebP）。 */
+/** 图片批量格式转换（JPEG / PNG / WebP / AVIF / TIFF / GIF 单帧）。 */
 export async function convertImages(files, opts = {}) {
-  await assertFiles(files, isImage, '只能处理常见图片格式（JPG / PNG / WebP 等）');
+  await assertFiles(files, isImage, SUPPORTED_INPUTS);
   const outDir = ensureDir(String(opts.outDir || ''));
-  const format = ['jpeg', 'png', 'webp'].includes(opts.format) ? opts.format : 'jpeg';
+  const rawFormat = opts.format === undefined || opts.format === null || opts.format === ''
+    ? 'jpeg'
+    : String(opts.format).trim().toLowerCase();
+  const format = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
+  if (!CONVERT_FORMATS.includes(format)) {
+    throw new UserError('INVALID_FORMAT', `不支持的目标格式：${opts.format}（可选：${CONVERT_FORMATS.join(' / ')}）`);
+  }
   const quality = Math.min(100, Math.max(1, Math.round(Number(opts.quality) || 90)));
+  const stripMeta = opts.stripMeta === true;
   const ext = FORMAT_EXT[format];
   const items = [];
   for (let i = 0; i < files.length; i += 1) {
     const input = files[i];
+    assertNotCancelled(opts);
     if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: path.basename(input), stage: 'image-convert' });
     try {
       const originalBytes = (await fsp.stat(input)).size;
@@ -146,13 +268,15 @@ export async function convertImages(files, opts = {}) {
       if (!meta.width || !meta.height) throw new UserError('UNSUPPORTED_FILE', `无法读取图片：${path.basename(input)}`);
       const dims = orientedSize(meta);
       const out = uniquePath(outDir, baseOf(input), '.' + ext);
-      await renderImage(input, { width: undefined, format, quality }).then((buf) => fsp.writeFile(out, buf));
-      const newBytes = (await fsp.stat(out)).size;
+      const buf = await renderImage(input, { width: undefined, format, quality, keepMetadata: !stripMeta });
+      await writeOutput(out, buf, opts);
+      const newBytes = buf.length;
       items.push({
         input, output: out, ok: true, originalBytes, newBytes, width: dims.width, height: dims.height,
-        format, quality: format === 'png' ? null : quality,
+        format, quality: format === 'png' || format === 'gif' ? null : quality, stripMeta,
       });
     } catch (err) {
+      if (err instanceof UserError && err.code === 'CANCELLED') throw err;
       items.push({ input, ok: false, code: errorCodeOf(err, 'UNKNOWN'), error: err.message || String(err) });
     }
   }

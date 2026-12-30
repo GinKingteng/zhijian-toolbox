@@ -19,6 +19,14 @@ const area = (key, zhLabel, enLabel, def, phZh = '', phEn = '') => ({
 const sw = (key, zhLabel, enLabel, def) => ({
   key, type: 'switch', label: { zh: zhLabel, en: enLabel }, default: def,
 });
+// 可带单位的文本输入（如裁剪边距）：不设 placeholder，避免渲染层把双语 placeholder 对象直接转字符串。
+const lenText = (key, zhLabel, enLabel, def = '0') => ({
+  key, type: 'text', label: { zh: zhLabel, en: enLabel }, default: def,
+  hint: {
+    zh: '支持百分比（如 10%）、像素（如 200px）或纯数字（按像素）',
+    en: 'Accepts percent (e.g. 10%), pixels (e.g. 200px), or a plain number (pixels)',
+  },
+});
 
 const C = (id, cat, numId, nameZh, nameEn, kind, multiple, labels = {}) => ({
   id, cat, num: numId, kind, multiple,
@@ -59,7 +67,7 @@ export const TOOLS = [
     d: '在支持范围内互转图片格式，输出为另存副本。',
     ed: 'Convert images between supported formats into new copies.',
     options: [
-      sel('format', '目标格式', 'Target format', [['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP'], ['avif', 'AVIF', 'AVIF'], ['tiff', 'TIFF', 'TIFF'], ['gif', 'GIF（单帧）', 'GIF (single frame)'], ['bmp', 'BMP', 'BMP']], 'webp'),
+      sel('format', '目标格式', 'Target format', [['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP'], ['avif', 'AVIF', 'AVIF'], ['tiff', 'TIFF', 'TIFF'], ['gif', 'GIF（单帧）', 'GIF (single frame)']], 'webp'),
       num('quality', '画质（有损格式）', 'Quality (lossy)', 82, '1–100', 40, 100),
       sw('stripMeta', '删除照片信息', 'Remove photo metadata', false),
     ],
@@ -68,7 +76,7 @@ export const TOOLS = [
     d: '只改像素尺寸，可按宽高、长边或百分比缩放，默认不放大。',
     ed: 'Change pixel dimensions by width/height, long edge or percent.',
     options: [
-      num('width', '宽（像素）', 'Width (px)', 0, 'px', 0, 30000),
+      num('width', '宽（像素）', 'Width (px)', 1024, 'px', 0, 30000),
       num('height', '高（像素）', 'Height (px)', 0, 'px', 0, 30000),
       sel('mode', '方式', 'Mode', [['fit', '保持比例适应', 'Fit'], ['fill', '保持比例铺满', 'Fill'], ['stretch', '拉伸', 'Stretch'], ['percent', '按百分比', 'Percent']], 'fit'),
       num('percent', '缩放百分比', 'Scale percent', 100, '%', 1, 1000),
@@ -81,10 +89,10 @@ export const TOOLS = [
     d: '裁剪、旋转、翻转、拉直图片；原图只读。',
     ed: 'Crop, rotate and flip images without changing originals.',
     options: [
-      num('left', '左裁剪（% 或 px）', 'Left crop (% or px)', 0, '%/px', 0, 100),
-      num('top', '上裁剪（% 或 px）', 'Top crop (% or px)', 0, '%/px', 0, 100),
-      num('right', '右裁剪（% 或 px）', 'Right crop (% or px)', 0, '%/px', 0, 100),
-      num('bottom', '下裁剪（% 或 px）', 'Bottom crop (% or px)', 0, '%/px', 0, 100),
+      lenText('left', '左裁剪（% 或 px）', 'Left crop (% or px)'),
+      lenText('top', '上裁剪（% 或 px）', 'Top crop (% or px)'),
+      lenText('right', '右裁剪（% 或 px）', 'Right crop (% or px)'),
+      lenText('bottom', '下裁剪（% 或 px）', 'Bottom crop (% or px)'),
       sel('rotate', '旋转', 'Rotate', [['0', '不旋转', 'None'], ['90', '顺时针 90°', '90° CW'], ['180', '180°', '180°'], ['270', '逆时针 90°', '90° CCW']], '0'),
       sw('flipH', '左右翻转', 'Flip horizontal', false),
       sw('flipV', '上下翻转', 'Flip vertical', false),
@@ -125,7 +133,7 @@ export const TOOLS = [
     d: '拆帧、压缩或转换动图。', ed: 'Split frames, compress or convert animated images.',
     options: [
       sel('mode', '操作', 'Action', [['resize', '压缩/改尺寸', 'Resize'], ['convert', '转为 WebP/GIF', 'Convert'], ['extract', '拆出全部帧', 'Extract frames']], 'resize'),
-      num('width', '新宽度（0 保持）', 'New width (0 keeps)', 0, 'px', 0, 10000),
+      num('width', '新宽度（像素）', 'New width (px)', 1024, 'px', 1, 10000),
       sel('format', '输出格式', 'Format', [['webp', 'WebP（保留动画）', 'WebP (animated)'], ['gif', 'GIF', 'GIF']], 'webp'),
       num('quality', '画质', 'Quality', 80, '1–100', 40, 100),
     ],

@@ -104,12 +104,20 @@ test('压缩图片到 WebP 并保留可读', async () => {
   assert.equal(meta.format, 'webp');
 });
 
-test('压缩目标太小且不允许缩小应有明确错误', async () => {
+test('压缩目标不可达且不允许缩小时保留最小可达结果并给出 minBytes', async () => {
   const outDir = path.join(tmp, 'out-compress-fail');
-  await assert.rejects(
-    () => compressImages([path.join(fixtures, 'photo-big.jpg')], { outDir, targetBytes: 300, outFormat: 'jpeg', allowResize: false }),
-    (e) => e.code === 'TARGET_TOO_SMALL_NO_RESIZE',
-  );
+  const src = path.join(fixtures, 'photo-big.jpg');
+  const origSize = fs.statSync(src).size;
+  const res = await compressImages([src], { outDir, targetBytes: 300, outFormat: 'jpeg', allowResize: false });
+  const item = res.items[0];
+  assert.equal(item.ok, true);
+  assert.equal(item.unreachable, true);
+  assert.ok(item.minBytes > 300, `最小可达应大于目标，实际 ${item.minBytes}`);
+  assert.equal(item.newBytes, item.minBytes);
+  assert.match(res.summary, /无法压到目标；最小约/);
+  assert.match(res.summary, /KB/);
+  assert.ok(fs.existsSync(item.output), '最小可达文件应已写出');
+  assert.equal(fs.statSync(src).size, origSize, '原文件不被改动');
 });
 
 test('图片格式转换 JPEG/PNG/WebP', async () => {
