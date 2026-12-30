@@ -16,6 +16,42 @@ const LS = {
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
   del(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } },
 };
+
+/* ============================================================
+ * 1.1 隐私：本地存储（队列/草稿/历史/预设）一律剥离密码类键。
+ * 与 src/core/privacy.mjs 保持同一判定（渲染层是 ESM 但 core 模块含 node 依赖，这里放纯函数副本）。
+ * ============================================================ */
+const SENSITIVE_KEY_RE = /(^|[_-])(pass(word)?|pwd|secret|token|credential|pin)($|[_-])|密码/i;
+const SENSITIVE_TOKENS = new Set([
+  'pass', 'passwd', 'password', 'passcode', 'passphrase', 'passkey', 'pwd', 'secret', 'secrets',
+  'token', 'tokens', 'credential', 'credentials', 'pin',
+]);
+function isSensitiveKey(key) {
+  const s = String(key || '');
+  if (!s) return false;
+  if (/密码/.test(s)) return true;
+  if (SENSITIVE_KEY_RE.test(s)) return true;
+  const tokens = s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((x) => x.toLowerCase());
+  return tokens.some((x) => SENSITIVE_TOKENS.has(x) || x.endsWith('password') || x.endsWith('passwd') || x.endsWith('secret') || x.endsWith('token'));
+}
+/** 递归剔除密码类键（返回新对象/数组，不改入参）；非对象/过深层原样返回。 */
+function stripSensitiveDeep(value, depth = 0) {
+  if (depth > 8) return undefined;
+  if (Array.isArray(value)) return value.map((v) => stripSensitiveDeep(v, depth + 1));
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const k of Object.keys(value)) {
+    if (isSensitiveKey(k)) continue;
+    out[k] = stripSensitiveDeep(value[k], depth + 1);
+  }
+  return out;
+}
+function sanitizeOptionsMap(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return {};
+  const out = stripSensitiveDeep(options);
+  return out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+}
+
 function uid(prefix = 'k') { return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`; }
 function baseName(p) { if (!p) return ''; const parts = String(p).split(/[\\/]/); return parts[parts.length - 1] || String(p); }
 function dirName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i > 0 ? s.slice(0, i) : ''; }
@@ -79,7 +115,13 @@ const state = {
   route: { name: 'workbench' },
   routeKey: '',
   homeFiles: [],
-  tool: { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false },
+  tool: { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false, checkedPaths: [], rejectedFiles: [], form: null, formValues: {} },
+  toolDrafts: {},
+  lastOptions: LS.get('zj.lastOptions.v1', {}) || {},
+  optMoreOpen: {},
+  fileMeta: {},
+  workbenchTour: false,
+  quickStartSeen: LS.get('zj.quickStartSeen.v1', false) === true,
   queue: [],
   activeKey: null,
   paused: false,
@@ -118,7 +160,7 @@ function queueSnapshot() {
   return src.map((q) => {
     let result = q.status === 'waiting' || q.status === 'running' ? null : (q.result || null);
     if (result) { try { if (JSON.stringify(result).length > 20000) result = null; } catch { result = null; } }
-    return {
+    return stripSensitiveDeep({
       id: q.id, tool: q.tool,
       files: Array.isArray(q.files) ? q.files : [],
       options: q.options || {}, outDir: q.outDir || '',
@@ -126,7 +168,7 @@ function queueSnapshot() {
       current: 0, total: Number(q.total) || (q.files ? q.files.length : 0), file: '', stage: '', cancelling: false,
       createdAt: Number(q.createdAt) || Date.now(), startedAt: Number(q.startedAt) || 0, finishedAt: Number(q.finishedAt) || 0,
       result, userOptions: q.userOptions || {},
-    };
+    });
   });
 }
 function persistQueueNow() {
@@ -156,11 +198,11 @@ function restoreQueue() {
     const total = Number(x.total) || x.files.length || 1;
     out.push({
       id: String(x.id), tool: String(x.tool), files: x.files.map(String),
-      options: x.options && typeof x.options === 'object' ? x.options : {},
+      options: sanitizeOptionsMap(x.options),
       outDir: x.outDir ? String(x.outDir) : '', status, current: 0, total, file: '', stage: '', cancelling: false,
       createdAt: Number(x.createdAt) || Date.now(), startedAt: Number(x.startedAt) || 0, finishedAt: Number(x.finishedAt) || 0,
-      result: x.result || null,
-      userOptions: x.userOptions && typeof x.userOptions === 'object' ? x.userOptions : {},
+      result: x.result ? stripSensitiveDeep(x.result) : null,
+      userOptions: sanitizeOptionsMap(x.userOptions),
     });
     seen.add(String(x.id));
     if (out.length >= QUEUE_MAX) break;
@@ -423,6 +465,9 @@ function normalizeOptions(tool, options) {
       if (opt.min != null && n < opt.min) n = Number(opt.min);
       if (opt.max != null && n > opt.max) n = Number(opt.max);
       v = n;
+    } else if (opt.type === 'textarea' && v && typeof v === 'object') {
+      // pdf-fill-form 的 fields 可以是 {字段:值} 对象（历史"再次处理"），原样保留；文本域显示时再序列化
+      v = v;
     } else v = String(v == null ? '' : v);
     out[opt.key] = v;
   }
@@ -439,6 +484,90 @@ function optionValueText(tool, key, value) {
   }
   const v = String(value == null ? '' : value);
   return `${label}: ${v.length > 28 ? v.slice(0, 27) + '…' : v}`;
+}
+
+/* ---------- 工具草稿 / 上次使用的选项（仅本机，密码类键一律剥离） ---------- */
+const DRAFT_KEY = 'zj.toolDrafts.v1';
+const LAST_OPTIONS_KEY = 'zj.lastOptions.v1';
+const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+let _toolMemoryTimer = 0;
+function cleanDraftOf(ts) {
+  return {
+    files: (ts.files || []).slice(0, 300).map(String),
+    options: sanitizeOptionsMap(ts.options || {}),
+    outDir: ts.outDir || '',
+    pickedPreset: ts.pickedPreset || '',
+    formValues: sanitizeOptionsMap(ts.formValues || {}),
+    at: Date.now(),
+  };
+}
+function persistToolMemoryNow() {
+  if (_toolMemoryTimer) { clearTimeout(_toolMemoryTimer); _toolMemoryTimer = 0; }
+  const drafts = {};
+  for (const [id, d] of Object.entries(state.toolDrafts || {})) {
+    if (!d || !d.at || Date.now() - d.at > DRAFT_TTL_MS) continue;
+    drafts[id] = { files: d.files, options: d.options, outDir: d.outDir, pickedPreset: d.pickedPreset, formValues: d.formValues || {}, at: d.at };
+  }
+  LS.set(DRAFT_KEY, drafts);
+  LS.set(LAST_OPTIONS_KEY, state.lastOptions || {});
+}
+function persistToolMemorySoon() {
+  if (_toolMemoryTimer) return;
+  _toolMemoryTimer = setTimeout(() => { _toolMemoryTimer = 0; try { persistToolMemoryNow(); } catch { /* ignore */ } }, 400);
+}
+/** 把当前工具页的 文件/选项/输出位置/预设/表单值 存进内存草稿与"上次选项"。 */
+function rememberToolDraft() {
+  const ts = state.tool;
+  if (!ts || !ts.id || !toolById(ts.id)) return;
+  const d = cleanDraftOf(ts);
+  state.toolDrafts = state.toolDrafts || {};
+  state.toolDrafts[ts.id] = d;
+  state.lastOptions = state.lastOptions || {};
+  state.lastOptions[ts.id] = d.options;
+  persistToolMemorySoon();
+}
+function loadToolMemory() {
+  const raw = LS.get(DRAFT_KEY, {});
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, d] of Object.entries(raw)) {
+      if (!toolById(id) || !d || typeof d !== 'object') continue;
+      const at = Number(d.at) || 0;
+      if (!at || Date.now() - at > DRAFT_TTL_MS) continue;
+      state.toolDrafts[id] = {
+        files: Array.isArray(d.files) ? d.files.map(String).slice(0, 300) : [],
+        options: sanitizeOptionsMap(d.options),
+        outDir: typeof d.outDir === 'string' ? d.outDir : '',
+        pickedPreset: typeof d.pickedPreset === 'string' ? d.pickedPreset : '',
+        formValues: sanitizeOptionsMap(d.formValues),
+        at,
+      };
+    }
+  }
+  const last = LS.get(LAST_OPTIONS_KEY, {});
+  if (last && typeof last === 'object' && !Array.isArray(last)) {
+    const out = {};
+    for (const [id, opts] of Object.entries(last)) { if (toolById(id)) out[id] = sanitizeOptionsMap(opts); }
+    state.lastOptions = out;
+  }
+}
+function optionSetsEqual(tool, a, b) {
+  if (!tool) return true;
+  const na = Object.assign(defaultsFor(tool), normalizeOptions(tool, a || {}));
+  const nb = Object.assign(defaultsFor(tool), normalizeOptions(tool, b || {}));
+  for (const k of Object.keys(na)) if (JSON.stringify(na[k]) !== JSON.stringify(nb[k])) return false;
+  return true;
+}
+function hasNonDefaultOptions(tool, opts) {
+  if (!tool) return false;
+  const na = Object.assign(defaultsFor(tool), normalizeOptions(tool, opts || {}));
+  const nb = defaultsFor(tool);
+  for (const k of Object.keys(nb)) if (JSON.stringify(na[k]) !== JSON.stringify(nb[k])) return true;
+  return false;
+}
+function draftIsMeaningful(tool, draft) {
+  if (!draft) return false;
+  return !!(draft.files && draft.files.length) || !!draft.outDir || !!draft.pickedPreset ||
+    hasNonDefaultOptions(tool, draft.options) || Object.keys(draft.formValues || {}).length > 0;
 }
 
 function historySort(list) { return (list || []).slice().sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)); }
@@ -470,20 +599,78 @@ function prunePresetMeta() {
   savePresetMeta();
 }
 
-/* 运行前的错误文案 */
+/* 错误文案：错误码 → i18n 表；未知码统一走通用文案；原始 message/detail 只在展开详情里出现。 */
+function hasErrKey(code) {
+  const c = String(code || '').toUpperCase();
+  return !!c && Object.prototype.hasOwnProperty.call(STRINGS, 'err.' + c);
+}
 function errMsg(err) {
-  const code = (err && err.code) || 'GENERIC';
-  if (code === 'CANCELLED') return t('err.CANCELLED');
-  const m = (err && err.message) || '';
-  return m || t(`err.${code}`) || t('err.GENERIC');
+  if (typeof err === 'string') return hasErrKey(err) ? t('err.' + err.toUpperCase()) : t('err.GENERIC');
+  const code = String((err && err.code) || 'GENERIC').toUpperCase();
+  if (hasErrKey(code)) return t('err.' + code);
+  return t('err.GENERIC');
+}
+function errDetailText(err) {
+  const e = (err && typeof err === 'object') ? err : { message: String(err == null ? '' : err) };
+  const lines = [t('err.code', { code: String(e.code || 'GENERIC') })];
+  if (e.message) lines.push(String(e.message));
+  if (e.detail) lines.push(String(e.detail));
+  return lines.join('\n');
+}
+function looksCJK(s) { return /[\u3400-\u9fff]/.test(String(s || '')); }
+/** 失败条目/历史失败行的原因：有错误码查表；没有则中文界面原样显示，英文界面不含中文时显示原文，否则通用文案。 */
+function errText(code, raw) {
+  if (code && hasErrKey(code)) return t('err.' + String(code).toUpperCase());
+  const s = raw == null ? '' : String(raw);
+  if (s && (lang === 'zh-CN' || !looksCJK(s))) return s;
+  return t('err.GENERIC');
+}
+async function copyToClipboard(text) {
+  const s = String(text == null ? '' : text);
+  try { if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') { await navigator.clipboard.writeText(s); return true; } } catch { /* ignore, fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = s; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.top = '0'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch { return false; }
 }
 
 /* 拖放 / 添加文件 */
 const EXT_KIND = {
-  '.png': 'images', '.jpg': 'images', '.jpeg': 'images', '.webp': 'images', '.gif': 'images', '.bmp': 'images', '.heic': 'images', '.heif': 'images', '.avif': 'images', '.tiff': 'images', '.tif': 'images', '.svg': 'images',
+  '.png': 'images', '.jpg': 'images', '.jpeg': 'images', '.webp': 'images', '.gif': 'images', '.avif': 'images', '.tiff': 'images', '.tif': 'images', '.svg': 'images',
   '.pdf': 'pdfs', '.doc': 'office-legacy', '.docx': 'docx', '.xls': 'office-legacy', '.xlsx': 'xlsx', '.ppt': 'office-legacy', '.pptx': 'pptx',
+  '.csv': 'tables', '.tsv': 'tables', '.txt': 'texts', '.md': 'texts', '.json': 'texts', '.log': 'texts',
   '.html': 'html', '.htm': 'html',
 };
+/* 与主进程 IMAGE_EXTS / KIND_SPECS 对齐：.bmp/.heic/.heif 不在支持列表，拖入时明确提示。
+   已知 kind 用扩展名做同步预判；最终能否处理以主进程 expand IPC 为准。 */
+const IMAGE_EXT_ACCEPT = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif', '.svg'];
+const KIND_ACCEPT = {
+  images: IMAGE_EXT_ACCEPT,
+  pdfs: ['.pdf'],
+  docx: ['.docx'],
+  pptx: ['.pptx'],
+  xlsx: ['.xlsx'],
+  office: ['.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt'],
+  'office-legacy': ['.doc', '.xls', '.ppt'],
+  'images-pdf': [...IMAGE_EXT_ACCEPT, '.pdf'],
+  html: ['.html', '.htm', '.zip'],
+  // 1.2.0 新增 kind（core-features 若用别的名字，未知 kind 会原样交给 expand 判定）
+  tables: ['.csv', '.tsv', '.xlsx', '.xls'],
+  texts: ['.txt', '.md', '.csv', '.tsv', '.json', '.log'],
+  any: null,
+};
+function extOfPath(p) { const m = /(\.[A-Za-z0-9]+)$/.exec(String(p || '')); return m ? m[1].toLowerCase() : ''; }
+function kindAcceptsPath(kind, p) {
+  if (!Object.prototype.hasOwnProperty.call(KIND_ACCEPT, kind)) return true; // 未知 kind：交给主进程判断
+  const list = KIND_ACCEPT[kind];
+  if (!list) return true;
+  return list.includes(extOfPath(p));
+}
 function recommendTools(files, kind) {
   const kinds = new Set();
   for (const f of files || []) { const m = /(\.[A-Za-z0-9]+)$/.exec(String(f)); if (m) { const k = EXT_KIND[m[1].toLowerCase()]; if (k) kinds.add(k); } }
@@ -494,7 +681,9 @@ function recommendTools(files, kind) {
   if (kinds.has('office') || kinds.has('office-legacy')) ['office-to-pdf', 'docx-compress', 'pptx-compress', 'xlsx-compress'].forEach(add);
   if (kinds.has('docx')) ['docx-compress', 'office-to-pdf'].forEach(add);
   if (kinds.has('pptx')) ['pptx-compress', 'pptx-organize', 'office-to-pdf'].forEach(add);
-  if (kinds.has('xlsx')) ['xlsx-compress', 'office-to-pdf'].forEach(add);
+  if (kinds.has('xlsx')) ['table-convert', 'xlsx-compress', 'office-to-pdf'].forEach(add);
+  if (kinds.has('tables')) ['table-convert', 'xlsx-compress'].forEach(add);
+  if (kinds.has('texts')) ['text-tidy', 'table-convert', 'batch-rename'].forEach(add);
   if (kinds.has('html')) ['html-edit'].forEach(add);
   if (!out.length) ['batch-rename', 'ocr-recognize', 'pdf-merge', 'image-compress'].forEach(add);
   return out.slice(0, 8).map(toolById).filter(Boolean);
@@ -527,6 +716,7 @@ function updateChrome() {
 }
 
 function navigate(route) {
+  if (state.route.name === 'tool' && state.tool.id && (route.name !== 'tool' || route.id !== state.route.id)) rememberToolDraft();
   state.route = route;
   closePalette(true);
   scheduleRender();
@@ -534,9 +724,37 @@ function navigate(route) {
 
 let renderScheduled = false;
 function scheduleRender() {
+  if (state.route.name === 'tool' && state.tool.id) rememberToolDraft();
   if (renderScheduled) return;
   renderScheduled = true;
   requestAnimationFrame(() => { renderScheduled = false; try { renderNow(); } catch (err) { console.error('[render]', err); const v = document.getElementById('view'); if (v) v.innerHTML = `<div class="empty">${esc(String(err && err.message || err))}</div>`; } });
+}
+
+/* 同页重绘前记录焦点/选区，重绘后恢复（队列/筛选等局部刷新之外的整页刷新也不丢键盘焦点）。 */
+function captureFocusIn(container) {
+  const a = document.activeElement;
+  if (!a || a === container || !container.contains(a)) return null;
+  const token = { id: a.id || '', attrs: {}, sel: null };
+  if (!token.id) {
+    const d = a.dataset || {};
+    for (const k of ['testid', 'act', 'key', 'idx', 'path', 'id', 'tab', 'q', 'opt', 'change', 'field']) {
+      if (d[k] !== undefined && d[k] !== '') token.attrs[k] = d[k];
+    }
+  }
+  try { if (typeof a.selectionStart === 'number' && typeof a.selectionEnd === 'number') token.sel = [a.selectionStart, a.selectionEnd]; } catch { /* ignore */ }
+  return token;
+}
+function restoreFocusIn(container, token) {
+  if (!token) return;
+  let el = null;
+  if (token.id) el = document.getElementById(token.id);
+  if (!el && token.attrs && Object.keys(token.attrs).length) {
+    const parts = Object.entries(token.attrs).map(([k, v]) => '[data-' + k + '="' + String(v).replace(/["\\]/g, '\\$&') + '"]');
+    try { el = container.querySelector(parts.join('')); } catch { el = null; }
+  }
+  if (!el || el.disabled) return;
+  try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch { /* ignore */ } }
+  if (token.sel && typeof el.setSelectionRange === 'function') { try { el.setSelectionRange(token.sel[0], token.sel[1]); } catch { /* ignore */ } }
 }
 
 function renderNow() {
@@ -556,17 +774,19 @@ function renderNow() {
   else if (r.name === 'settings') html = renderSettingsPage();
   else html = renderWorkbench();
   const changed = state.routeKey !== key;
+  const langChanged = view.dataset.renderLang !== lang;
+  const focusToken = changed || langChanged ? null : captureFocusIn(view);
+  const scrollTop = view.scrollTop;
   state.routeKey = key;
-  if (changed || view.dataset.renderKey !== `${key}|${lang}`) {
-    view.innerHTML = html;
-    view.dataset.renderKey = `${key}|${lang}`;
-    if (changed) { view.scrollTop = 0; try { view.focus({ preventScroll: true }); } catch { /* ignore */ } }
-  } else {
-    // 同页刷新时不覆盖用户正在输入的筛选框：仅刷新列表型区域（由各页局部刷新处理）
-    view.innerHTML = html;
+  view.innerHTML = html;
+  view.dataset.renderKey = `${key}|${lang}`;
+  view.dataset.renderLang = lang;
+  if (changed) { view.scrollTop = 0; try { view.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  else {
+    view.scrollTop = scrollTop;
+    if (focusToken) restoreFocusIn(view, focusToken);
   }
   updateChrome();
-  if (r.name === 'workbench' || r.name === 'tools') { /* 无额外处理 */ }
   applyStatic();
 }
 
@@ -593,12 +813,20 @@ function renderWorkbench() {
   const recentTools = usedIds.map(toolById).filter(Boolean);
   const pinned = (state.presetMeta.pins || []).map((id) => state.presets.find((p) => p.id === id)).filter((p) => p && toolById(p.tool)).slice(0, 3);
   const cats = state.categories.filter((c) => c.id !== 'all');
+  const showQuickStart = state.workbenchTour || (state.settings.onboarded === true && !state.quickStartSeen);
 
   let html = `<div class="view-inner">
     <div class="hero">
       <h1>${esc(t('wb.title'))}</h1>
       <p>${esc(t('wb.sub'))}</p>
     </div>
+    ${showQuickStart ? `<section class="quick-start" id="quickStartCard" data-testid="quick-start" aria-label="${esc(t('wb.quickStart'))}">
+      <div class="qs-main"><div class="qs-title">${esc(t('wb.quickStart'))}</div><div class="small muted">${esc(t('wb.quickStartText'))}</div></div>
+      <div class="qs-actions">
+        <button type="button" class="btn btn-sm btn-primary" data-act="quickstart-tour" data-testid="quickstart-tour">${esc(t('wb.quickStartBtn'))}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-act="quickstart-dismiss" data-testid="quickstart-dismiss">${esc(t('wb.quickStartClose'))}</button>
+      </div>
+    </section>` : ''}
     <section class="dropzone" id="homeDropzone" data-testid="home-dropzone" aria-label="${esc(t('wb.drop'))}">
       <svg class="dz-icon" viewBox="0 0 48 48" aria-hidden="true"><rect x="7" y="12" width="34" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15 23h18M15 30h11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="33" cy="12" r="9" fill="var(--panel)"/><path d="M33 16.5v-9M29.4 11l3.6-3.6L36.6 11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <div class="dz-title">${esc(t('wb.drop'))}</div>
@@ -658,15 +886,127 @@ const CAT_ICON = {
 /* ============================================================
  * 7. 全部工具页
  * ============================================================ */
-function toolMatches(tl, q) {
-  const s = q.trim().toLowerCase();
-  if (!s) return true;
+/* ---------- 搜索：工具页与 ⌘K 共用同一匹配（分词 + 同义词 + 别名） ----------
+ * 规则：小写；中文按连续汉字分 token，英文/数字按整词匹配（避免 password 命中 word）。
+ * 同义词只在整词/整词片段上匹配；别名表覆盖常见口语（改名、转word、表格…）。
+ * “转 word / 转 pdf”做方向保护：要求“转”后紧跟目标格式，避免“PDF 转图片”命中“转 PDF”。 */
+const SEARCH_SYNONYMS = {
+  '压缩': ['compress'], '转换': ['convert'], '合并': ['merge'], '拆分': ['split'], '裁剪': ['crop'], '裁切': ['crop'],
+  '水印': ['watermark'], '加密': ['encrypt'], '密码': ['password'], '表格': ['table'], '改名': ['rename'], '重命名': ['rename'],
+  '文字': ['text'], '文本': ['text'], '识别': ['recognize', 'ocr'], '提取': ['extract'], '图片': ['image'], '照片': ['photo', 'image'],
+  '网页': ['html'], '尺寸': ['resize'], '拼接': ['stitch'], '旋转': ['rotate'], '修复': ['repair'], '签名': ['sign'],
+  '标注': ['annotate'], '打码': ['redact'], '页码': ['page number'], '扫描件': ['scan'], '长图': ['stitch'],
+  '可搜索': ['searchable'], '格式': ['convert', 'format'],
+  'compress': ['压缩'], 'convert': ['转换'], 'merge': ['合并'], 'split': ['拆分'], 'rename': ['重命名', '改名'], 'table': ['表格'],
+  'watermark': ['水印'], 'password': ['密码'], 'encrypt': ['加密'], 'rotate': ['旋转'], 'crop': ['裁剪'], 'resize': ['尺寸'],
+  'stitch': ['拼接'], 'repair': ['修复'], 'ocr': ['识别'], 'image': ['图片'], 'photo': ['照片'], 'scan': ['扫描件'], 'sign': ['签名'],
+  'annotate': ['标注'], 'redact': ['打码'], 'extract': ['提取'], 'text': ['文字', '文本'], 'html': ['网页'],
+};
+const SEARCH_ALIASES = {
+  'pdf-to-word': ['转word', '转成word', 'word转换', 'word'],
+  'office-to-pdf': ['转word', '转excel', '转ppt', '转pdf', 'word转pdf', 'excel转pdf', 'ppt转pdf', 'office转pdf'],
+  'image-to-pdf': ['转pdf', '图片转pdf'],
+  'pdf-encrypt': ['加密pdf', '设置密码', '加密码', '加密'],
+  'pdf-remove-password': ['去密码', '解除密码', '移除密码', '解密', 'remove password'],
+  'pdf-fill-form': ['填表', '表单', '填写表单', 'form'],
+  'pdf-page-numbers': ['加页码', '页码', '编号'],
+  'pdf-to-images': ['pdf转图片', 'pdf转jpg', 'pdf转png', '转图片'],
+  'pdf-to-excel': ['pdf转excel', 'pdf转表格', '提取表格', '转excel'],
+  'pdf-to-ppt': ['pdf转ppt', '转ppt'],
+  'pdf-extract-text': ['提取文字', '文字提取', '提取文本', 'pdf转txt', '转txt', '转文字'],
+  'ocr-recognize': ['文字识别', '识别文字', '图片转文字', 'ocr', '扫描件转文字'],
+  'ocr-table': ['表格识别', '识别表格', '表格', 'table'],
+  'ocr-scan': ['扫描件', '扫描件工作流', '扫描pdf', '可搜索pdf'],
+  'image-stitch': ['拼接', '拼图', '长图', '九宫格', '网格拼图'],
+  'image-crop-rotate': ['裁剪', '裁切', '旋转', '翻转', '拉直'],
+  'image-annotate': ['打码', '标注', '遮挡', '涂黑', '马赛克'],
+  'image-watermark': ['加水印', '水印'],
+  'image-compress': ['压缩图片', '图片压缩', '缩小图片'],
+  'pdf-compress': ['压缩pdf', 'pdf压缩', 'pdf变小'],
+  'pdf-merge': ['合并pdf', 'pdf合并', '合并'],
+  'pdf-split': ['拆分pdf', 'pdf拆分', '分割pdf'],
+  'pdf-organize': ['页面整理', '整理页面', '排序页面', '删除页面', '旋转页面'],
+  'image-convert': ['格式转换', '转格式', '图片格式', '转换图片'],
+  'pdf-repair': ['修复pdf', 'pdf打不开', '损坏pdf'],
+  'image-info': ['照片信息', 'exif', '去信息', '清除exif'],
+  'docx-compress': ['word压缩', '压缩word', 'docx压缩'],
+  'pptx-compress': ['ppt压缩', '压缩ppt'],
+  'xlsx-compress': ['excel压缩', '压缩excel'],
+  'batch-rename': ['改名', '重命名', '批量改名', '批量重命名'],
+  'html-edit': ['编辑网页', '网页编辑', '网页'],
+  'office-legacy-convert': ['旧版office', 'doc转', 'xls转', 'ppt转'],
+  // 1.2.0 新增工具（catalog 就绪后名称本身也可搜到）
+  'file-checksum': ['校验', '哈希', 'md5', 'sha256', 'checksum', 'hash'],
+  'table-convert': ['表格转换', '表格', 'excel转csv', 'csv转excel'],
+  'pdf-inspect': ['体检', 'pdf体检', '检查pdf', 'pdf检查'],
+  'text-tidy': ['文本整理', '整理文本', '去重', '排序文本'],
+  'image-idphoto': ['证件照', '一寸照', '二寸照', 'id photo'],
+};
+const SEARCH_FORMAT_WORDS = new Set(['pdf', 'word', 'excel', 'ppt', 'pptx', 'txt', 'jpg', 'jpeg', 'png', 'webp', 'csv', 'md', '图片', '文字', '表格', '幻灯片']);
+function searchTokens(q) {
+  const s = String(q == null ? '' : q).toLowerCase().trim();
+  if (!s) return [];
+  const out = [];
+  for (const part of s.split(/[\s,，;；、/\\|]+/)) {
+    const segs = part.match(/[a-z0-9]+|[\u3400-\u9fff]+/g) || [];
+    for (const seg of segs) if (seg) out.push(seg);
+  }
+  return uniq(out);
+}
+function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function latinWordMatch(hay, w) {
+  try { return new RegExp('(^|[^a-z0-9])' + escapeRe(w) + '(s|es)?($|[^a-z0-9])').test(hay); } catch { return false; }
+}
+function tokenMatch(hay, tok) {
+  if (/^[a-z0-9]+$/.test(tok)) {
+    if (latinWordMatch(hay, tok)) return true;
+  } else if (hay.includes(tok)) return true;
+  const syn = SEARCH_SYNONYMS[tok];
+  if (syn && syn.length) {
+    for (const alt of syn) {
+      const parts = searchTokens(alt);
+      if (parts.length && parts.every((p) => (/^[a-z0-9]+$/.test(p) ? latinWordMatch(hay, p) : hay.includes(p)))) return true;
+    }
+  }
+  return false;
+}
+function toolSearchHay(tl) {
   const cat = catById(tl.cat);
-  let hay = [tl.id, tl.num, tl.name && tl.name.zh, tl.name && tl.name.en, tl.desc && tl.desc.zh, tl.desc && tl.desc.en, tl.d && tl.d.zh, tl.d && tl.d.en, catName(cat), cat && cat.name && cat.name.en, tl.kind]
-    .concat((tl.options || []).map((o) => `${o.key} ${o.label && o.label.zh} ${o.label && o.label.en}`)).filter(Boolean).join(' ').toLowerCase();
-  const SYN = { '压缩': 'compress', '转换': 'convert', '合并': 'merge', '拆分': 'split', '裁剪': 'crop', '裁切': 'crop', '水印': 'watermark', '加密': 'encrypt password', '密码': 'password encrypt', '表格': 'excel table', '改名': 'rename', '重命名': 'rename', '文字': 'text ocr', '识别': 'recognize ocr', '图片': 'image', '照片': 'image photo', '网页': 'html web', '尺寸': 'resize', '拼接': 'stitch', '旋转': 'rotate', '修复': 'repair', '签名': 'sign', '标注': 'annotate', '页码': 'page number', '转': 'to convert' };
-  const tokens = s.split(/\s+/).filter(Boolean);
-  return tokens.every((tok) => hay.includes(tok) || (SYN[tok] && SYN[tok].split(' ').some((w) => hay.includes(w))) || (hay.includes('压缩') && tok === 'compress'));
+  const aliases = []
+    .concat(Array.isArray(tl.aliases) ? tl.aliases : [])
+    .concat(Array.isArray(tl.alias) ? tl.alias : [])
+    .concat(Array.isArray(SEARCH_ALIASES[tl.id]) ? SEARCH_ALIASES[tl.id] : []);
+  return [tl.id, tl.num, tl.name && tl.name.zh, tl.name && tl.name.en, tl.desc && tl.desc.zh, tl.desc && tl.desc.en, tl.d && tl.d.zh, tl.d && tl.d.en, catName(cat), cat && cat.name && cat.name.en, tl.kind]
+    .concat(aliases)
+    .concat((tl.options || []).map((o) => `${l10n(o.label || {}, 'zh-CN')} ${l10n(o.label || {}, 'en-US')} ${l10n(o.placeholder || {}, 'zh-CN')} ${l10n(o.placeholder || {}, 'en-US')} ${l10n(o.hint || {}, 'zh-CN')} ${l10n(o.hint || {}, 'en-US')}`))
+    .filter(Boolean).join(' ').toLowerCase();
+}
+function matchSearchText(hay, q) {
+  const tokens = searchTokens(q);
+  if (!tokens.length) return true;
+  if (!tokens.every((tok) => tokenMatch(hay, tok))) return false;
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    if (tokens[i] !== '转') continue;
+    const fmt = tokens[i + 1];
+    if (!SEARCH_FORMAT_WORDS.has(fmt)) continue;
+    const re = new RegExp('转(?:成|为|換|换)?[\\s\\-]*' + escapeRe(fmt), 'i');
+    if (!re.test(hay)) return false;
+  }
+  return true;
+}
+const _toolHayCache = new Map();
+function toolHay(tl) {
+  let h = _toolHayCache.get(tl.id);
+  if (h === undefined) { h = toolSearchHay(tl); _toolHayCache.set(tl.id, h); }
+  return h;
+}
+function toolMatches(tl, q) {
+  const s = String(q == null ? '' : q).trim();
+  if (!s) return true;
+  return matchSearchText(toolHay(tl), s);
+}
+function searchSuggestions() {
+  return lang === 'zh-CN' ? ['压缩', '转 Word', '密码', '表格', '图片'] : ['compress', 'Word', 'password', 'table', 'image'];
 }
 
 function toolCardsHtml(list) {
@@ -680,7 +1020,16 @@ function toolsBodyHtml() {
   const q = state.toolsFilter.q;
   const cat = state.toolsFilter.cat;
   let list = state.tools.filter((tl) => (cat === 'all' || tl.cat === cat) && toolMatches(tl, q));
-  if (!list.length) return `<div class="empty">${esc(t('tools.noResult', { q }))}</div>`;
+  if (!list.length) {
+    return `<div class="empty tools-empty" data-testid="tools-empty">
+      <div>${esc(t('tools.noResult', { q }))}</div>
+      <div class="empty-suggest"><span class="small muted">${esc(t('tools.suggest'))}</span>${searchSuggestions().map((s) => `<button type="button" class="chip" data-act="tools-suggest" data-q="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+      <div class="empty-actions">
+        <button type="button" class="btn btn-sm" data-act="tools-clear" data-testid="tools-clear">${esc(t('tools.clearSearch'))}</button>
+        <button type="button" class="btn btn-sm btn-primary" data-act="tools-browse-all" data-testid="tools-browse-all">${esc(t('tools.browseAll'))}</button>
+      </div>
+    </div>`;
+  }
   const cats = state.categories.filter((c) => c.id !== 'all' && (cat === 'all' || c.id === cat));
   return cats.map((c) => {
     const items = list.filter((tl) => tl.cat === c.id);
@@ -768,6 +1117,7 @@ function renderToolPage() {
         <div class="out-actions">
           <button type="button" class="btn btn-sm" id="outDirChoose" data-testid="tool-outdir-choose" data-act="choose-out">${ts.outDir ? esc(t('tool.outputChange')) : esc(t('wb.pickFolder'))}</button>
           ${ts.outDir ? `<button type="button" class="btn btn-sm btn-ghost" data-act="reset-out">${esc(t('tool.outputRestore'))}</button>` : ''}
+          ${ts.outDir ? `<button type="button" class="btn btn-sm btn-ghost" data-act="copy-path" data-path="${esc(ts.outDir)}" data-testid="tool-outdir-copy">${esc(t('common.copyPath'))}</button>` : ''}
         </div>
       </div>
     </div></div>`;
@@ -776,16 +1126,69 @@ function renderToolPage() {
   return html;
 }
 
+function fileMetaOf(p) { const m = state.fileMeta || {}; return m[String(p)] || null; }
+function fileTypeLabel(p) { const e = extOfPath(p); return e ? e.slice(1).toUpperCase() : ''; }
+/** 向主进程询问文件大小（stat-paths 由主进程提供；旧主进程没有时静默降级为不显示大小）。 */
+async function ensureFileMeta(paths) {
+  const list = uniq((paths || []).map(String).filter(Boolean)).slice(0, 300);
+  state.fileMeta = state.fileMeta || {};
+  const want = list.filter((p) => { const m = state.fileMeta[p]; return !m || !m.checked; });
+  if (!want.length) return false;
+  try {
+    const res = await call('stat-paths', { paths: want });
+    const arr = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
+    const byPath = new Map();
+    for (const it of arr) if (it && typeof it === 'object' && it.path) byPath.set(String(it.path), it);
+    for (const p of want) {
+      const m = state.fileMeta[p] || (state.fileMeta[p] = {});
+      const it = byPath.get(p);
+      if (it) {
+        if (it.size != null && Number.isFinite(Number(it.size))) m.size = Number(it.size);
+        if (it.ext) m.ext = String(it.ext);
+      }
+      m.checked = true;
+    }
+    return byPath.size > 0;
+  } catch {
+    for (const p of want) (state.fileMeta[p] || (state.fileMeta[p] = {})).checked = true;
+    return false;
+  }
+}
+function fileRejectedReason(x) {
+  if (!x) return t('tool.rejectedUnsupported');
+  if (x.reason === 'FILE_NOT_FOUND') return t('tool.rejectedFileNotFound');
+  if (x.reason === 'UNSUPPORTED_FILE' || x.reason === 'EXPAND_FAILED') return t('tool.rejectedUnsupported');
+  if (x.code && hasErrKey(x.code)) return t('err.' + String(x.code).toUpperCase());
+  return t('tool.rejectedUnsupported');
+}
 function renderFilesPanel(tl) {
   const ts = state.tool; const n = ts.files.length;
-  const min = Math.max(1, Number(tl.min) || 1);
-  const rows = ts.files.map((p, i) => `<div class="file-row">
-    <span class="fi-order">${i + 1}</span>
-    <span class="fi-name" title="${esc(p)}">${esc(baseName(p))}</span>
-    <button type="button" class="fi-btn" data-act="file-up" data-idx="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('tool.moveUp'))}" title="${esc(t('tool.moveUp'))}">↑</button>
-    <button type="button" class="fi-btn" data-act="file-down" data-idx="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="${esc(t('tool.moveDown'))}" title="${esc(t('tool.moveDown'))}">↓</button>
-    <button type="button" class="fi-btn danger" data-act="file-remove" data-idx="${i}" aria-label="${esc(t('tool.remove'))}" title="${esc(t('tool.remove'))}">✕</button>
-  </div>`).join('');
+  const checkedSet = new Set(ts.checkedPaths || []);
+  ts.checkedPaths = (ts.checkedPaths || []).filter((p) => ts.files.includes(p));
+  const selectedCount = ts.checkedPaths.length;
+  const allChecked = n > 0 && selectedCount === n;
+  const rows = ts.files.map((p, i) => {
+    const meta = fileMetaOf(p) || {};
+    const type = meta.ext ? String(meta.ext).replace(/^\./, '').toUpperCase() : fileTypeLabel(p);
+    const size = (meta.size != null && Number.isFinite(Number(meta.size))) ? fmtBytes(meta.size) : '';
+    const isChecked = checkedSet.has(String(p));
+    return `<div class="file-row ${isChecked ? 'is-checked' : ''}" draggable="true" data-file-row data-idx="${i}" data-path="${esc(p)}">
+      <input type="checkbox" class="fi-check" data-change="file-check" data-path="${esc(p)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t('tool.selectFile'))}" title="${esc(t('tool.selectFile'))}">
+      <span class="fi-order">${i + 1}</span>
+      <span class="fi-name" title="${esc(p)}">${esc(baseName(p))}</span>
+      <span class="fi-type" title="${esc(t('tool.accept', { kind: kindLabel(tl.kind) }))}">${esc(type || '—')}</span>
+      ${size ? `<span class="fi-size">${esc(size)}</span>` : ''}
+      <button type="button" class="fi-btn" data-act="file-up" data-idx="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('tool.moveUp'))}" title="${esc(t('tool.moveUp'))}">↑</button>
+      <button type="button" class="fi-btn" data-act="file-down" data-idx="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="${esc(t('tool.moveDown'))}" title="${esc(t('tool.moveDown'))}">↓</button>
+      <button type="button" class="fi-btn danger" data-act="file-remove" data-idx="${i}" aria-label="${esc(t('tool.remove'))}" title="${esc(t('tool.remove'))}">✕</button>
+    </div>`;
+  }).join('');
+  const rejected = Array.isArray(ts.rejectedFiles) ? ts.rejectedFiles : [];
+  const rejectedHtml = rejected.length ? `<div class="note note-warn file-rejected" data-testid="file-rejected">
+      <div>${esc(t('tool.rejectedTitle', { n: rejected.length }))}</div>
+      <ul class="file-rejected-list">${rejected.slice(0, 8).map((x) => `<li><span class="oname">${esc(baseName((x && x.path) || ''))}</span> <span class="small muted">${esc(fileRejectedReason(x))}</span></li>`).join('')}${rejected.length > 8 ? `<li class="small muted">+${rejected.length - 8}</li>` : ''}</ul>
+      <button type="button" class="link-btn" data-act="files-dismiss-rejected">${esc(t('tool.rejectedDismiss'))}</button>
+    </div>` : '';
   return `<section class="panel" id="filesPanel">
     <div class="panel-head"><div><div class="panel-title">${esc(t('tool.files'))}</div>
       <div class="panel-sub">${esc(t('tool.filesInfo', { n }))} · ${esc(t('tool.accept', { kind: kindLabel(tl.kind) }))}</div></div></div>
@@ -794,17 +1197,55 @@ function renderFilesPanel(tl) {
       <button type="button" class="btn" id="pick-folder-btn" data-act="pick-folder" data-kind="${esc(tl.kind)}">${esc(t('tool.addFolder'))}</button>
       <button type="button" class="btn" id="paste-files-btn" data-act="paste-files">${esc(t('wb.paste'))}</button>
       <span class="spacer"></span>
-      ${n ? `<button type="button" class="link-btn" data-act="clear-files">${esc(t('tool.clearFiles'))}</button>` : ''}
+      ${n ? `<label class="file-check-all small muted"><input type="checkbox" data-change="file-check-all" ${allChecked ? 'checked' : ''} ${selectedCount > 0 && !allChecked ? 'data-indeterminate="1"' : ''}> <span>${esc(t('tool.selectAll'))}</span></label>
+        <button type="button" class="btn btn-sm" id="filesRemoveSelected" data-act="files-remove-selected" data-testid="files-remove-selected" ${selectedCount ? '' : 'disabled'}>${esc(t('tool.removeSelected', { n: selectedCount }))}</button>
+        <button type="button" class="link-btn" data-act="clear-files">${esc(t('tool.clearFiles'))}</button>` : ''}
     </div>
+    ${rejectedHtml}
     ${n ? `<div class="file-list" id="tool-files" data-testid="tool-files">${rows}</div>` : `<div class="file-drop-mini" id="toolDropMini" data-testid="tool-drop">${esc(t('tool.dropFiles'))}</div>`}
     <div class="small muted" style="margin-top:8px">${esc(t('tool.filesHint'))}</div>
   </section>`;
+}
+/** 只更新勾选相关的 DOM（不整页重绘，保留焦点与滚动）。 */
+function applyFileSelectionDom() {
+  const ts = state.tool; const files = ts.files || [];
+  const sel = new Set((ts.checkedPaths || []).map(String).filter((p) => files.includes(p)));
+  ts.checkedPaths = Array.from(sel);
+  const panel = document.getElementById('filesPanel');
+  if (panel) {
+    $$('.file-row', panel).forEach((row) => {
+      const on = sel.has(String(row.dataset.path || ''));
+      row.classList.toggle('is-checked', on);
+      const cb = row.querySelector('.fi-check');
+      if (cb) cb.checked = on;
+    });
+    const all = panel.querySelector('.file-check-all input');
+    if (all) { all.checked = files.length > 0 && sel.size === files.length; all.indeterminate = sel.size > 0 && sel.size < files.length; }
+    const btn = document.getElementById('filesRemoveSelected');
+    if (btn) { btn.disabled = sel.size === 0; btn.textContent = t('tool.removeSelected', { n: sel.size }); }
+  }
+  rememberToolDraft();
+}
+/** 拖拽排序：insertAt 为“插入到原数组的哪个下标之前”（落在某行下半部时传 idx+1）。 */
+function moveFileByDrag(from, insertAt) {
+  const files = state.tool.files || [];
+  if (!(from >= 0 && from < files.length)) return;
+  let to = Number(insertAt);
+  if (!Number.isFinite(to)) return;
+  if (to < 0) to = 0;
+  if (to > files.length) to = files.length;
+  if (to > from) to -= 1;
+  if (to === from) return;
+  const [item] = files.splice(from, 1);
+  files.splice(to, 0, item);
+  scheduleRender();
 }
 
 function renderOption(tl, opt, val) {
   const id = `opt-${tl.id}-${opt.key}`;
   const label = optLabel(opt);
   const hint = optHint(opt);
+  const ph = l10n((opt && opt.placeholder) || {}, lang) || '';
   const dis = opt.disabled ? 'disabled' : '';
   const attrs = `id="${esc(id)}" data-change="opt" data-opt="${esc(opt.key)}" data-opt-type="${esc(opt.type || 'text')}" ${dis}`;
   const hintHtml = hint ? `<div class="opt-row-hint">${esc(hint)}</div>` : '';
@@ -828,10 +1269,16 @@ function renderOption(tl, opt, val) {
     const max = opt.max != null ? `max="${esc(opt.max)}"` : '';
     const step = opt.step != null ? `step="${esc(opt.step)}"` : 'step="1"';
     ctl = `<input type="number" ${attrs} ${min} ${max} ${step} value="${esc(val == null ? '' : val)}">${opt.unit ? `<span class="opt-unit">${esc(opt.unit)}</span>` : ''}`;
+  } else if (/pass(word)?|pwd|密码|secret|token/i.test(String(opt.key || '')) || /密码|password/i.test(label)) {
+    // 密码类选项（如 pdf-encrypt / pdf-inspect 的 password）用掩码输入，不显示明文
+    ctl = `<input type="password" ${attrs} value="${esc(val == null ? '' : val)}" placeholder="${esc(ph)}" autocomplete="new-password">`;
   } else if (opt.type === 'textarea') {
-    ctl = `<textarea ${attrs} rows="3" placeholder="${esc(opt.placeholder || '')}">${esc(val == null ? '' : val)}</textarea>`;
+    const shownVal = (val && typeof val === 'object')
+      ? Object.entries(val).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : String(v == null ? '' : v)}`).join('\n')
+      : (val == null ? '' : val);
+    ctl = `<textarea ${attrs} rows="3" placeholder="${esc(ph)}">${esc(shownVal)}</textarea>`;
   } else {
-    ctl = `<input type="text" ${attrs} value="${esc(val == null ? '' : val)}" placeholder="${esc(opt.placeholder || '')}" autocomplete="off">`;
+    ctl = `<input type="text" ${attrs} value="${esc(val == null ? '' : val)}" placeholder="${esc(ph)}" autocomplete="off">`;
   }
   return `<div class="opt-field" data-opt-row="${esc(opt.key)}">
     <label class="opt-label" for="${esc(id)}">${esc(label)}</label>
@@ -840,13 +1287,192 @@ function renderOption(tl, opt, val) {
   </div>`;
 }
 
+/* ---------- 填写表单（pdf-fill-form）：点选填写 UI ---------- */
+function formValuesFilledCount() {
+  const fv = (state.tool && state.tool.formValues) || {};
+  let n = 0;
+  for (const v of Object.values(fv)) {
+    if (typeof v === 'boolean') n += 1;
+    else if (Array.isArray(v)) { if (v.length) n += 1; }
+    else if (v != null && String(v).trim() !== '') n += 1;
+  }
+  return n;
+}
+function updateFormFilledCountDom() {
+  const el = document.getElementById('formFilledCount');
+  if (el) el.textContent = t('form.filledCount', { n: formValuesFilledCount() });
+}
+function renderFormFieldControl(f, idx) {
+  const name = String((f && f.name) || '');
+  const type = String((f && f.type) || 'text');
+  const fv = (state.tool.formValues || {});
+  const touched = Object.prototype.hasOwnProperty.call(fv, name);
+  const baseVal = type === 'checkbox' ? !!(f && (f.checked != null ? f.checked : f.value)) : (f && f.value != null ? f.value : '');
+  const cur = touched ? fv[name] : (type === 'optionlist' && Array.isArray(f && f.selected) ? f.selected.slice() : baseVal);
+  const id = `ff-${idx}`;
+  const labelHtml = `<label class="ff-label" for="${id}"><span class="ff-name">${esc(name || '—')}</span></label>`;
+  if (f && f.readOnly) {
+    let shown = '';
+    if (type === 'checkbox') shown = cur ? '✓' : '—';
+    else if (Array.isArray(cur)) shown = cur.join(', ');
+    else if (type === 'button' || type === 'signature') shown = '';
+    else shown = String(cur == null ? '' : cur);
+    return `<div class="form-field is-readonly" data-field-row="${esc(name)}">
+      <div class="ff-label"><span class="ff-name">${esc(name || '—')}</span><span class="badge badge-muted">${esc(t('form.readOnly'))}</span></div>
+      <div class="ff-readonly" title="${esc(shown)}">${esc(shown || '—')}</div>
+    </div>`;
+  }
+  if (type === 'checkbox') {
+    return `<label class="form-field form-check" for="${id}" data-field-row="${esc(name)}">
+      <input type="checkbox" id="${id}" data-change="form-field" data-field="${esc(name)}" data-field-kind="checkbox" ${cur ? 'checked' : ''}>
+      <span class="ff-name">${esc(name || '—')}</span>
+    </label>`;
+  }
+  if (type === 'dropdown' || type === 'radio' || type === 'optionlist') {
+    const options = Array.isArray(f && f.options) ? f.options.map(String) : [];
+    if (!options.length) {
+      return `<div class="form-field is-readonly" data-field-row="${esc(name)}"><div class="ff-label"><span class="ff-name">${esc(name || '—')}</span><span class="badge badge-muted">${esc(type)}</span></div><div class="small muted">${esc(t('form.unsupportedField'))}</div></div>`;
+    }
+    const multi = type === 'optionlist' || (type === 'dropdown' && f && f.multiSelect === true);
+    const chosen = new Set((Array.isArray(cur) ? cur : (cur === '' || cur == null ? [] : [cur])).map(String));
+    const optsHtml = (multi ? '' : `<option value="">—</option>`) + options.map((o) => `<option value="${esc(o)}" ${chosen.has(o) ? 'selected' : ''}>${esc(o)}</option>`).join('');
+    return `<div class="form-field" data-field-row="${esc(name)}">
+      ${labelHtml}
+      <div class="ff-control">
+        <select id="${id}" data-change="form-field" data-field="${esc(name)}" data-field-kind="${esc(type)}" ${multi ? 'multiple size="3"' : ''}>${optsHtml}</select>
+        ${multi ? `<div class="small muted">${esc(t('form.multiHint'))}</div>` : ''}
+      </div>
+    </div>`;
+  }
+  if (type === 'text') {
+    return `<div class="form-field" data-field-row="${esc(name)}">
+      ${labelHtml}
+      <div class="ff-control"><input type="text" id="${id}" data-change="form-field" data-field="${esc(name)}" data-field-kind="text" value="${esc(cur == null ? '' : String(cur))}" autocomplete="off"></div>
+    </div>`;
+  }
+  return `<div class="form-field is-readonly" data-field-row="${esc(name)}"><div class="ff-label"><span class="ff-name">${esc(name || '—')}</span><span class="badge badge-muted">${esc(type)}</span></div><div class="small muted">${esc(t('form.unsupportedField'))}</div></div>`;
+}
+function renderFormFieldsInner() {
+  const tl = toolById(state.tool.id);
+  if (!tl || tl.id !== 'pdf-fill-form') return '';
+  const ts = state.tool;
+  const f = ts.form;
+  if (!ts.files.length || ts.files.length > 1) return `<div class="small muted">${esc(t('form.chooseFile'))}</div>`;
+  if (!f || f.for !== ts.files[0]) return `<div class="small muted">${esc(t('form.chooseFile'))}</div>`;
+  if (f.loading) return `<div class="small muted">${esc(t('form.loading'))}</div>`;
+  if (f.error) return `<div class="note note-warn">${esc(t('form.error', { msg: f.error }))}</div>`;
+  if (f.note) {
+    const key = f.note === 'xfa' ? 'form.xfa' : f.note === 'encrypted' ? 'form.encrypted' : f.note === 'unavailable' ? 'form.unavailable' : 'form.none';
+    return `<div class="small muted">${esc(t(key))}</div>`;
+  }
+  if (!Array.isArray(f.fields) || !f.fields.length) return `<div class="small muted">${esc(t('form.none'))}</div>`;
+  return `<div class="form-fields">${f.fields.map((x, i) => renderFormFieldControl(x, i)).join('')}</div>
+    <div class="small muted form-note" id="formFilledCount">${esc(t('form.filledCount', { n: formValuesFilledCount() }))}</div>
+    <div class="small muted form-note">${esc(t('form.requiredNote'))} ${esc(t('form.manualOverrides'))}</div>`;
+}
+function updateFormPanelDom() {
+  const box = document.getElementById('formFieldsBox');
+  if (box) box.innerHTML = renderFormFieldsInner();
+}
+let _formLoadSeq = 0;
+async function refreshFormFields() {
+  const tl = toolById(state.tool.id);
+  if (!tl || tl.id !== 'pdf-fill-form') return;
+  const ts = state.tool;
+  const path = ts.files && ts.files.length ? ts.files[0] : '';
+  const seq = ++_formLoadSeq;
+  const prevFor = ts.form && ts.form.for;
+  // 只有"从旧文件换到新文件"才清空；草稿恢复/手动刷新同一文件时保留已填值
+  if (prevFor && prevFor !== path) ts.formValues = {};
+  if (!path) { ts.form = null; updateFormPanelDom(); return; }
+  ts.form = { for: path, loading: true, fields: [], count: 0, note: '', error: null };
+  updateFormPanelDom();
+  let res = null; let err = null;
+  try { res = await call('form-fields', { path, password: (ts.options && ts.options.password) || '' }); }
+  catch (e) { err = e; }
+  if (!err && res && res.ok === false && res.error) err = { code: res.error.code || 'GENERIC', message: res.error.message || '' };
+  if (seq !== _formLoadSeq) return;
+  if (state.tool !== ts || state.tool.id !== 'pdf-fill-form' || (ts.files[0] || '') !== path) return;
+  if (err) {
+    const code = String(err.code || '');
+    if (code === 'BAD_ACTION' || code === 'BAD_TOOL') ts.form = { for: path, loading: false, fields: [], count: 0, note: 'unavailable', error: null };
+    else if (code === 'ENCRYPTED_PDF' || code === 'PASSWORD_REQUIRED' || code === 'BAD_PASSWORD') ts.form = { for: path, loading: false, fields: [], count: 0, note: 'encrypted', error: null };
+    else if (code === 'XFA_FORM') ts.form = { for: path, loading: false, fields: [], count: 0, note: 'xfa', error: null };
+    else if (code === 'NO_FIELDS' || code === 'NO_FIELDS_FOUND') ts.form = { for: path, loading: false, fields: [], count: 0, note: 'none', error: null };
+    else ts.form = { for: path, loading: false, fields: [], count: 0, note: 'error', error: errMsg(err) };
+  } else {
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : (res || {});
+    const fields = Array.isArray(data.fields) ? data.fields : [];
+    const note = String(data.note || (res && res.note) || '');
+    if (/xfa/i.test(note)) ts.form = { for: path, loading: false, fields: [], count: 0, note: 'xfa', error: null };
+    else ts.form = { for: path, loading: false, fields, count: fields.length, note: fields.length ? '' : 'none', error: null };
+  }
+  // 换文件后清掉不再存在的字段值；只读字段永不进入 formValues
+  if (ts.form && ts.form.fields && ts.form.fields.length) {
+    const allowed = new Set(ts.form.fields.filter((f) => !f.readOnly).map((f) => String(f.name)));
+    for (const k of Object.keys(ts.formValues || {})) if (!allowed.has(k)) delete ts.formValues[k];
+    // 历史"再次处理"带来的 fields 对象：作为点选 UI 的初始已填值（只读字段不参与）
+    if (!Object.keys(ts.formValues || {}).length && ts.options && ts.options.fields && typeof ts.options.fields === 'object' && !Array.isArray(ts.options.fields)) {
+      const fv = {};
+      for (const [k, v] of Object.entries(ts.options.fields)) if (allowed.has(k)) fv[k] = v;
+      if (Object.keys(fv).length) ts.formValues = fv;
+    }
+  } else {
+    ts.formValues = {};
+  }
+  updateFormPanelDom();
+  rememberToolDraft();
+}
+function buildRunOptions(tl, ts) {
+  const options = normalizeOptions(tl, ts.options);
+  if (tl && tl.id === 'pdf-fill-form') {
+    const fv = ts.formValues || {};
+    const picked = (options.fields && typeof options.fields === 'object' && !Array.isArray(options.fields)) ? { ...options.fields } : {};
+    for (const [k, v] of Object.entries(fv)) {
+      if (typeof v === 'boolean') picked[k] = v;
+      else if (Array.isArray(v)) { if (v.length) picked[k] = v.slice(); }
+      else if (v != null && String(v).trim() !== '') picked[k] = String(v);
+    }
+    const manual = typeof options.fields === 'string' ? options.fields : '';
+    if (Object.keys(picked).length) {
+      // 手写「字段名=值」覆盖同名点选字段；其余点选字段进 fields 对象（core 的 normalizeFieldsInput 兼容）
+      for (const line of manual.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const idx = line.indexOf('=');
+        if (idx <= 0) continue;
+        const k = line.slice(0, idx).trim();
+        if (k) picked[k] = line.slice(idx + 1);
+      }
+      options.fields = picked;
+    }
+  }
+  if (ts.outDir) options.outDir = ts.outDir;
+  return options;
+}
+
 function renderOptionsPanel(tl) {
   const ts = state.tool;
   const opts = tl.options || [];
+  const fold = opts.length > 4;
+  const primary = fold ? opts.slice(0, 4) : opts;
+  const extra = fold ? opts.slice(4) : [];
+  const defaults = defaultsFor(tl);
+  const extraChanged = extra.filter((o) => JSON.stringify(ts.options[o.key] === undefined ? defaults[o.key] : ts.options[o.key]) !== JSON.stringify(defaults[o.key])).length;
+  const prevOpen = state.optMoreOpen[tl.id];
+  const moreOpen = prevOpen === undefined ? extraChanged > 0 : !!prevOpen;
+  const formPanel = tl.id === 'pdf-fill-form'
+    ? `<section class="form-panel" id="formFieldsPanel" data-testid="form-fields-panel">
+        <div class="form-panel-head"><div class="panel-title">${esc(t('form.title'))}</div>${ts.files.length === 1 ? `<button type="button" class="btn btn-sm btn-ghost" data-act="form-refresh" data-testid="form-refresh">${esc(t('form.retry'))}</button>` : ''}</div>
+        <div id="formFieldsBox">${renderFormFieldsInner()}</div>
+      </section>`
+    : '';
   return `<section class="panel" id="optionsPanel" data-testid="options-panel">
     <div class="panel-head"><div class="panel-title">${esc(t('tool.options'))}</div>
       ${opts.length ? `<button type="button" class="link-btn" data-act="reset-options">${esc(t('tool.reset'))}</button>` : ''}</div>
-    ${opts.length ? `<div class="opt-list">${opts.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div>` : `<div class="small muted">${esc(t('tool.noOptions'))}</div>`}
+    ${formPanel}
+    ${opts.length ? `<div class="opt-list">${primary.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div>
+      ${extra.length ? `<details class="opt-more" data-opt-more="${esc(tl.id)}" ${moreOpen ? 'open' : ''}><summary><span class="opt-more-title">${esc(t('tool.moreOptions', { n: extra.length }))}</span>${extraChanged ? `<span class="small muted"> · ${esc(t('tool.extraOptionsSet', { n: extraChanged }))}</span>` : ''}</summary>
+        <div class="opt-list opt-more-list">${extra.map((o) => renderOption(tl, o, ts.options[o.key])).join('')}</div></details>` : ''}` : `<div class="small muted">${esc(t('tool.noOptions'))}</div>`}
   </section>`;
 }
 
@@ -868,21 +1494,49 @@ function renderRunPanel(tl, entry) {
   let hint = '';
   if (n < min) hint = n === 0 ? t('tool.needFile') : t('tool.needMore', { n: min, m: min - n });
   const label = busy ? t('tool.enqueue', { n }) : t('tool.run', { n });
+  const canRun = n >= min;
   return `<div class="run-box" id="runBox" data-testid="run-panel">
-    <button type="button" class="btn btn-primary run-btn" id="run-button" data-testid="run-button" data-act="run">${esc(label)}</button>
+    <button type="button" class="btn btn-primary run-btn" id="run-button" data-testid="run-button" data-act="run" ${canRun ? '' : 'disabled'} aria-describedby="runHint">${esc(label)}</button>
     ${queued ? `<div class="run-note">${esc(t('tool.queuedBehind', { n: state.queue.filter((q) => q.status === 'waiting' && q.id !== entry.id).length }))}</div>` : ''}
-    ${hint ? `<div class="run-hint is-warn">${esc(hint)}</div>` : `<div class="run-hint">${esc(t('queue.sub'))}</div>`}
+    ${hint ? `<div class="run-hint is-warn" id="runHint">${esc(hint)}</div>` : `<div class="run-hint" id="runHint">${esc(t('queue.sub'))}</div>`}
   </div>`;
 }
 
+const NOTE_KEY_MAP = { mediaNoGainOrAlreadyTight: 'note.mediaNoGainOrAlreadyTight' };
+function noteTextOf(n) {
+  if (typeof n === 'string') {
+    if (NOTE_KEY_MAP[n]) return t(NOTE_KEY_MAP[n]);
+    // 英文界面不出现中文固定告警（中文原文只在中文界面显示）
+    return (lang === 'zh-CN' || !looksCJK(n)) ? n : '';
+  }
+  if (!n || typeof n !== 'object') return '';
+  const code = n.code || n.note;
+  if (code && NOTE_KEY_MAP[code]) return t(NOTE_KEY_MAP[code]);
+  if (code && hasErrKey(code)) return t('err.' + String(code).toUpperCase());
+  const s = n.message || n.msg || n.text || n.reason || code || '';
+  if (!s) return '';
+  return (lang === 'zh-CN' || !looksCJK(s)) ? String(s) : '';
+}
 function notesTexts(res) {
-  const arr = (res && (res.notes || (res.result && (res.result.notes || res.result.warnings)))) || [];
   const out = [];
+  const d = (res && res.data) || {};
+  const result = d.result || (res && res.result) || {};
+  const arr = (res && (res.notes || (res.result && (res.result.notes || res.result.warnings)))) || d.notes || result.notes || result.warnings || [];
   for (const n of Array.isArray(arr) ? arr : [arr]) {
-    let s = '';
-    if (typeof n === 'string') s = n;
-    else if (n && typeof n === 'object') s = n.message || n.msg || n.text || n.code || '';
-    if (s) out.push(String(s));
+    const s = noteTextOf(n);
+    if (s) out.push(s);
+  }
+  // 结果项里的告警（如图片压缩无法达到目标：unreachable + minBytes + message）
+  for (const key of ['items', 'files', 'images']) {
+    if (!Array.isArray(result[key])) continue;
+    for (const it of result[key]) {
+      if (!it || typeof it !== 'object') continue;
+      if (it.ok !== false && it.unreachable) {
+        const min = Number(it.minBytes) > 0 ? fmtBytes(it.minBytes) : '';
+        if (min) out.push(t('result.unreachableMin', { min }));
+        else if (it.message && lang === 'zh-CN') out.push(String(it.message));
+      }
+    }
   }
   return uniq(out).slice(0, 12);
 }
@@ -903,6 +1557,56 @@ function outcomeKind(res) {
   return 'success';
 }
 
+/** 从结果里收集失败明细（failedFiles / failed 数组 / items|files|images 里 ok:false 的项）。 */
+function failureListOf(res) {
+  const d = (res && res.data) || {};
+  const result = d.result || {};
+  const out = [];
+  const seen = new Set();
+  const add = (x) => {
+    if (x == null) return;
+    if (typeof x === 'string') {
+      const key = 's:' + x; if (seen.has(key)) return; seen.add(key);
+      out.push({ name: baseName(x) || x, path: x, code: '', message: '' }); return;
+    }
+    if (typeof x !== 'object' || x.ok === true) return;
+    const path = x.inputPath || x.input || x.src || x.source || x.file || x.path || x.output || '';
+    const name = x.name || (path ? baseName(path) : '');
+    const code = x.code || x.errorCode || '';
+    const rawMsg = x.message || x.error || x.reason || '';
+    if (!name && !rawMsg && !code) return;
+    const key = `${path}|${name}|${code}|${String(rawMsg).slice(0, 80)}`;
+    if (seen.has(key)) return; seen.add(key);
+    out.push({ name: name || '—', path: String(path || ''), code: String(code || ''), message: String(rawMsg || '') });
+  };
+  for (const key of ['failedFiles', 'failed', 'errors']) {
+    if (Array.isArray(d[key])) d[key].forEach(add);
+  }
+  for (const key of ['failedFiles', 'failed', 'errors']) {
+    if (Array.isArray(result[key])) result[key].forEach(add);
+  }
+  for (const key of ['items', 'files', 'images']) {
+    if (!Array.isArray(result[key])) continue;
+    for (const x of result[key]) if (x && typeof x === 'object' && x.ok === false) add(x);
+  }
+  return out.slice(0, 200);
+}
+function retryInfoOf(res) {
+  const d = (res && res.data) || {};
+  const result = d.result || {};
+  const failures = failureListOf(res);
+  const failPaths = uniq(failures.map((f) => f.path).filter(Boolean));
+  const allInputs = uniq([]
+    .concat(Array.isArray(d.files) ? d.files : [])
+    .concat(Array.isArray(result.files) ? result.files : [])
+    .concat(Array.isArray(res && res.historyItem && res.historyItem.inputFiles) ? res.historyItem.inputFiles : [])
+    .map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || ''))
+    .filter(Boolean));
+  if (failPaths.length) return { files: failPaths, explicit: true, count: failPaths.length };
+  const inputs = allInputs.length ? allInputs : (state.tool.files || []).slice();
+  return { files: inputs, explicit: false, count: inputs.length };
+}
+
 function renderOutputRows(outputs, outDir, showAll) {
   const list = outputs || [];
   const shown = showAll ? list : list.slice(0, 14);
@@ -921,22 +1625,40 @@ function renderResultCard(tl, res) {
   const result = d.result || {};
   const outputs = Array.isArray(d.outputs) ? d.outputs : [];
   const outDir = d.outDir || '';
-  const failed = Number(d.failed) || 0;
+  const failures = failureListOf(res);
+  const failed = (res.ok === false && kind !== 'cancelled')
+    ? Math.max(1, Number(d.failed) || 0, failures.length, res.historyItem ? (Number(res.historyItem.failed) || 0) : 0)
+    : Math.max(Number(d.failed) || 0, failures.length);
+  const retry = retryInfoOf(res);
+  const copyBtn = `<button type="button" class="btn btn-sm btn-ghost" data-act="copy-path" data-path="${esc(outDir)}" data-testid="result-copy-path">${esc(t('common.copyPath'))}</button>`;
+  const failGroup = failures.length ? `<details class="fail-group" data-testid="result-failed" open>
+      <summary>${esc(t('result.failedGroup', { n: failures.length }))}</summary>
+      <ul class="fail-list">${failures.map((f) => `<li><span class="oname" title="${esc(f.path || f.name)}">${esc(f.name)}</span><span class="small muted fail-reason">${esc(f.message ? errText(f.code, f.message) : (f.code ? errText(f.code, '') : t('result.failReasonUnknown')))}</span></li>`).join('')}</ul>
+    </details>` : '';
+  const retryBtn = failed > 0 && retry.count > 0 ? `<button type="button" class="btn btn-sm btn-primary" data-act="result-retry" data-testid="result-retry">${esc(t(retry.explicit ? 'result.retryFailed' : 'result.retryAll', { n: retry.count }))}</button>` : '';
+  const retryNote = failed > 0 && retry.count > 0 && !retry.explicit ? `<div class="small muted result-retry-note" data-testid="result-retry-note">${esc(t('result.retryAllNote', { n: retry.count }))}</div>` : '';
+  const historyBtn = `<button type="button" class="btn btn-sm btn-ghost" data-act="goto-history" data-testid="result-goto-history">${esc(t('result.viewHistory'))}</button>`;
   if (kind === 'failed' || kind === 'cancelled' || (res.error && res.error.code === 'CANCELLED')) {
     const cancelled = kind === 'cancelled';
     const err = res.error || {};
     const title = cancelled ? t('result.titleCancelled', { n: outputs.length }) : t('err.title');
-    const msg = cancelled ? t('err.CANCELLED') : errMsg({ code: err.code || 'GENERIC', message: err.message });
+    const msg = cancelled ? t('err.CANCELLED') : errMsg(err);
     const cls = cancelled ? 'is-warn' : 'is-bad';
-    return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${cancelled ? 'cancelled' : 'failed'}">
-      <div class="result-head"><span class="r-ico" aria-hidden="true">${cancelled ? '◷' : '✕'}</span><div class="result-title" id="resultTitle">${esc(title)}</div></div>
+    return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${cancelled ? 'cancelled' : 'failed'}" aria-live="polite">
+      <div class="result-head"><span class="r-ico" aria-hidden="true">${cancelled ? '◷' : '✕'}</span><div class="result-title" id="resultTitle" tabindex="-1">${esc(title)}</div></div>
       <div class="result-out">${esc(msg)}</div>
-      ${outputs.length ? `<div class="result-out">${esc(t('result.savedIn', { dir: outDir }))}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs)}` : ''}
-      ${!cancelled && err.code ? `<details class="err-details"><summary>${esc(t('err.details'))}</summary><pre>${esc(t('err.code', { code: err.code }) + (err.detail ? '\n' + err.detail : ''))}</pre></details>` : ''}
+      ${failGroup}
+      ${outputs.length ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${outDir ? copyBtn : ''}</div>${renderOutputRows(outputs, outDir, ts.showAllOutputs)}` : ''}
+      ${!cancelled && (err.code || err.message || err.detail) ? `<details class="err-details" data-testid="result-error-details"><summary>${esc(t('err.details'))}</summary><pre>${esc(errDetailText(err))}</pre></details>` : ''}
       <div class="result-actions">
+        ${retryBtn}
         ${outDir ? `<button type="button" class="btn btn-sm" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
+        ${outDir && !outputs.length ? copyBtn : ''}
+        ${historyBtn}
+        ${!cancelled && (err.code || err.message) ? `<button type="button" class="btn btn-sm btn-ghost" data-act="copy-error" data-testid="result-copy-error">${esc(t('err.copy'))}</button>` : ''}
         <button type="button" class="btn btn-sm btn-ghost" data-act="result-close">${esc(t('result.close'))}</button>
       </div>
+      ${retryNote}
     </section>`;
   }
   const notes = notesTexts(res);
@@ -963,15 +1685,19 @@ function renderResultCard(tl, res) {
   const notStarted = Array.isArray(result.notStarted) ? result.notStarted.length : (Number(result.notStarted) || 0);
   if (notStarted > 0) counts.push(`<span class="result-count warn">${esc(t('result.notStarted', { k: notStarted }))}</span>`);
   return `<section class="result-card ${cls}" id="resultCard" data-testid="result-card" data-result="${esc(kind)}" aria-live="polite">
-    <div class="result-head"><span class="r-ico" aria-hidden="true">${ico}</span><div class="result-title" id="resultTitle">${esc(title)}</div></div>
+    <div class="result-head"><span class="r-ico" aria-hidden="true">${ico}</span><div class="result-title" id="resultTitle" tabindex="-1">${esc(title)}</div></div>
     <div class="result-counts" data-testid="result-counts">${counts.join('')}</div>
-    ${outDir ? `<div class="result-out">${esc(t('result.savedIn', { dir: outDir }))}</div>` : ''}
+    ${failGroup}
+    ${outDir ? `<div class="result-out result-savedin"><span>${esc(t('result.savedIn', { dir: outDir }))}</span>${copyBtn}</div>` : ''}
     ${outputs.length ? renderOutputRows(outputs, outDir, ts.showAllOutputs) : `<div class="small muted">${esc(t('result.noOutputs'))}</div>`}
     ${notes.length ? `<div class="result-notes"><div style="font-weight:600;margin-bottom:2px">${esc(t('result.notes'))}</div><ul>${notes.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}
     <div class="result-actions">
+      ${retryBtn}
       ${outDir ? `<button type="button" class="btn btn-sm" id="open-out-folder" data-act="open-output" data-path="${esc(outDir)}">${esc(t('result.openOut'))}</button>` : ''}
+      ${historyBtn}
       <button type="button" class="btn btn-sm btn-ghost" data-act="result-close">${esc(t('result.close'))}</button>
     </div>
+    ${retryNote}
   </section>`;
 }
 
@@ -986,10 +1712,26 @@ function renderToolRecent(tl) {
     </button>`).join('')}</div></section>`;
 }
 
+function presetIsDirty(tl, ts) {
+  if (!tl || !ts || !ts.pickedPreset) return false;
+  const p = state.presets.find((x) => x.id === ts.pickedPreset);
+  if (!p || p.tool !== tl.id) return false;
+  return !optionSetsEqual(tl, ts.options, p.options || {});
+}
+function updatePresetDirtyDom() {
+  const tl = toolById(state.tool.id);
+  const dirty = tl ? presetIsDirty(tl, state.tool) : false;
+  const box = document.getElementById('presetDirty');
+  if (box) box.hidden = !dirty;
+  const ov = document.getElementById('presetOverwriteBtn');
+  if (ov) ov.hidden = !dirty;
+}
 function renderPresetPanel(tl) {
   const ts = state.tool;
   const list = state.presets.filter((p) => p.tool === tl.id);
   const cur = ts.pickedPreset && list.some((p) => p.id === ts.pickedPreset) ? ts.pickedPreset : '';
+  const curPreset = cur ? list.find((p) => p.id === cur) : null;
+  const dirty = !!(curPreset && !optionSetsEqual(tl, ts.options, curPreset.options || {}));
   const def = presetDefaultId(tl.id);
   return `<div class="panel" id="presetPanel" data-testid="tool-presets">
     <div class="panel-title">${esc(t('tool.preset'))}</div>
@@ -1000,13 +1742,32 @@ function renderPresetPanel(tl) {
         ${list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.id === def ? ' · ' + esc(t('presets.defaultOn')) : ''}</option>`).join('')}
       </select>
     </div>
+    <div class="preset-dirty" id="presetDirty" data-testid="preset-dirty" ${dirty ? '' : 'hidden'}>
+      <span class="badge badge-warn">${esc(t('presets.modified'))}</span>
+      <span class="small muted">${esc(t('presets.modifiedHint'))}</span>
+    </div>
     <div class="out-actions" style="margin-top:0">
       <button type="button" class="btn btn-sm" id="presetSaveBtn" data-testid="preset-save" data-act="save-preset">${esc(t('tool.presetSave'))}</button>
-      ${cur ? `<button type="button" class="btn btn-sm btn-ghost" data-act="preset-set-default" data-id="${esc(cur)}" ${cur === def ? 'disabled' : ''}>${cur === def ? esc(t('presets.defaultOn')) : esc(t('presets.default'))}</button>
+      ${curPreset ? `<button type="button" class="btn btn-sm btn-primary" id="presetOverwriteBtn" data-testid="preset-overwrite" data-act="preset-overwrite" data-id="${esc(cur)}" ${dirty ? '' : 'hidden'}>${esc(t('presets.overwrite'))}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-act="preset-set-default" data-id="${esc(cur)}" ${cur === def ? 'disabled' : ''}>${cur === def ? esc(t('presets.defaultOn')) : esc(t('presets.default'))}</button>
         <button type="button" class="btn btn-sm btn-ghost" data-act="preset-delete-tool" data-id="${esc(cur)}">${esc(t('common.delete'))}</button>` : ''}
     </div>
     ${cur && cur === def ? `<div class="panel-sub" style="margin-top:8px">${esc(t('presets.defaultNote'))}</div>` : ''}
   </div>`;
+}
+async function overwritePreset(id) {
+  const tl = toolById(state.tool.id);
+  const p = state.presets.find((x) => x.id === id && x.tool === state.tool.id);
+  if (!tl || !p) return;
+  try {
+    const options = JSON.parse(JSON.stringify(stripSensitiveDeep(normalizeOptions(tl, state.tool.options))));
+    const next = await call('preset-save', { id: p.id, name: p.name, tool: tl.id, options });
+    state.presets = Array.isArray(next) ? next : state.presets;
+    prunePresetMeta();
+    state.tool.pickedPreset = p.id;
+    toast(t('presets.overwriteDone'));
+    scheduleRender();
+  } catch (err) { toast(errMsg(err)); }
 }
 
 function renderHtmlEntry(tl) {
@@ -1033,7 +1794,8 @@ function renderHtmlEntry(tl) {
 /* ---------- 打开工具 / 文件 ---------- */
 function applyPresetToTool(pid) {
   const ts = state.tool; const tool = toolById(ts.id);
-  if (!pid || !tool) { ts.pickedPreset = ''; return false; }
+  if (!tool) return false;
+  if (!pid) { ts.options = defaultsFor(tool); ts.pickedPreset = ''; return false; }
   const p = state.presets.find((x) => x.id === pid);
   if (!p) { ts.pickedPreset = ''; return false; }
   ts.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, p.options || {}));
@@ -1041,14 +1803,43 @@ function applyPresetToTool(pid) {
   return true;
 }
 
+function newEmptyToolState(id) {
+  return { id, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false, checkedPaths: [], rejectedFiles: [], form: null, formValues: {} };
+}
 function openTool(id, opts = {}) {
   const tool = toolById(id);
   if (!tool) return;
+  if (state.tool.id && state.tool.id !== id) rememberToolDraft();
+  let restoredDraft = false; let usedLast = false;
   if (state.tool.id !== id) {
-    state.tool = { id, files: [], options: defaultsFor(tool), outDir: '', result: (state.lastResultByTool && state.lastResultByTool[id]) || null, pickedPreset: '', showAllOutputs: false };
-    const defId = presetDefaultId(id);
-    const defP = defId ? state.presets.find((p) => p.id === defId && p.tool === id) : null;
-    if (defP) { state.tool.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, defP.options || {})); state.tool.pickedPreset = defP.id; }
+    const draft = state.toolDrafts ? state.toolDrafts[id] : null;
+    const fresh = !!(draft && (Date.now() - (Number(draft.at) || 0) <= DRAFT_TTL_MS) && draftIsMeaningful(tool, draft));
+    const base = newEmptyToolState(id);
+    base.result = (state.lastResultByTool && state.lastResultByTool[id]) || null;
+    if (fresh) {
+      base.files = uniq(draft.files || []).slice(0, 300);
+      base.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, draft.options || {}));
+      base.outDir = draft.outDir || '';
+      const dp = draft.pickedPreset ? state.presets.find((p) => p.id === draft.pickedPreset && p.tool === id) : null;
+      base.pickedPreset = dp ? dp.id : '';
+      base.formValues = sanitizeOptionsMap(draft.formValues || {});
+      restoredDraft = true;
+    } else {
+      base.options = defaultsFor(tool);
+      const defId = presetDefaultId(id);
+      const defP = defId ? state.presets.find((p) => p.id === defId && p.tool === id) : null;
+      if (defP) {
+        base.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, defP.options || {}));
+        base.pickedPreset = defP.id;
+      } else {
+        const last = state.lastOptions && state.lastOptions[id];
+        if (last && typeof last === 'object' && !Array.isArray(last)) {
+          const merged = Object.assign(defaultsFor(tool), normalizeOptions(tool, last));
+          if (!optionSetsEqual(tool, merged, defaultsFor(tool))) { base.options = merged; usedLast = true; }
+        }
+      }
+    }
+    state.tool = base;
   }
   const ts = state.tool;
   const incoming = [];
@@ -1056,10 +1847,25 @@ function openTool(id, opts = {}) {
   if (opts.home && state.homeFiles.length) incoming.push(...state.homeFiles);
   if (state.pendingFiles && state.pendingFiles.length) { incoming.push(...state.pendingFiles); state.pendingFiles = null; }
   if (incoming.length) {
+    const rejected = [];
+    const accepted = [];
+    for (const p of incoming) {
+      const s = String(p);
+      if (!kindAcceptsPath(tool.kind, s)) rejected.push({ path: s, reason: 'UNSUPPORTED_FILE' });
+      else accepted.push(s);
+    }
     const seen = new Set(ts.files);
-    for (const p of incoming) { const s = String(p); if (seen.has(s)) continue; if (ts.files.length >= 300) { toast(t('tool.overLimit')); break; } seen.add(s); ts.files.push(s); }
+    let over = false;
+    for (const s of accepted) { if (seen.has(s)) continue; if (ts.files.length >= 300) { over = true; break; } seen.add(s); ts.files.push(s); }
+    if (over) toast(t('tool.overLimit'));
+    if (rejected.length) ts.rejectedFiles = rejected.slice(0, 20).concat(ts.rejectedFiles || []).slice(0, 50);
   }
+  if (restoredDraft && (ts.files.length || hasNonDefaultOptions(tool, ts.options) || ts.outDir || ts.pickedPreset)) toast(t('tool.draftRestored'));
+  else if (usedLast) toast(t('tool.draftFromLast'));
+  if (incoming.length && ts.rejectedFiles && ts.rejectedFiles.length) toast(t('tool.rejectedTitle', { n: ts.rejectedFiles.length }));
   navigate({ name: 'tool', id });
+  if (ts.files.length) ensureFileMeta(ts.files).then((got) => { if (got && state.tool === ts) scheduleRender(); });
+  if (tool.id === 'pdf-fill-form' && ts.files.length === 1) refreshFormFields();
 }
 
 function openEditor(path, initial) {
@@ -1096,24 +1902,95 @@ async function pickPaths(kind, multiple) {
   let list;
   try { list = await call('expand', { kind: kind || 'any', paths }); }
   catch (err) { toast(errMsg(err)); return null; }
-  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  const arr = normExpandList(list);
   if (!arr.length) { toast(t('tool.expandEmpty')); return []; }
   return arr.map(String);
 }
 
+function normExpandList(res) {
+  const arr = Array.isArray(res) ? res : (res && Array.isArray(res.paths) ? res.paths : (res && Array.isArray(res.items) ? res.items : []));
+  return arr.map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '')).filter(Boolean).map(String);
+}
+/** 按 tool.kind 校验并展开路径：本地扩展名预判 + 主进程 expand 权威判定；不兼容/不存在的返回 rejected（不静默加入）。 */
+async function classifyPathsForTool(tl, paths) {
+  const kind = (tl && tl.kind) || 'any';
+  const arr = uniq((paths || []).map(String).filter(Boolean));
+  const rejected = [];
+  if (!arr.length) return { accepted: [], rejected };
+  const oneByOne = async (list) => {
+    const accepted = [];
+    for (const p of list) {
+      try { accepted.push(...normExpandList(await call('expand', { kind, paths: [p] }))); }
+      catch (e) { rejected.push({ path: p, reason: e.code === 'FILE_NOT_FOUND' ? 'FILE_NOT_FOUND' : 'UNSUPPORTED_FILE', code: e.code || '' }); }
+    }
+    return uniq(accepted);
+  };
+  let maybe = arr;
+  if (Object.prototype.hasOwnProperty.call(KIND_ACCEPT, kind) && kind !== 'any') {
+    maybe = [];
+    for (const p of arr) {
+      if (kindAcceptsPath(kind, p)) maybe.push(p);
+      else rejected.push({ path: p, reason: 'UNSUPPORTED_FILE' });
+    }
+    if (!maybe.length) return { accepted: [], rejected };
+  }
+  try {
+    const accepted = normExpandList(await call('expand', { kind, paths: maybe }));
+    return { accepted, rejected };
+  } catch (err) {
+    if (maybe.length === 1) {
+      rejected.push({ path: maybe[0], reason: err.code === 'FILE_NOT_FOUND' ? 'FILE_NOT_FOUND' : 'UNSUPPORTED_FILE', code: err.code || '' });
+      return { accepted: [], rejected };
+    }
+    const accepted = await oneByOne(maybe);
+    return { accepted: uniq(accepted), rejected };
+  }
+}
+async function afterToolFilesChanged(tsRef) {
+  const ts = state.tool;
+  if (tsRef && ts !== tsRef) return;
+  const tl = toolById(ts.id);
+  if (ts.files.length) {
+    const got = await ensureFileMeta(ts.files);
+    if (got && state.tool === ts) scheduleRender();
+  }
+  if (tl && tl.id === 'pdf-fill-form') refreshFormFields();
+}
 async function addPathsToTool(paths) {
   if (!paths || !paths.length) return 0;
   const ts = state.tool;
+  const tl = toolById(ts.id);
+  if (!tl) return 0;
+  if (tl.editor === 'html' || tl.id === 'html-edit') return 0;
+  let classification;
+  try { classification = await classifyPathsForTool(tl, paths); }
+  catch (err) { toast(errMsg(err)); return 0; }
+  if (state.tool !== ts) return 0;
   const seen = new Set(ts.files);
   let added = 0; let over = false;
-  for (const p of paths) {
-    const s = String(p);
-    if (seen.has(s)) continue;
+  for (const p of classification.accepted) {
+    if (seen.has(p)) continue;
     if (ts.files.length >= 300) { over = true; break; }
-    seen.add(s); ts.files.push(s); added += 1;
+    seen.add(p); ts.files.push(p); added += 1;
   }
-  if (added) { ts.result = ts.result; toast(t('wb.tray', { n: added })); }
+  if (classification.rejected.length) {
+    ts.rejectedFiles = Array.isArray(ts.rejectedFiles) ? ts.rejectedFiles : [];
+    const known = new Set(ts.rejectedFiles.map((x) => String(x && x.path)));
+    for (const r of classification.rejected) {
+      const key = String(r.path);
+      if (known.has(key)) continue;
+      ts.rejectedFiles.push(r); known.add(key);
+    }
+    ts.rejectedFiles = ts.rejectedFiles.slice(-50);
+  }
+  if (added) toast(t('wb.tray', { n: added }));
+  if (classification.rejected.length) toast(t('tool.rejectedTitle', { n: classification.rejected.length }));
   if (over) toast(t('tool.overLimit'));
+  if (added || classification.rejected.length) {
+    rememberToolDraft();
+    await afterToolFilesChanged(ts);
+  }
+  if (classification.rejected.length) scheduleRender();
   return added;
 }
 
@@ -1138,7 +2015,7 @@ async function addFolderToTool(kind) {
   if (!d) return;
   let list;
   try { list = await call('expand', { kind: kind || 'any', paths: [d] }); } catch (err) { toast(errMsg(err)); return; }
-  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  const arr = normExpandList(list);
   if (!arr.length) { toast(t('tool.expandEmpty')); return; }
   const added = await addPathsToTool(arr.map(String));
   if (added) scheduleRender();
@@ -1164,7 +2041,7 @@ async function homeAddFolder() {
   if (!d) return;
   let list;
   try { list = await call('expand', { kind: 'any', paths: [d] }); } catch (err) { toast(errMsg(err)); return; }
-  const arr = Array.isArray(list) ? list : (list && Array.isArray(list.paths) ? list.paths : []);
+  const arr = normExpandList(list);
   if (!arr.length) { toast(t('tool.expandEmpty')); return; }
   if (homeMerge(arr.map(String))) scheduleRender();
 }
@@ -1172,7 +2049,7 @@ async function homeAddFolder() {
 async function homePaste() {
   try {
     const res = await call('import-clipboard');
-    const arr = Array.isArray(res) ? res : (res && Array.isArray(res.paths) ? res.paths : []);
+    const arr = normExpandList(res);
     if (!arr.length) { toast(t('tool.expandEmpty')); return; }
     if (homeMerge(arr.map(String))) scheduleRender();
   } catch (err) { toast(errMsg(err)); }
@@ -1186,6 +2063,24 @@ async function homePaste() {
 function missingComps() { return (state.components || []).filter((c) => c && c.status === 'missing'); }
 function reminderOn() { return LS.get('zj.reminder.v1', true) !== false; }
 
+function enqueueRunWith(tl, files, options, outDir) {
+  if (!tl) return false;
+  const list = uniq((files || []).map(String).filter(Boolean)).slice(0, 300);
+  if (!list.length) { toast(t('tool.needFile')); return false; }
+  const opts = options && typeof options === 'object' ? options : {};
+  const entry = {
+    id: uid('task'), tool: tl.id, files: list, options: opts, outDir: outDir || opts.outDir || '',
+    status: 'waiting', current: 0, total: list.length, file: '', stage: '', cancelling: false,
+    createdAt: Date.now(), result: null, userOptions: sanitizeOptionsMap(opts),
+  };
+  state.queue.push(entry);
+  state.paused = false;
+  persistQueueNow();
+  toast(t('tool.addedToQueue'), { label: t('queue.viewResult'), fn: () => navigate({ name: 'queue' }) });
+  updateChrome();
+  if (!state.processing) startNext(); else scheduleRender();
+  return true;
+}
 function enqueueRun() {
   const tl = toolById(state.tool.id);
   if (!tl) return;
@@ -1195,19 +2090,30 @@ function enqueueRun() {
   if (n < min) { toast(t('tool.needMore', { n: min, m: min - n })); return; }
   if (Date.now() - (state.enqueueAt || 0) < 350) return;
   state.enqueueAt = Date.now();
-  const options = normalizeOptions(tl, ts.options);
-  if (ts.outDir) options.outDir = ts.outDir;
-  const entry = {
-    id: uid('task'), tool: tl.id, files: ts.files.slice(), options, outDir: ts.outDir || '',
-    status: 'waiting', current: 0, total: n, file: '', stage: '', cancelling: false,
-    createdAt: Date.now(), result: null, userOptions: JSON.parse(JSON.stringify(ts.options || {})),
+  enqueueRunWith(tl, ts.files.slice(), buildRunOptions(tl, ts), ts.outDir || '');
+}
+/** 重试失败项：有失败路径时只提交失败的文件；主进程没给失败明细时整批重试（UI 已明示）。 */
+function retryResultOnce() {
+  const tl = toolById(state.tool.id);
+  if (!tl) return;
+  const res = state.tool.result;
+  if (!res) return;
+  const info = retryInfoOf(res);
+  if (!info.count) { toast(t('tool.needFile')); return; }
+  const enabled = enqueueRunWith(tl, info.files, buildRunOptions(tl, state.tool), state.tool.outDir || '');
+  if (enabled) toast(t('result.retryStarted', { n: info.files.length }));
+}
+function revealToolResult(toolId) {
+  if (state.route.name !== 'tool' || state.tool.id !== toolId) return;
+  const attempt = (n) => {
+    if (state.route.name !== 'tool' || state.tool.id !== toolId) return;
+    const card = document.getElementById('resultCard');
+    if (!card) { if (n < 6) setTimeout(() => attempt(n + 1), 60); return; }
+    try { card.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+    const title = document.getElementById('resultTitle');
+    if (title && title.focus) { try { title.focus({ preventScroll: true }); } catch { /* ignore */ } }
   };
-  state.queue.push(entry);
-  state.paused = false;
-  persistQueueNow();
-  toast(t('tool.addedToQueue'), { label: t('queue.viewResult'), fn: () => navigate({ name: 'queue' }) });
-  updateChrome();
-  if (!state.processing) startNext(); else scheduleRender();
+  setTimeout(() => attempt(0), 80);
 }
 
 async function startNext() {
@@ -1253,6 +2159,7 @@ async function startNext() {
     toast(t('queue.cancelledPaused', { n: waiting }), { label: t('queue.startNext'), fn: () => resumeQueue() });
   }
   updateChrome(); scheduleRender();
+  if (state.route.name === 'tool' && state.tool.id === entry.tool) revealToolResult(entry.tool);
   if (waiting > 0 && !state.paused) setTimeout(() => { startNext(); }, 60);
 }
 
@@ -1276,7 +2183,7 @@ async function cancelEntry(id) {
   }
   if (e.status !== 'running' || e.cancelling) return;
   e.cancelling = true;
-  updateProgressDom(e); scheduleRender();
+  updateProgressDom(e); updateQueueItemDom(e); scheduleRender();
   try { await call('task-cancel', { taskKey: e.id }); }
   catch (err) { e.cancelling = false; toast(errMsg(err)); scheduleRender(); }
 }
@@ -1290,7 +2197,7 @@ function handleProgress(info) {
   if (info.file) e.file = String(info.file);
   if (info.stage) e.stage = String(info.stage);
   persistQueue();
-  if (state.route.name === 'queue') { scheduleRender(); }
+  if (state.route.name === 'queue') { if (!updateQueueItemDom(e)) scheduleRender(); }
   else if (state.route.name === 'tool' && state.tool.id === e.tool) updateProgressDom(e);
 }
 
@@ -1301,7 +2208,7 @@ function updateProgressDom(e) {
   const bar = document.getElementById('runBar');
   if (bar) bar.style.width = pct + '%';
   const pb = document.querySelector('#runBox .progress');
-  if (pb) { pb.setAttribute('aria-valuenow', String(pct)); }
+  if (pb) { pb.setAttribute('aria-valuenow', String(pct)); pb.setAttribute('aria-valuetext', t('queue.currentStep', { c: shown, t: e.total || 0 })); }
   const txt = document.getElementById('runProgressText');
   if (txt) txt.textContent = t('queue.currentStep', { c: shown, t: e.total || 0 });
   const f = document.getElementById('runProgressFile');
@@ -1310,6 +2217,29 @@ function updateProgressDom(e) {
   if (st) st.textContent = e.cancelling ? t('tool.cancelling') : t('tool.running');
   const cb = document.getElementById('cancel-button');
   if (cb && e.cancelling) { cb.disabled = true; cb.textContent = t('tool.cancelling'); }
+}
+/** 队列页进度局部更新：只改进度条/文案/元信息，不整页 innerHTML 重绘（保留焦点、选中、滚动与展开）。 */
+function updateQueueItemDom(e) {
+  if (!e) return false;
+  const nodes = $$('.queue-item');
+  const node = nodes.find((n) => n.dataset.qi === String(e.id));
+  if (!node) return false;
+  const shown = Math.max(1, Math.min(e.current || 0, e.total || 1));
+  const pct = e.total > 0 ? Math.max(0, Math.min(100, Math.round(((e.current || 0) / e.total) * 100))) : 0;
+  const bar = node.querySelector('[data-qbar]');
+  if (bar) bar.style.width = pct + '%';
+  const wrap = node.querySelector('[data-qbar-wrap]');
+  if (wrap) {
+    wrap.setAttribute('aria-valuenow', String(pct));
+    wrap.setAttribute('aria-valuetext', t('queue.currentStep', { c: shown, t: e.total || 0 }));
+  }
+  const txt = node.querySelector('[data-qtext]');
+  if (txt) txt.textContent = `${t('queue.currentStep', { c: shown, t: e.total || 0 })} · ${baseName(e.file || '')}`;
+  const meta = node.querySelector('[data-qmeta]');
+  if (meta) meta.textContent = `${t('queue.filesCount', { n: (e.files || []).length })}${e.stage ? ` · ${t('queue.stage', { stage: e.stage })}` : ''}`;
+  const cb = node.querySelector('[data-act="cancel-entry"]');
+  if (cb && e.cancelling) { cb.disabled = true; cb.textContent = t('tool.cancelling'); }
+  return true;
 }
 
 function queueStatusKey(st) {
@@ -1342,8 +2272,8 @@ function renderQueueItem(q, list) {
   const canCancel = q.status === 'running' || q.status === 'waiting';
   let bar = '';
   if (q.status === 'running') {
-    bar = `<div class="progress" role="progressbar" aria-label="${esc(t('queue.progressLabel'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
-      <div class="qi-progress-text small muted" id="qiProgress-${esc(q.id)}">${esc(t('queue.currentStep', { c: shown, t: q.total || 0 }))} · ${esc(baseName(q.file || ''))}</div>`;
+    bar = `<div class="progress" role="progressbar" data-qbar-wrap aria-label="${esc(t('queue.progressLabel'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${esc(t('queue.currentStep', { c: shown, t: q.total || 0 }))}"><i data-qbar style="width:${pct}%"></i></div>
+      <div class="qi-progress-text small muted" id="qiProgress-${esc(q.id)}" data-qtext>${esc(t('queue.currentStep', { c: shown, t: q.total || 0 }))} · ${esc(baseName(q.file || ''))}</div>`;
   } else if (q.status === 'partial' || q.status === 'success') {
     const d = (q.result && q.result.data) || {};
     bar = `<div class="qi-progress-text small muted">${esc(t('result.generated', { m: (d.outputs || []).length }))}</div>`;
@@ -1355,7 +2285,7 @@ function renderQueueItem(q, list) {
       ${q.status === 'waiting' && idx ? `<span class="badge badge-muted">${esc(t('queue.position', { n: idx }))}</span>` : ''}
       <span class="badge ${queueStatusTone(q.status)}">${esc(q.cancelling ? t('queue.cancelling') : t(queueStatusKey(q.status)))}</span>
     </div>
-    <div class="qi-meta small muted">${esc(t('queue.filesCount', { n: q.files.length }))}${q.stage && q.status === 'running' ? ` · ${esc(t('queue.stage', { stage: q.stage }))}` : ''}</div>
+    <div class="qi-meta small muted" data-qmeta>${esc(t('queue.filesCount', { n: q.files.length }))}${q.stage && q.status === 'running' ? ` · ${esc(t('queue.stage', { stage: q.stage }))}` : ''}</div>
     ${bar}
     <div class="qi-actions">
       ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-act="cancel-entry" data-key="${esc(q.id)}" ${q.cancelling ? 'disabled' : ''}>${esc(q.status === 'waiting' ? t('queue.cancelWaiting') : (q.cancelling ? t('tool.cancelling') : t('tool.cancel')))}</button>` : ''}
@@ -1375,7 +2305,7 @@ function renderQueuePage() {
     </div>
     <div id="queuePanel" data-testid="queue-panel">
       ${paused ? `<div class="note note-warn" style="margin-bottom:12px">${esc(t('queue.cancelledPaused', { n: waiting }))}</div>` : ''}`;
-  if (!list.length) html += `<div class="empty">${esc(t('queue.empty'))}</div>`;
+  if (!list.length) html += `<div class="empty" data-testid="queue-empty"><p>${esc(t('queue.empty'))}</p><div class="empty-actions"><button type="button" class="btn btn-sm btn-primary" data-act="goto-workbench" data-testid="queue-empty-action">${esc(t('queue.emptyAction'))}</button></div></div>`;
   else html += `<div class="queue-list">${list.map((q) => renderQueueItem(q, list)).join('')}</div>`;
   html += `</div></div>`;
   return html;
@@ -1390,11 +2320,18 @@ function showQueueResult(id) {
   state.lastResultByTool = state.lastResultByTool || {};
   state.lastResultByTool[q.tool] = q.result;
   if (state.tool.id !== q.tool) {
-    state.tool = { id: q.tool, files: q.files.slice(), options: Object.assign(defaultsFor(tl), q.userOptions || normalizeOptions(tl, q.options || {})), outDir: q.outDir || '', result: q.result, pickedPreset: '', showAllOutputs: false };
+    if (state.tool.id) rememberToolDraft();
+    state.tool = newEmptyToolState(q.tool);
+    state.tool.files = q.files.slice();
+    state.tool.options = Object.assign(defaultsFor(tl), sanitizeOptionsMap(q.userOptions || normalizeOptions(tl, q.options || {})));
+    state.tool.outDir = q.outDir || '';
+    state.tool.result = q.result;
   } else {
     state.tool.result = q.result; state.tool.showAllOutputs = false;
   }
   navigate({ name: 'tool', id: q.tool });
+  ensureFileMeta(state.tool.files).then((got) => { if (got) scheduleRender(); });
+  if (q.tool === 'pdf-fill-form' && state.tool.files.length === 1) refreshFormFields();
   setTimeout(() => { const el = document.getElementById('resultCard'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); }, 80);
 }
 
@@ -1442,7 +2379,15 @@ function historyItemHtml(h) {
 function historyGroupsHtml() {
   const list = historyFiltered();
   if (!list.length) {
-    return `<div class="empty" data-testid="history-empty">${esc(state.history.length ? t('history.noMatch') : t('history.empty'))}</div>`;
+    const f = state.historyFilter || { q: '', status: '', cat: '' };
+    const filtered = !!(String(f.q || '').trim() || (f.status && f.status !== 'all') || (f.cat && f.cat !== 'all'));
+    return `<div class="empty" data-testid="history-empty">
+      <p>${esc(state.history.length ? t('history.noMatch') : t('history.empty'))}</p>
+      <div class="empty-actions">
+        ${filtered ? `<button type="button" class="btn btn-sm" data-act="history-clear-filters" data-testid="history-clear-filters">${esc(t('history.clearFilters'))}</button>` : ''}
+        <button type="button" class="btn btn-sm btn-primary" data-act="goto-workbench" data-testid="history-empty-action">${esc(t('history.emptyAction'))}</button>
+      </div>
+    </div>`;
   }
   const today = dayStart(Date.now());
   const yest = today - 86400000;
@@ -1486,7 +2431,7 @@ function renderHistoryPage() {
 function historyDetailHtml(h) {
   const tl = toolById(h.tool);
   const name = tl ? toolName(tl) : (h.tool || '');
-  const inputs = Array.isArray(h.inputs) ? h.inputs : [];
+  const inputs = Array.isArray(h.inputFiles) ? h.inputFiles : (Array.isArray(h.inputs) ? h.inputs : []);
   const outputs = Array.isArray(h.outputs) ? h.outputs : [];
   const fails = Array.isArray(h.failed) ? h.failed : [];
   const optKeys = h.options && typeof h.options === 'object' ? Object.keys(h.options) : [];
@@ -1501,42 +2446,89 @@ function historyDetailHtml(h) {
     <div class="settings-section"><div class="panel-title">${esc(t('history.inputs'))}</div>${inputs.length ? rowsFor(inputs, false) : `<p class="small muted">${esc(t('history.noInputs'))}</p>`}</div>
     <div class="settings-section"><div class="panel-title">${esc(t('history.outputs'))}</div>${outputs.length ? rowsFor(outputs, true) : `<p class="small muted">${esc(t('history.noOutputs'))}</p>`}</div>
     <div class="settings-section"><div class="panel-title">${esc(t('history.options'))}</div>${optKeys.length ? `<div class="output-list">${optKeys.map((k) => `<div class="output-row"><span class="oname">${esc(tl ? optLabel((tl.options || []).find((o) => o.key === k) || { key: k }) : k)}</span><span class="small muted">${esc(tl ? optionValueText(tl, k, h.options[k]) : String(h.options[k]))}</span></div>`).join('')}</div>` : `<p class="small muted">${esc(t('history.noOptions'))}</p>`}</div>
-    ${fails.length ? `<div class="settings-section"><div class="panel-title">${esc(t('history.failedList'))}</div><div class="output-list">${fails.map((x) => `<div class="output-row"><span class="oname">${esc(baseName(pathOf(x) || (x && x.name) || ''))}</span><span class="small muted">${esc(String((x && (x.message || x.error || x.reason || x.code)) || x || ''))}</span></div>`).join('')}</div></div>` : ''}
+    ${fails.length ? `<div class="settings-section"><div class="panel-title">${esc(t('history.failedList'))}</div><div class="output-list">${fails.map((x) => {
+      const raw = (x && typeof x === 'object') ? (x.message || x.error || x.reason || '') : String(x || '');
+      const code = (x && typeof x === 'object') ? (x.code || x.errorCode || '') : '';
+      return `<div class="output-row"><span class="oname">${esc(baseName(pathOf(x) || (x && x.name) || ''))}</span><span class="small muted">${esc(errText(code, raw))}</span></div>`;
+    }).join('')}</div></div>` : ''}
     ${h.summary ? `<p class="small muted" style="margin-top:8px">${esc(String(h.summary))}</p>` : ''}
   </div>`;
 }
 
 function startToolWith(tl, paths, options) {
   if (!tl) return;
+  if (state.tool.id && state.tool.id !== tl.id) rememberToolDraft();
   const useOpts = options && typeof options === 'object' ? normalizeOptions(tl, options) : null;
-  state.tool = {
-    id: tl.id, files: uniq(paths || []).slice(0, 300),
-    options: useOpts ? Object.assign(defaultsFor(tl), useOpts) : defaultsFor(tl),
-    outDir: '', result: null, pickedPreset: '', showAllOutputs: false,
-  };
+  state.tool = newEmptyToolState(tl.id);
+  state.tool.files = uniq(paths || []).slice(0, 300);
+  state.tool.options = useOpts ? Object.assign(defaultsFor(tl), useOpts) : defaultsFor(tl);
   if (!useOpts) {
     const defP = state.presets.find((p) => p.id === presetDefaultId(tl.id) && p.tool === tl.id);
     if (defP) { state.tool.options = Object.assign(defaultsFor(tl), normalizeOptions(tl, defP.options || {})); state.tool.pickedPreset = defP.id; }
   }
+  if (state.toolDrafts) delete state.toolDrafts[tl.id]; // 新的来源覆盖旧草稿
   navigate({ name: 'tool', id: tl.id });
+  if (state.tool.files.length) ensureFileMeta(state.tool.files).then((got) => { if (got) scheduleRender(); });
+  if (tl.id === 'pdf-fill-form' && state.tool.files.length === 1) refreshFormFields();
 }
 
-function retryHistory(h, mode) {
-  const tl = toolById(h.tool);
-  if (!tl) { toast(t('presets.unknownTool', { id: h.tool })); navigate({ name: 'tools' }); return; }
-  const inputs = (Array.isArray(h.inputs) ? h.inputs : []).map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '')).filter(Boolean);
+async function resolveExistingInputFiles(paths) {
+  const arr = uniq((paths || []).map(String).filter(Boolean));
+  const ok = []; const missing = [];
+  if (!arr.length) return { ok, missing };
+  const checks = await Promise.all(arr.map(async (p) => {
+    try { return { p, list: normExpandList(await call('expand', { kind: 'any', paths: [p] })) }; }
+    catch (err) { return { p, code: (err && err.code) || 'FAILED' }; }
+  }));
+  for (const c of checks) {
+    if (c.list && c.list.length) ok.push(...c.list);
+    else missing.push(c.p);
+  }
+  return { ok: uniq(ok), missing: uniq(missing) };
+}
+function missingFilesModal(missing, remaining, onContinue) {
+  const shown = missing.slice(0, 8).map((p) => `<li><span class="oname" title="${esc(p)}">${esc(baseName(p))}</span> <span class="small muted">${esc(shortPath(dirName(p), 40))}</span></li>`).join('');
+  const more = missing.length > 8 ? `<li class="small muted">+${missing.length - 8}</li>` : '';
+  openModal({
+    title: t('history.missingFilesTitle'),
+    body: `<p>${esc(t('history.missingFilesDesc', { n: missing.length }))}</p><ul class="output-list missing-list">${shown}${more}</ul>`,
+    actions: [
+      {
+        label: remaining > 0 ? t('history.useRemaining', { n: remaining }) : t('history.missingOnlyClose'),
+        cls: remaining > 0 ? 'btn-primary' : 'btn-ghost', id: 'history-missing-continue',
+        onClick: () => { closeModal(); if (remaining > 0) onContinue(); },
+      },
+    ],
+  });
+}
+function applyRetryHistory(tl, h, mode, inputs) {
   if (tl.editor === 'html' || tl.id === 'html-edit') {
     if (inputs.length) openEditor(inputs[0]); else navigate({ name: 'tool', id: tl.id });
     return;
   }
   if (mode === 'same') {
-    if (!h.options || !Object.keys(h.options).length) toast(t('history.againDefaults'));
+    if (!h.options || !Object.keys(h.options || {}).length) toast(t('history.againDefaults'));
     startToolWith(tl, inputs, h.options || null);
   } else {
     state.pendingFiles = inputs;
     state.toolsFilter = { q: '', cat: tl.cat || 'all' };
     navigate({ name: 'tools' });
   }
+}
+async function retryHistory(h, mode) {
+  const tl = toolById(h.tool);
+  if (!tl) { toast(t('presets.unknownTool', { id: h.tool })); navigate({ name: 'tools' }); return; }
+  const rawInputs = Array.isArray(h.inputFiles) ? h.inputFiles : (Array.isArray(h.inputs) ? h.inputs.map((x) => (typeof x === 'string' ? x : (x && (x.path || x.file)) || '')).filter(Boolean) : []);
+  const inputs = uniq(rawInputs.map(String).filter(Boolean));
+  if (!inputs.length) { applyRetryHistory(tl, h, mode, []); return; }
+  let checked;
+  try { checked = await resolveExistingInputFiles(inputs); }
+  catch (err) { toast(t('history.retryCheckFailed')); return; }
+  if (checked.missing.length) {
+    missingFilesModal(checked.missing, checked.ok.length, () => applyRetryHistory(tl, h, mode, checked.ok));
+    return;
+  }
+  applyRetryHistory(tl, h, mode, checked.ok.length ? checked.ok : inputs);
 }
 
 function openHistoryDetail(id) {
@@ -1649,7 +2641,7 @@ function renderPresetsPage() {
       <span class="small muted">${esc(t('presets.newHint'))}</span>
     </div>
     ${!list.length
-      ? `<div class="empty" data-testid="presets-empty">${esc(t('presets.empty'))}</div>`
+      ? `<div class="empty" data-testid="presets-empty"><p>${esc(t('presets.empty'))}</p><div class="empty-actions"><button type="button" class="btn btn-sm btn-primary" data-act="goto-tools" data-testid="presets-empty-action">${esc(t('presets.emptyAction'))}</button></div></div>`
       : (shown.length ? `<div class="preset-grid" id="presetsGrid">${shown.map(presetCardHtml).join('')}</div>` : `<div class="empty">${esc(t('presets.emptyFor'))}</div>`)}
   </div>`;
 }
@@ -1701,25 +2693,32 @@ async function savePreset() {
   const ts = state.tool;
   const tl = toolById(ts.id);
   if (!tl) return;
+  const hasExisting = state.presets.some((p) => p.tool === ts.id);
   const name = await promptModal({
     title: t('tool.presetSave'), label: t('tool.presetNamePrompt'), placeholder: t('tool.presetNamePh'),
-    confirmText: t('tool.presetSave'), hint: t('presets.sub'),
+    confirmText: t('tool.presetSave'), hint: hasExisting ? t('tool.presetSameNameHint') : t('presets.sub'),
     validate: (v) => {
       if (!v) return t('tool.presetNameRequired');
-      if (state.presets.some((p) => p.tool === ts.id && p.name === v)) return t('tool.presetSameName');
       return '';
     },
   });
   if (name == null) return;
   try {
-    const next = await call('preset-save', { name, tool: ts.id, options: JSON.parse(JSON.stringify(normalizeOptions(tl, ts.options))) });
+    const cleanName = String(name).replace(/\s+/g, ' ').trim();
+    const same = state.presets.find((p) => p.tool === ts.id && p.name === cleanName);
+    const payload = { name: cleanName, tool: ts.id, options: JSON.parse(JSON.stringify(stripSensitiveDeep(normalizeOptions(tl, ts.options)))) };
+    if (same) payload.id = same.id; // 同名覆盖更新，不产生重复
+    const next = await call('preset-save', payload);
     state.presets = Array.isArray(next) ? next : state.presets;
     prunePresetMeta();
-    const created = state.presets.filter((p) => p.tool === ts.id && p.name === name).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))[0];
+    const created = state.presets.filter((p) => p.tool === ts.id && p.name === cleanName).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))[0];
     if (created) ts.pickedPreset = created.id;
-    toast(t('tool.presetSaved', { name }));
+    toast(same ? t('tool.presetOverwritten', { name: cleanName }) : t('tool.presetSaved', { name: cleanName }));
     scheduleRender();
-  } catch (err) { toast(errMsg(err) === 'BAD_PRESET' ? t('tool.presetNameRequired') : errMsg(err)); }
+  } catch (err) {
+    const code = err && err.code;
+    toast(code === 'BAD_PRESET' ? t('tool.presetNameRequired') : errMsg(err));
+  }
 }
 
 /* ============================================================
@@ -1936,29 +2935,17 @@ function renderPrivacyPanel() {
 function renderShortcutsPanel() {
   const mac = state.isMac || /Mac/i.test(state.platform || '');
   const MOD = mac ? '⌘' : 'Ctrl';
-  const rows = [
-    [['onboarding.sc.palette'], [MOD, 'K']],
-    [['onboarding.sc.run'], [MOD, '↵']],
-    [['onboarding.sc.esc'], ['Esc']],
-    [['onboarding.sc.find'], [MOD, 'F']],
-    [['onboarding.sc.saveDraft'], [MOD, 'S']],
-    [['onboarding.sc.undo'], [MOD, 'Z']],
-    [['onboarding.sc.redo'], [MOD, mac ? '⇧' : 'Shift', 'Z']],
-    [['onboarding.sc.copy'], [MOD, 'C']],
-    [['onboarding.sc.paste'], [MOD, 'V']],
-    [['onboarding.sc.del'], ['Delete']],
-    [['onboarding.sc.group'], [MOD, 'G']],
-    [['onboarding.sc.move'], ['↑', '↓', '←', '→']],
-  ];
-  const labelOf = (k) => { let v = k; if (k === 'onboarding.sc.palette') v = t('settings.sc.palette'); return v; };
-  // 设置里的键是 settings.sc.*，这里用同一批键，缺键时退回键名。
-  const scRows = [
+  // 主界面（工具页/全局）快捷键：只列真正绑定了的键。
+  const mainRows = [
     ['settings.sc.palette', [MOD, 'K']],
     ['settings.sc.tools', [MOD, '1']],
     ['settings.sc.settings', [MOD, ',']],
     ['settings.sc.run', [MOD, '↵']],
     ['settings.sc.cancel', ['Esc']],
     ['settings.sc.esc', ['Esc']],
+  ];
+  // 编辑网页（全屏编辑器内生效，由 html-editor.js 处理）。
+  const editorRows = [
     ['settings.sc.find', [MOD, 'F']],
     ['settings.sc.saveDraft', [MOD, 'S']],
     ['settings.sc.undo', [MOD, 'Z']],
@@ -1969,15 +2956,19 @@ function renderShortcutsPanel() {
     ['settings.sc.group', [MOD, 'g']],
     ['settings.sc.move', ['↑', '↓', '←', '→']],
   ];
+  const table = (rows) => `<div class="settings-card" style="padding:6px 10px">
+      <table class="sc-table"><tbody>
+        ${rows.map(([k, keys]) => `<tr><td>${esc(t(k))}</td><td style="width:40%"><div class="sc-keys">${keys.map((x) => `<kbd>${esc(x)}</kbd>`).join('')}</div></td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
   return `<div class="settings-panel" data-testid="settings-shortcuts" id="settingsShortcuts">
     <h2>${esc(t('settings.shortcutsTitle'))}</h2>
     <p class="small muted" style="line-height:1.7;margin-bottom:10px">${esc(t('settings.shortcutsLead'))}</p>
-    <div class="settings-card" style="padding:6px 10px">
-      <table class="sc-table"><tbody>
-        ${scRows.map(([k, keys]) => `<tr><td>${esc(t(k))}</td><td style="width:40%"><div class="sc-keys">${keys.map((x) => `<kbd>${esc(x)}</kbd>`).join('')}</div></td></tr>`).join('')}
-      </tbody></table>
-    </div>
-    <p class="small muted" style="margin-top:10px;line-height:1.7">${esc(t('settings.shortcutsInEditor'))}</p>
+    <h3 class="sc-scope">${esc(t('settings.scopeMain'))}</h3>
+    ${table(mainRows)}
+    <h3 class="sc-scope">${esc(t('settings.scopeEditor'))}</h3>
+    <p class="small muted" style="margin:0 0 6px;line-height:1.7">${esc(t('settings.shortcutsInEditor'))}</p>
+    ${table(editorRows)}
   </div>`;
 }
 
@@ -2135,10 +3126,10 @@ async function installComponent(id) {
     else toast(t('settings.compInstallCheck'));
     return;
   }
-  const msg = (failure && failure.message) ? String(failure.message) : t('settings.compInstallFailed');
+  const msg = failure ? errMsg(failure) : t('settings.compInstallFailed');
   openModal({
     title: t('settings.compInstallModalTitle'),
-    body: `<p>${esc(msg)}</p><p class="small muted">${esc(t('settings.compInstallNote'))}</p>`,
+    body: `<p>${esc(msg)}</p>${failure ? `<details class="err-details"><summary>${esc(t('err.details'))}</summary><pre>${esc(errDetailText(failure))}</pre></details>` : ''}<p class="small muted">${esc(t('settings.compInstallNote'))}</p>`,
     actions: [
       { label: t('common.close'), cls: 'btn-ghost', onClick: () => closeModal() },
       { label: t('settings.compRetry'), cls: 'btn-primary', id: 'comp-retry', onClick: () => { closeModal(); installComponent(id); } },
@@ -2191,37 +3182,44 @@ function paletteToolItem(tl) {
   return { kind: 'tool', id: tl.id, name: toolName(tl), desc: toolDesc(tl), cat: catName(catById(tl.cat)) };
 }
 
+function paletteCommands() {
+  return [
+    { kind: 'cmd', id: 'cmd:tools', name: t('wb.allTools'), desc: t('tools.sub'), keywords: 'tools all 全部 工具', go: () => navigate({ name: 'tools' }) },
+    { kind: 'cmd', id: 'cmd:queue', name: t('nav.queue'), desc: t('queue.sub'), keywords: 'queue tasks 队列 任务', go: () => navigate({ name: 'queue' }) },
+    { kind: 'cmd', id: 'cmd:history', name: t('nav.history'), desc: t('history.sub'), keywords: 'history 历史 记录', go: () => navigate({ name: 'history' }) },
+    { kind: 'cmd', id: 'cmd:presets', name: t('nav.presets'), desc: t('presets.sub'), keywords: 'presets 预设', go: () => navigate({ name: 'presets' }) },
+    { kind: 'cmd', id: 'cmd:settings', name: t('nav.settings'), desc: t('settings.tab.general'), keywords: 'settings preferences 设置 偏好', go: () => navigate({ name: 'settings' }) },
+  ];
+}
 function buildPaletteGroups(q) {
-  const ql = String(q || '').trim().toLowerCase();
-  const groups = []; const flat = [];
+  const qs = String(q || '').trim();
+  const groups = [];
+  const seen = new Set();
   const push = (title, items) => {
-    if (!items.length) return;
-    const list = items.map((it) => { flat.push(it); return it; });
-    groups.push({ title, items: list });
+    const out = [];
+    for (const it of items) {
+      if (!it || seen.has(it.id)) continue;
+      seen.add(it.id);
+      out.push(it);
+    }
+    if (out.length) groups.push({ title, items: out });
   };
-  if (!ql) {
-    const rec = recentToolIds().map(toolById).filter(Boolean);
-    push(t('palette.recent'), rec.map(paletteToolItem));
+  const cmds = paletteCommands();
+  if (!qs) {
+    // 空查询：最近使用 + 按类别浏览（同类工具只出现一次）+ 快捷入口；不再重复列"全部工具"
+    push(t('palette.recent'), recentToolIds().map(toolById).filter(Boolean).map(paletteToolItem));
     for (const c of state.categories) {
       if (c.id === 'all') continue;
       push(catName(c) || c.id, catTools(c.id).map(paletteToolItem));
     }
-    push(t('palette.tools'), []);
+    push(t('palette.quickLinks'), cmds);
   } else {
-    const tools = state.tools.filter((tl) => {
-      const hay = [toolName(tl), toolDesc(tl), l10n(tl.name || {}, 'en-US'), l10n(tl.desc || {}, 'en-US'), l10n(tl.name || {}, 'zh-CN'), l10n(tl.desc || {}, 'zh-CN'), tl.id, catName(catById(tl.cat))].join(' ').toLowerCase();
-      return hay.includes(ql);
-    });
-    push(t('palette.tools'), tools.map(paletteToolItem));
-    const cmds = [
-      { kind: 'cmd', id: 'cmd:tools', name: t('wb.allTools'), desc: t('tools.sub'), go: () => navigate({ name: 'tools' }) },
-      { kind: 'cmd', id: 'cmd:queue', name: t('nav.queue'), desc: t('queue.sub'), go: () => navigate({ name: 'queue' }) },
-      { kind: 'cmd', id: 'cmd:history', name: t('nav.history'), desc: t('history.sub'), go: () => navigate({ name: 'history' }) },
-      { kind: 'cmd', id: 'cmd:presets', name: t('nav.presets'), desc: t('presets.sub'), go: () => navigate({ name: 'presets' }) },
-      { kind: 'cmd', id: 'cmd:settings', name: t('nav.settings'), desc: t('settings.tab.general'), go: () => navigate({ name: 'settings' }) },
-    ].filter((c) => (c.name + ' ' + c.desc).toLowerCase().includes(ql) || ql.length === 1);
-    push(t('palette.openAll'), cmds);
+    push(t('palette.tools'), state.tools.filter((tl) => toolMatches(tl, qs)).map(paletteToolItem));
+    const cmdHit = cmds.filter((c) => matchSearchText([c.name, c.desc, c.keywords || ''].join(' ').toLowerCase(), qs));
+    push(t('palette.quickLinks'), cmdHit);
   }
+  const flat = [];
+  for (const g of groups) for (const it of g.items) flat.push(it);
   return { groups, flat };
 }
 
@@ -2233,31 +3231,27 @@ function renderPalette() {
   const inp = document.getElementById('palette-input');
   if (inp && inp.value !== state.palette.query) inp.value = state.palette.query;
   const built = buildPaletteGroups(state.palette.query);
-  let flat = built.flat;
-  // 无关键词时，把全部工具也放进可选项（按当前语言排序：按类别顺序）
-  if (!String(state.palette.query || '').trim()) {
-    const all = []; for (const c of state.categories) { if (c.id === 'all') continue; all.push(...catTools(c.id)); }
-    const seenIds = new Set(flat.filter((x) => x.kind === 'tool').map((x) => x.id));
-    for (const tl of all) if (!seenIds.has(tl.id)) flat.push(paletteToolItem(tl));
-    built.groups = built.groups.filter((g) => g.items.length);
-    built.groups.push({ title: t('palette.categories'), items: flat.filter((x) => x.kind === 'tool' && !recentToolIds().includes(x.id)) });
-  }
-  // 去掉空组并重新计算顺序
   const groups = built.groups.filter((g) => g.items.length);
-  flat = [];
-  for (const g of groups) for (const it of g.items) if (!flat.includes(it)) flat.push(it);
+  const flat = [];
+  for (const g of groups) for (const it of g.items) flat.push(it);
   state.palette.flat = flat;
   const active = Math.max(0, Math.min(state.palette.active || 0, flat.length - 1));
   state.palette.active = active;
   const list = document.getElementById('paletteList');
   if (!list) return;
   if (!flat.length) {
-    list.innerHTML = `<div class="palette-empty" data-testid="palette-empty">${esc(t('palette.noResult', { q: state.palette.query }))}</div>`;
+    list.innerHTML = `<div class="palette-empty" data-testid="palette-empty">
+      <div>${esc(t('palette.noResult', { q: state.palette.query }))}</div>
+      <div class="empty-suggest"><span class="small muted">${esc(t('palette.suggest'))}</span>${searchSuggestions().map((s) => `<button type="button" class="chip" data-act="palette-suggest" data-q="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+      <div class="empty-actions">
+        <button type="button" class="btn btn-sm" data-act="palette-clear" data-testid="palette-empty-clear">${esc(t('palette.clear'))}</button>
+        <button type="button" class="btn btn-sm btn-primary" data-act="palette-browse" data-testid="palette-empty-browse">${esc(t('palette.browseTools'))}</button>
+      </div>
+    </div>`;
   } else {
     let idx = -1;
     list.innerHTML = groups.map((g) => `<div class="palette-group-title">${esc(g.title)}</div>${g.items.map((it) => {
-      if (!flat.includes(it)) return '';
-      idx = flat.indexOf(it);
+      idx += 1;
       const isActive = idx === active;
       const ico = it.kind === 'tool' ? (CAT_ICON[(catById((toolById(it.id) || {}).cat) || {}).id] || CAT_ICON.all) : '';
       return `<button type="button" class="palette-item ${isActive ? 'is-active' : ''}" role="option" aria-selected="${isActive ? 'true' : 'false'}" id="palItem${idx}" data-pidx="${idx}" data-testid="palette-item-${esc(it.id)}" tabindex="-1">
@@ -2339,6 +3333,7 @@ function renderOnboarding() {
     </div>
     <p class="onboard-lead">${esc(t('onboarding.lead'))}</p>
     <div class="onboard-steps">
+      ${[1, 2, 3].map((n) => `<div class="onboard-step" data-testid="onboarding-step-${n}"><span class="os-n">${n}</span><div>${esc(t('onboarding.step' + n))}</div></div>`).join('')}
     </div>
     <div class="onboard-lang">
       <label class="small muted" for="onboardLang">${esc(t('onboarding.lang'))}</label>
@@ -2348,13 +3343,13 @@ function renderOnboarding() {
         <option value="en-US" ${langV === 'en-US' ? 'selected' : ''}>English</option>
       </select>
     </div>
-    <div class="consent-box">
+    ${tourOnly ? '' : `<div class="consent-box">
       <div class="consent-title">
         <span class="ct-main">${esc(t('onboarding.consentTitle'))}</span>
         <label class="switch"><input type="checkbox" id="onboardConsent" data-testid="onboarding-consent" data-change="onboard-consent" aria-label="${esc(t('onboarding.consentSwitch'))}" ${checked ? 'checked' : ''}><span class="track" aria-hidden="true"></span></label>
       </div>
       <div class="consent-desc">${esc(t('onboarding.consentFull'))}</div>
-    </div>
+    </div>`}
     <div class="onboard-privacy">${esc(t('onboarding.privacy'))} <button type="button" class="link-btn" data-act="open-privacy">${esc(t('onboarding.privacyLink'))}</button></div>
     <div class="onboard-foot">
       <button type="button" class="btn btn-primary" id="onboardConfirm" data-testid="onboarding-confirm" data-act="onboarding-confirm">${esc(t('onboarding.start'))}</button>
@@ -2411,10 +3406,14 @@ function dataTransferHasFiles(e) {
 function pathsFromDrop(e) {
   const out = [];
   const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  state.fileMeta = state.fileMeta || {};
   for (const f of files) {
     try {
       const p = (window.zhijian && typeof window.zhijian.pathForFile === 'function') ? window.zhijian.pathForFile(f) : (f.path || '');
-      if (p) out.push(String(p));
+      if (p) {
+        out.push(String(p));
+        if (f && typeof f.size === 'number' && f.size > 0) state.fileMeta[String(p)] = Object.assign(state.fileMeta[String(p)] || {}, { size: f.size, checked: true });
+      }
     } catch { /* ignore */ }
   }
   return out;
@@ -2572,17 +3571,61 @@ async function onAction(act, el, e) {
     case 'run': enqueueRun(); break;
     case 'choose-out': await chooseToolOutDir(); break;
     case 'reset-out': state.tool.outDir = ''; toast(t('tool.outputRestore')); scheduleRender(); break;
-    case 'reset-options': { const tl = toolById(state.tool.id); if (tl) { state.tool.options = defaultsFor(tl); state.tool.pickedPreset = ''; toast(t('tool.resetDone')); scheduleRender(); } break; }
-    case 'clear-files': state.tool.files = []; scheduleRender(); break;
+    case 'reset-options': { const tl = toolById(state.tool.id); if (tl) { state.tool.options = defaultsFor(tl); state.tool.pickedPreset = ''; toast(t('tool.resetDone')); scheduleRender(); if (tl.id === 'pdf-fill-form') refreshFormFields(); } break; }
+    case 'clear-files': state.tool.files = []; state.tool.checkedPaths = []; state.tool.rejectedFiles = []; state.tool.form = null; state.tool.formValues = {}; scheduleRender(); break;
     case 'clear-pending': state.pendingFiles = null; scheduleRender(); break;
     case 'file-up': { const f = state.tool.files; const i = Number(ds.idx); if (i > 0) { [f[i - 1], f[i]] = [f[i], f[i - 1]]; scheduleRender(); } break; }
     case 'file-down': { const f = state.tool.files; const i = Number(ds.idx); if (i < f.length - 1) { [f[i + 1], f[i]] = [f[i], f[i + 1]]; scheduleRender(); } break; }
-    case 'file-remove': { const i = Number(ds.idx); if (i >= 0) { state.tool.files.splice(i, 1); scheduleRender(); } break; }
+    case 'file-remove': {
+      const i = Number(ds.idx);
+      if (i >= 0 && i < state.tool.files.length) {
+        const removed = state.tool.files.splice(i, 1)[0];
+        state.tool.checkedPaths = (state.tool.checkedPaths || []).filter((p) => p !== removed);
+        scheduleRender();
+        afterToolFilesChanged();
+      }
+      break;
+    }
+    case 'files-remove-selected': {
+      const sel = new Set(state.tool.checkedPaths || []);
+      if (!sel.size) break;
+      state.tool.files = state.tool.files.filter((p) => !sel.has(p));
+      state.tool.checkedPaths = [];
+      scheduleRender();
+      afterToolFilesChanged();
+      break;
+    }
+    case 'files-dismiss-rejected': state.tool.rejectedFiles = []; scheduleRender(); break;
+    case 'form-refresh': await refreshFormFields(); break;
+    case 'copy-path': {
+      const ok = await copyToClipboard(ds.path || '');
+      toast(ok ? t('result.copied') : t('err.copyFailed'));
+      break;
+    }
+    case 'copy-error': {
+      const res = state.tool.result || (state.lastResultByTool && state.lastResultByTool[state.tool.id]) || null;
+      const err = (res && res.error) || (res && res.data && res.data.error) || { code: 'GENERIC', message: '' };
+      const ok = await copyToClipboard(errDetailText(err));
+      toast(ok ? t('err.copied') : t('err.copyFailed'));
+      break;
+    }
+    case 'result-retry': retryResultOnce(); break;
+    case 'tools-clear': state.toolsFilter.q = ''; { const inp = document.getElementById('tools-q'); if (inp) { inp.value = ''; inp.focus(); } } refreshToolsBody(); break;
+    case 'tools-suggest': state.toolsFilter.q = ds.q || ''; { const inp = document.getElementById('tools-q'); if (inp) { inp.value = state.toolsFilter.q; inp.focus(); } } refreshToolsBody(); break;
+    case 'tools-browse-all': state.toolsFilter = { q: '', cat: 'all' }; scheduleRender(); break;
+    case 'palette-clear': state.palette.query = ''; state.palette.active = 0; renderPalette(); { const inp = document.getElementById('palette-input'); if (inp) inp.focus(); } break;
+    case 'palette-suggest': state.palette.query = ds.q || ''; state.palette.active = 0; renderPalette(); { const inp = document.getElementById('palette-input'); if (inp) inp.focus(); } break;
+    case 'palette-browse': closePalette(true); state.toolsFilter = { q: '', cat: 'all' }; navigate({ name: 'tools' }); break;
+    case 'goto-workbench': navigate({ name: 'workbench' }); break;
+    case 'history-clear-filters': state.historyFilter = { q: '', status: '', cat: '' }; scheduleRender(); break;
+    case 'quickstart-tour': LS.set('zj.quickStartSeen.v1', true); state.quickStartSeen = true; state.workbenchTour = false; openOnboarding(true); break;
+    case 'quickstart-dismiss': LS.set('zj.quickStartSeen.v1', true); state.quickStartSeen = true; state.workbenchTour = false; scheduleRender(); break;
+    case 'preset-overwrite': await overwritePreset(ds.id); break;
     case 'pick-files': await addFilesToTool(ds.kind || state.tool.kind || 'any'); scheduleRender(); break;
     case 'pick-folder': await addFolderToTool(ds.kind || state.tool.kind || 'any'); scheduleRender(); break;
     case 'paste-files': {
       if (state.route.name === 'tool') {
-        try { const res = await call('import-clipboard'); const arr = Array.isArray(res) ? res : (res && Array.isArray(res.paths) ? res.paths : []); if (!arr.length) { toast(t('tool.expandEmpty')); break; } const n = await addPathsToTool(arr.map(String)); if (n) scheduleRender(); }
+        try { const res = await call('import-clipboard'); const arr = normExpandList(res); if (!arr.length) { toast(t('tool.expandEmpty')); break; } const n = await addPathsToTool(arr.map(String)); if (n) scheduleRender(); }
         catch (err) { toast(errMsg(err)); }
       } else await homePaste();
       break;
@@ -2620,7 +3663,7 @@ async function onAction(act, el, e) {
     case 'settings-tab': state.settingsTab = ds.tab || 'general'; scheduleRender(); break;
     case 'settings-outdir-choose': await chooseAppOutDir(); break;
     case 'settings-outdir-reset': await resetAppOutDir(); break;
-    case 'settings-tour': openOnboarding(true); break;
+    case 'settings-tour': state.workbenchTour = true; navigate({ name: 'workbench' }); break;
     case 'comp-recheck': await refreshComponents(); break;
     case 'comp-install': if (ds.id) await installComponent(ds.id); break;
     case 'install-tool-component': {
@@ -2674,7 +3717,38 @@ function onChange(e) {
     if (type === 'switch') ts.options[key] = !!el.checked;
     else if (type === 'number') { const v = el.value === '' ? '' : Number(el.value); ts.options[key] = Number.isNaN(v) ? '' : v; }
     else ts.options[key] = el.value;
-    if (ts.pickedPreset) { ts.pickedPreset = ''; const sel = document.getElementById('toolPresetSelect'); if (sel) sel.value = ''; }
+    // 保留当前预设选中状态，改为显示"已修改 · 覆盖更新"（不静默清空预设）
+    rememberToolDraft();
+    updatePresetDirtyDom();
+    return;
+  }
+  if (kind === 'file-check') {
+    const p = String(el.dataset.path || '');
+    const set = new Set(state.tool.checkedPaths || []);
+    if (el.checked) set.add(p); else set.delete(p);
+    state.tool.checkedPaths = Array.from(set);
+    applyFileSelectionDom();
+    return;
+  }
+  if (kind === 'file-check-all') {
+    state.tool.checkedPaths = el.checked ? state.tool.files.slice() : [];
+    applyFileSelectionDom();
+    return;
+  }
+  if (kind === 'form-field') {
+    const name = String(el.dataset.field || '');
+    const fk = String(el.dataset.fieldKind || 'text');
+    if (!name) return;
+    const fv = state.tool.formValues || (state.tool.formValues = {});
+    if (fk === 'checkbox') fv[name] = !!el.checked;
+    else if (fk === 'optionlist' || el.multiple) fv[name] = Array.from(el.selectedOptions || []).map((o) => o.value).filter((v) => v !== '');
+    else fv[name] = el.value;
+    if (fk !== 'checkbox' && !el.multiple) {
+      if (fv[name] === '' || fv[name] == null) delete fv[name];
+    }
+    if (Array.isArray(fv[name]) && !fv[name].length) delete fv[name];
+    updateFormFilledCountDom();
+    rememberToolDraft();
     return;
   }
   switch (kind) {
@@ -2724,6 +3798,16 @@ function onInput(e) {
   else if (kind === 'history-q') { state.historyFilter.q = el.value; renderHistoryGroupsInto(); }
 }
 
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName ? el.tagName.toLowerCase() : '';
+  if (tag === 'input') {
+    const type = String(el.type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'].includes(type);
+  }
+  if (tag === 'textarea' || tag === 'select') return true;
+  return !!el.isContentEditable;
+}
 function onKeydown(e) {
   const key = e.key;
   const mod = (state.isMac ? e.metaKey : e.ctrlKey) && !e.altKey;
@@ -2746,12 +3830,18 @@ function onKeydown(e) {
     if (key === 'Tab') { const dlg = document.getElementById('paletteDialog'); if (dlg) trapTab(e, dlg); return; }
     if (key === 'ArrowDown') { e.preventDefault(); movePalette(1); return; }
     if (key === 'ArrowUp') { e.preventDefault(); movePalette(-1); return; }
-    if (key === 'Enter' && !e.isComposing) { e.preventDefault(); runPaletteItem(state.palette.active); return; }
+    if (key === 'Enter' && !e.isComposing) {
+      const tg = e.target;
+      // 空态里的"清除搜索/浏览全部工具/建议词"按钮可按 Enter/Space 正常激活
+      if (tg && tg.closest && tg.closest('.palette-empty') && tg.tagName && /^(button|a)$/i.test(tg.tagName)) return;
+      e.preventDefault(); runPaletteItem(state.palette.active); return;
+    }
     return;
   }
   if (state.onboardOpen) {
     if (key === 'Escape' && state.settings.onboarded === true) { e.preventDefault(); closeOnboarding(); return; }
     if (key === 'Tab') { const card = document.getElementById('onboardCard'); if (card) trapTab(e, card); return; }
+    return;
   }
   if (editorActive()) {
     // 编辑网页有独立的全屏快捷键处理（html-editor.js）；这里只响应 ⌘K 以外的全局键
@@ -2759,9 +3849,29 @@ function onKeydown(e) {
     return;
   }
   if (mod && (key === 'k' || key === 'K')) { e.preventDefault(); openPalette(); return; }
-  if (mod && (key === '1')) { e.preventDefault(); navigate({ name: 'tools' }); return; }
-  if (mod && (key === ',')) { e.preventDefault(); navigate({ name: 'settings' }); return; }
-  if (key === 'Escape' && state.onboardOpen && state.settings.onboarded === true) { e.preventDefault(); closeOnboarding(); return; }
+  // 设置/关于页内不触发 ⌘1 / ⌘,（编辑器与弹层已在前面返回）
+  if (mod && (key === '1')) {
+    if (state.route.name === 'settings') return;
+    e.preventDefault(); navigate({ name: 'tools' }); return;
+  }
+  if (mod && (key === ',')) {
+    if (state.route.name === 'settings') return;
+    e.preventDefault(); navigate({ name: 'settings' }); return;
+  }
+  // ⌘↵ 开始处理当前工具（焦点在输入框里时不触发，避免打断填写）
+  if (mod && key === 'Enter' && !e.isComposing) {
+    if (state.route.name !== 'tool' || isTypingTarget(e.target)) return;
+    const tl = toolById(state.tool.id);
+    if (!tl || tl.editor === 'html' || tl.id === 'html-edit') return;
+    e.preventDefault();
+    enqueueRun();
+    return;
+  }
+  // Esc：取消当前正在运行的任务（焦点在输入框里时不触发；弹层/编辑器已在前面处理）
+  if (key === 'Escape' && !isTypingTarget(e.target)) {
+    const running = state.queue.find((q) => q.status === 'running' && q.id === state.activeKey) || state.queue.find((q) => q.status === 'running');
+    if (running && !running.cancelling) { e.preventDefault(); cancelEntry(running.id); return; }
+  }
   if (key === 'Enter' || key === ' ') {
     const tg = e.target;
     if (tg && tg.getAttribute && tg.getAttribute('role') === 'button' && !tg.disabled) { e.preventDefault(); tg.click(); }
@@ -2784,6 +3894,48 @@ function bindEventsOnce() {
   document.addEventListener('change', onChange);
   document.addEventListener('input', onInput);
   document.addEventListener('keydown', onKeydown);
+  // 文件列表：拖拽排序（键盘 ↑↓ 由 file-up/file-down 保留）；不兼容/不存在文件由 addPathsToTool 过滤
+  const fileDrag = { from: null };
+  const clearFileDragMarks = () => { $$('.file-row.is-dragging, .file-row.is-drag-over-top, .file-row.is-drag-over-bottom').forEach((x) => x.classList.remove('is-dragging', 'is-drag-over-top', 'is-drag-over-bottom')); };
+  document.addEventListener('dragstart', (e) => {
+    const row = e.target && e.target.closest && e.target.closest('.file-row[data-file-row]');
+    if (!row || state.route.name !== 'tool') return;
+    fileDrag.from = Number(row.dataset.idx);
+    if (!Number.isFinite(fileDrag.from)) { fileDrag.from = null; return; }
+    row.classList.add('is-dragging');
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-zj-file-idx', String(fileDrag.from)); e.dataTransfer.setData('text/plain', ''); } catch { /* ignore */ }
+  });
+  document.addEventListener('dragover', (e) => {
+    if (fileDrag.from == null) return;
+    const row = e.target && e.target.closest && e.target.closest('.file-row[data-file-row]');
+    if (!row) return;
+    e.preventDefault(); e.stopPropagation();
+    try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+    const rect = row.getBoundingClientRect ? row.getBoundingClientRect() : null;
+    const after = rect ? e.clientY > rect.top + rect.height / 2 : false;
+    $$('.file-row.is-drag-over-top, .file-row.is-drag-over-bottom').forEach((x) => x.classList.remove('is-drag-over-top', 'is-drag-over-bottom'));
+    row.classList.add(after ? 'is-drag-over-bottom' : 'is-drag-over-top');
+  });
+  document.addEventListener('drop', (e) => {
+    if (fileDrag.from == null) return;
+    const row = e.target && e.target.closest && e.target.closest('.file-row[data-file-row]');
+    if (!row || state.route.name !== 'tool') { fileDrag.from = null; clearFileDragMarks(); return; }
+    e.preventDefault(); e.stopPropagation();
+    const from = fileDrag.from; const idx = Number(row.dataset.idx);
+    const rect = row.getBoundingClientRect ? row.getBoundingClientRect() : null;
+    const after = rect ? e.clientY > rect.top + rect.height / 2 : false;
+    fileDrag.from = null; clearFileDragMarks();
+    moveFileByDrag(from, after ? idx + 1 : idx);
+  });
+  document.addEventListener('dragend', () => { fileDrag.from = null; clearFileDragMarks(); });
+  // "更多设置"折叠状态按工具记忆
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d && d.matches && d.matches('details[data-opt-more]')) {
+      state.optMoreOpen[d.getAttribute('data-opt-more')] = !!d.open;
+    }
+  }, true);
+  window.addEventListener('pagehide', () => { try { if (state.tool && state.tool.id) rememberToolDraft(); persistToolMemoryNow(); } catch { /* ignore */ } });
   const palInp = document.getElementById('palette-input');
   if (palInp) {
     palInp.addEventListener('input', () => {
@@ -2892,13 +4044,15 @@ async function boot() {
   state.isMac = s.isMac != null ? !!s.isMac : /Mac/i.test(String(s.platform || navigator.platform || ''));
   state.categories = Array.isArray(s.categories) ? s.categories : [];
   state.tools = Array.isArray(s.tools) ? s.tools : [];
+  _toolHayCache.clear();
+  loadToolMemory();
   restoreQueue();
   state.presets = Array.isArray(s.presets) ? s.presets : [];
   state.components = Array.isArray(s.components) ? s.components : [];
   state.defaultOutHint = s.defaultOutHint || '';
   state.usageLocked = !!s.usageLocked;
   state.settings = Object.assign({}, state.settings, s.settings || {});
-  state.tool = { id: null, files: [], options: {}, outDir: '', result: null, pickedPreset: '', showAllOutputs: false };
+  state.tool = newEmptyToolState(null);
   document.body.classList.toggle('is-mac', state.isMac);
   state.isWin = s.isWin != null ? !!s.isWin : /Windows/i.test(String(state.platform || navigator.platform || ''));
   document.body.classList.toggle('is-win', state.isWin);

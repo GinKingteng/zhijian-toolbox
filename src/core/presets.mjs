@@ -42,7 +42,10 @@ export function createPresets(dataDir) {
     fs.writeFileSync(tmp, JSON.stringify({ schema: 1, presets }, null, 2), 'utf8');
     fs.renameSync(tmp, file);
   }
-  /** 新增或更新（带 id 且存在 → 更新 name/tool/options，保留 createdAt）；返回最新列表。 */
+  /**
+   * 新增或更新：带 id 且存在 → 更新 name/tool/options，保留 createdAt；
+   * 无 id 但同名同工具已存在 → 覆盖那条（不产生重复）；返回最新列表。
+   */
   function savePreset(input = {}) {
     const name = cleanName(input.name);
     if (!name) throw new UserError('BAD_PRESET', '请填写预设名称');
@@ -55,13 +58,18 @@ export function createPresets(dataDir) {
     if (idx >= 0) {
       list[idx] = { ...list[idx], name, tool, options };
     } else {
-      list.unshift({
-        id: id || randomBytes(8).toString('hex'),
-        name,
-        tool,
-        options,
-        createdAt: Date.now(),
-      });
+      const same = list.findIndex((p) => p.tool === tool && p.name === name);
+      if (same >= 0) {
+        list[same] = { ...list[same], tool, options };
+      } else {
+        list.unshift({
+          id: id || randomBytes(8).toString('hex'),
+          name,
+          tool,
+          options,
+          createdAt: Date.now(),
+        });
+      }
     }
     save(list.slice(0, PRESET_MAX));
     return load();

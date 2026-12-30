@@ -84,10 +84,11 @@ test('normalizeResult：failed 取计数与 ok:false 条目数的较大值；无
   assert.deepEqual(r4, { outputs: [], failed: 0, notes: [] });
 });
 
-test('buildHistoryRecord：只含任务元信息与产物，不含密码/隐私选项、不含 options', () => {
+test('buildHistoryRecord：含任务元信息、产物、inputFiles 与脱敏 options；不含密码', () => {
   const rec = buildHistoryRecord({
     toolId: 'pdf-encrypt', files: ['/in/合同.pdf', '/in/b.pdf'], outputs: ['/out/合同_加密.pdf'], failed: 0,
     outDir: '/out', durationMs: 1234.6, status: 'success',
+    options: { password: 'secret-password', userPassword: 'secret-password', ownerPassword: 'secret-password', preset: 'strong', allowPrinting: false },
   });
   assert.equal(rec.tool, 'pdf-encrypt');
   assert.equal(rec.status, 'success');
@@ -98,7 +99,13 @@ test('buildHistoryRecord：只含任务元信息与产物，不含密码/隐私�
   assert.equal(rec.outDir, '/out');
   assert.equal(rec.base, '合同');
   assert.deepEqual(rec.outputs, ['/out/合同_加密.pdf']);
-  assert.equal('options' in rec, false);
+  assert.equal(typeof rec.options, 'object');
+  assert.equal(rec.options.preset, 'strong');
+  assert.equal(rec.options.allowPrinting, false);
+  assert.equal('password' in rec.options, false);
+  assert.equal('userPassword' in rec.options, false);
+  assert.equal('ownerPassword' in rec.options, false);
+  assert.deepEqual(rec.inputFiles, ['/in/合同.pdf', '/in/b.pdf']);
   assert.equal('userPassword' in rec, false);
   assert.equal('ownerPassword' in rec, false);
   assert.equal('password' in rec, false);
@@ -111,6 +118,30 @@ test('buildHistoryRecord：只含任务元信息与产物，不含密码/隐私�
   assert.equal(failed.status, 'failed');
   assert.equal(failed.failed, 1);
   assert.equal(failed.summary.includes('失败'), true);
+  // 未传 options 时记为空对象，保证新记录字段形状稳定
+  assert.deepEqual(failed.options, {});
+});
+
+test('buildHistoryRecord：inputFiles 最多 50 个绝对路径且去重；options 脱敏后 ≤2KB', () => {
+  const files = [];
+  for (let i = 0; i < 80; i += 1) files.push(`/in/f${i}.pdf`);
+  files.push('/in/f0.pdf');
+  const rec = buildHistoryRecord({ toolId: 'pdf-merge', files, outputs: [], failed: 0, outDir: '/out', durationMs: 1, status: 'success' });
+  assert.equal(rec.inputFiles.length, 50);
+  assert.ok(rec.inputFiles.every((p) => path.isAbsolute(p)));
+  assert.equal(new Set(rec.inputFiles).size, 50);
+  const big = buildHistoryRecord({
+    toolId: 'pdf-fill-form', files: ['/in/a.pdf'], outputs: [], failed: 0, outDir: '/out', durationMs: 1, status: 'success',
+    options: { fields: { name: '张三', note: 'x'.repeat(6000) }, flatten: true, token: 't-secret' },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(big.options), 'utf8') <= 2048, 'options JSON 不超过 2KB');
+  assert.equal('token' in big.options, false);
+  assert.ok(!JSON.stringify(big).includes('t-secret'));
+  const camel = buildHistoryRecord({
+    toolId: 'pdf-encrypt', files: ['/in/a.pdf'], outputs: [], failed: 0, outDir: '/out', durationMs: 1, status: 'success',
+    options: { PDFPassword: 'a', apiToken: 'b', mySecret: 'c', owner_password: 'd', ok: 1 },
+  });
+  assert.deepEqual(camel.options, { ok: 1 });
 });
 
 test('旧版 config v2 的 system 语言迁移为中文', () => {
@@ -176,6 +207,18 @@ test('预设：保存/去重更新/删除，字段 id/name/tool/options/createdA
   assert.equal(p.load().length, 1);
   p.remove(id);
   assert.deepEqual(p.load(), []);
+  // 同名同工具：再次保存直接覆盖更新，不产生重复项
+  p.save({ name: '同名预设', tool: 'pdf-compress', options: { preset: 'light' } });
+  p.save({ name: '同名预设', tool: 'pdf-compress', options: { preset: 'strong' } });
+  assert.equal(p.load().length, 1);
+  assert.equal(p.load()[0].options.preset, 'strong');
+  // 同名但不同工具：各自独立，不互相覆盖
+  p.save({ name: '同名预设', tool: 'image-compress', options: { targetValue: 200 } });
+  assert.equal(p.load().length, 2);
+  // 密码类选项仍被剥离
+  p.save({ name: '带密码', tool: 'pdf-encrypt', options: { password: 'pw', userPassword: 'pw', preset: 'a' } });
+  const withPw = p.load().find((x) => x.name === '带密码');
+  assert.deepEqual(withPw.options, { preset: 'a' });
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

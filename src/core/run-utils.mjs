@@ -101,11 +101,39 @@ export function statusOf({ failed, outputs }) {
   return 'success';
 }
 
+export const HISTORY_INPUT_FILES_MAX = 50;
+export const HISTORY_OPTIONS_MAX_BYTES = 2048;
+
+/** 历史 options：脱敏（密码类键一律去掉）并限制为 ≤2KB 的纯 JSON 对象。 */
+export function historyOptionsOf(options) {
+  const src = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  let out;
+  try { out = JSON.parse(JSON.stringify(stripSensitive(src))); } catch { out = {}; }
+  if (!out || typeof out !== 'object' || Array.isArray(out)) out = {};
+  const size = () => Buffer.byteLength(JSON.stringify(out), 'utf8');
+  const keys = Object.keys(out);
+  // 先丢后面的键（选项顺序通常是目录顺序）；仍超限再把字符串值截短
+  for (let i = keys.length - 1; i >= 0 && size() > HISTORY_OPTIONS_MAX_BYTES; i -= 1) delete out[keys[i]];
+  for (const k of Object.keys(out)) {
+    if (size() <= HISTORY_OPTIONS_MAX_BYTES) break;
+    const v = out[k];
+    if (typeof v === 'string' && v.length > 0) {
+      let s = v;
+      while (s.length > 0 && size() > HISTORY_OPTIONS_MAX_BYTES) s = s.slice(0, Math.max(0, Math.floor(s.length * 0.8) - 1));
+      out[k] = s;
+    } else {
+      delete out[k];
+    }
+  }
+  return size() <= HISTORY_OPTIONS_MAX_BYTES ? out : {};
+}
+
 /**
- * 历史记录：只保存任务元信息与产物路径；不保存 options（密码/隐私永不入历史）。
+ * 历史记录：保存任务元信息、产物路径、输入文件绝对路径（≤50）与脱敏选项（≤2KB）。
+ * 密码类键永不入历史；options 缺省时记为空对象。
  * 字段：id/createdAt 由 history.add 补充。
  */
-export function buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs, status, errorMessage }) {
+export function buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs, status, errorMessage, options }) {
   const tool = TOOL_MAP[toolId];
   const list = Array.isArray(files) ? files : [];
   const total = list.length;
@@ -145,6 +173,20 @@ export function buildHistoryRecord({ toolId, files, outputs, failed, outDir, dur
     outputCount: outList.length,
     durationMs: Math.max(0, Math.round(Number(durationMs) || 0)),
     status,
+    inputFiles: (() => {
+      const paths = [];
+      const seenPaths = new Set();
+      for (const f of list) {
+        if (typeof f !== 'string' || !f.trim()) continue;
+        const abs = path.resolve(f);
+        if (seenPaths.has(abs)) continue;
+        seenPaths.add(abs);
+        paths.push(abs);
+        if (paths.length >= HISTORY_INPUT_FILES_MAX) break;
+      }
+      return paths;
+    })(),
+    options: historyOptionsOf(options),
   };
   if (errorMessage && (status === 'failed' || status === 'cancelled')) rec.error = String(errorMessage).slice(0, 300);
   return stripSensitive(rec);
