@@ -105,7 +105,7 @@ test('buildHistoryRecord：含任务元信息、产物、inputFiles 与脱敏 op
   assert.equal('password' in rec.options, false);
   assert.equal('userPassword' in rec.options, false);
   assert.equal('ownerPassword' in rec.options, false);
-  assert.deepEqual(rec.inputFiles, ['/in/合同.pdf', '/in/b.pdf']);
+  assert.deepEqual(rec.inputFiles, ['/in/合同.pdf', '/in/b.pdf'].map((p) => path.resolve(p)));
   assert.equal('userPassword' in rec, false);
   assert.equal('ownerPassword' in rec, false);
   assert.equal('password' in rec, false);
