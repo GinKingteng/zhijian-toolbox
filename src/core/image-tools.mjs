@@ -2,7 +2,7 @@ import fsp from 'node:fs/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { UserError, errorCodeOf, toUserError } from './errors.mjs';
 import {
   assertFiles, baseOf, ensureDir, isImage, safeName, uniquePath,
@@ -291,7 +291,23 @@ function mmToPt(mm) {
   return (Number(mm) || 0) * 72 / 25.4;
 }
 
-/** 多张图片合成一个 PDF。所有图片先按 EXIF 旋转、转 JPEG，再嵌入，避免方向问题。 */
+// 每页多张图的网格：perPage=2 上下铺满、4=2×2、6=2×3、9=3×3（cols × rows）。
+const IMAGES_PER_PAGE_GRID = {
+  1: { cols: 1, rows: 1 },
+  2: { cols: 1, rows: 2 },
+  4: { cols: 2, rows: 2 },
+  6: { cols: 2, rows: 3 },
+  9: { cols: 3, rows: 3 },
+};
+
+/**
+ * 多张图片合成一个 PDF。所有图片先按 EXIF 旋转、转 JPEG，再嵌入，避免方向问题。
+ * 新增：
+ * - perPage ∈ {1,2,4,6,9}（默认 1，旧行为不变）：每页多张图，格内按比例缩放并居中；
+ *   pageSize='auto' 时每页以本页最大图宽/高为统一格子基准（96dpi 换算为 pt）；pageSize='a4' 按纸张均分网格。
+ * - pageNumbers（默认 false）：每页底部居中画页码（1 起，Helvetica）。
+ * 返回：{ ok, output, pageCount, pages, perPage, pageNumbers, size, originalBytes, items:[{input,page,ok}] }。
+ */
 export async function imagesToPdf(files, opts = {}) {
   await assertFiles(files, isImage, '图片转 PDF 只支持常见图片格式');
   const outDir = ensureDir(String(opts.outDir || ''));
@@ -302,10 +318,18 @@ export async function imagesToPdf(files, opts = {}) {
   const quality = Math.min(100, Math.max(40, Math.round(Number(opts.quality) || 85)));
   const base = safeName((String(opts.filename || '').replace(/\.pdf$/i, '')) || '图片合集', '图片合集');
   const out = uniquePath(outDir, base, '.pdf');
+  const perPageRaw = Number(opts.perPage);
+  const perPage = Object.prototype.hasOwnProperty.call(IMAGES_PER_PAGE_GRID, perPageRaw) ? perPageRaw : 1;
+  const grid = IMAGES_PER_PAGE_GRID[perPage];
+  const pageNumbers = opts.pageNumbers === true || opts.pageNumbers === 'true' || opts.pageNumbers === 1 || opts.pageNumbers === '1';
   const pdf = await PDFDocument.create();
   pdf.setTitle(base);
   pdf.setProducer('Zhijian Qingzhuan (指间轻转)');
   pdf.setCreator('Zhijian Qingzhuan (指间轻转)');
+  const pageFont = pageNumbers ? await pdf.embedFont(StandardFonts.Helvetica) : null;
+
+  // 先把所有图片统一转 JPEG 并嵌入（与旧版相同的编码参数），再按 perPage 分组成页
+  const prepared = [];
   let totalInput = 0;
   for (let i = 0; i < files.length; i += 1) {
     const input = files[i];
@@ -323,34 +347,95 @@ export async function imagesToPdf(files, opts = {}) {
       // 损坏/空/伪造图片统一归类为 IMAGE_CORRUPT，与压缩、转换工具一致。
       throw toUserError(err);
     }
-    const img = await pdf.embedJpg(data);
-    const iw = info.width;
-    const ih = info.height;
-    if (pageSize === 'auto') {
-      const pw = iw * 72 / 96;
-      const ph = ih * 72 / 96;
-      const page = pdf.addPage([pw + marginPt * 2, ph + marginPt * 2]);
-      page.drawImage(img, { x: marginPt, y: marginPt, width: pw, height: ph });
+    prepared.push({ input, iw: info.width, ih: info.height, img: await pdf.embedJpg(data) });
+  }
+
+  const pageCount = Math.ceil(prepared.length / perPage);
+  const items = [];
+  for (let pageIdx = 0; pageIdx < pageCount; pageIdx += 1) {
+    const chunk = prepared.slice(pageIdx * perPage, pageIdx * perPage + perPage);
+    let pw;
+    let ph;
+    if (perPage === 1) {
+      // 旧行为：一行一张图，页面尺寸与桌面/绘制与旧版完全一致
+      const img = chunk[0];
+      if (pageSize === 'auto') {
+        pw = img.iw * 72 / 96 + marginPt * 2;
+        ph = img.ih * 72 / 96 + marginPt * 2;
+      } else {
+        let w = 595.28;
+        let h = 841.89;
+        let orient = orientation;
+        if (orient === 'auto') orient = img.iw > img.ih ? 'landscape' : 'portrait';
+        if (orient === 'landscape') [w, h] = [h, w];
+        pw = w;
+        ph = h;
+      }
+    } else if (pageSize === 'auto') {
+      // auto 多图：本页所有图片的最大宽/高作统一格子基准（96dpi → pt），图各自按比例缩入格子并居中
+      const maxIw = Math.max(...chunk.map((x) => x.iw));
+      const maxIh = Math.max(...chunk.map((x) => x.ih));
+      pw = grid.cols * (maxIw * 72 / 96) + marginPt * 2;
+      ph = grid.rows * (maxIh * 72 / 96) + marginPt * 2;
     } else {
-      let pw = 595.28;
-      let ph = 841.89;
+      let w = 595.28;
+      let h = 841.89;
       let orient = orientation;
-      if (orient === 'auto') orient = iw > ih ? 'landscape' : 'portrait';
-      if (orient === 'landscape') [pw, ph] = [ph, pw];
-      const page = pdf.addPage([pw, ph]);
+      if (orient === 'auto') orient = chunk[0].iw > chunk[0].ih ? 'landscape' : 'portrait';
+      if (orient === 'landscape') [w, h] = [h, w];
+      pw = w;
+      ph = h;
+    }
+    const page = pdf.addPage([pw, ph]);
+    if (perPage === 1) {
+      const img = chunk[0];
+      if (pageSize === 'auto') {
+        page.drawImage(img.img, { x: marginPt, y: marginPt, width: img.iw * 72 / 96, height: img.ih * 72 / 96 });
+      } else {
+        const boxW = Math.max(1, pw - marginPt * 2);
+        const boxH = Math.max(1, ph - marginPt * 2);
+        const s = Math.min(boxW / img.iw, boxH / img.ih);
+        const w = img.iw * s;
+        const h = img.ih * s;
+        page.drawImage(img.img, { x: (pw - w) / 2, y: (ph - h) / 2, width: w, height: h });
+      }
+    } else {
       const boxW = Math.max(1, pw - marginPt * 2);
       const boxH = Math.max(1, ph - marginPt * 2);
-      const s = Math.min(boxW / iw, boxH / ih);
-      const w = iw * s;
-      const h = ih * s;
-      page.drawImage(img, { x: (pw - w) / 2, y: (ph - h) / 2, width: w, height: h });
+      const cellW = boxW / grid.cols;
+      const cellH = boxH / grid.rows;
+      chunk.forEach((img, k) => {
+        const row = Math.floor(k / grid.cols); // 0 = 视觉最上排
+        const col = k % grid.cols;
+        const cellX = marginPt + col * cellW;
+        const cellTop = ph - marginPt - row * cellH;
+        const s = Math.min(cellW / img.iw, cellH / img.ih);
+        const w = img.iw * s;
+        const h = img.ih * s;
+        const x = cellX + (cellW - w) / 2;
+        const y = cellTop - cellH + (cellH - h) / 2;
+        page.drawImage(img.img, { x, y, width: w, height: h });
+      });
     }
+    if (pageNumbers) {
+      const label = String(pageIdx + 1);
+      const fontSize = 10;
+      const textWidth = pageFont.widthOfTextAtSize(label, fontSize);
+      page.drawText(label, {
+        x: (pw - textWidth) / 2,
+        y: Math.max(4, marginPt / 2),
+        size: fontSize,
+        font: pageFont,
+      });
+    }
+    chunk.forEach((img) => items.push({ input: img.input, page: pageIdx + 1, ok: true }));
   }
+
   const bytes = await pdf.save({ useObjectStreams: true });
   await fsp.writeFile(out, bytes);
   return {
-    ok: true, output: out, pageCount: files.length, size: bytes.length, originalBytes: totalInput,
-    items: files.map((input, i) => ({ input, page: i + 1, ok: true })),
+    ok: true, output: out, pageCount, pages: pageCount, perPage, pageNumbers,
+    size: bytes.length, originalBytes: totalInput, items,
   };
 }
 
