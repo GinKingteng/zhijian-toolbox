@@ -706,7 +706,7 @@ async function runTool(payload, runState) {
         try {
           const rec = buildHistoryRecord({
             toolId, files, outputs: [], failed: total, outDir,
-            durationMs: Date.now() - startedAt, status, errorMessage,
+            durationMs: Date.now() - startedAt, status, errorMessage, options,
           });
           hist = history.add(rec);
         } catch {}
@@ -731,7 +731,7 @@ async function runTool(payload, runState) {
     let hist = null;
     if (history) {
       try {
-        hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status: 'failed', errorMessage }));
+        hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status: 'failed', errorMessage, options }));
       } catch {}
     }
     const e = new UserError('ALL_FAILED', errorMessage || '处理失败');
@@ -743,7 +743,7 @@ async function runTool(payload, runState) {
   let hist = null;
   if (history) {
     try {
-      hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status }));
+      hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status, options }));
     } catch {}
   }
   const resultObj = result && typeof result === 'object' ? result : {};
@@ -1269,6 +1269,19 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       });
     }
 
+    if (action === 'stat-paths') {
+      const want = Array.isArray(p.paths) ? p.paths.filter((x) => typeof x === 'string' && x.trim()).slice(0, 500) : [];
+      const arr = [];
+      for (const fp of want) {
+        try {
+          const st = await fs.promises.stat(fp);
+          arr.push({ path: fp, size: st.isFile() ? st.size : null, ext: String(path.extname(fp) || '').replace(/^\./, '').toLowerCase() });
+        } catch {
+          arr.push({ path: fp, size: null, ext: String(path.extname(fp) || '').replace(/^\./, '').toLowerCase() });
+        }
+      }
+      return { ok: true, data: arr };
+    }
     if (action === 'run') {
       const toolName = typeof p.tool === 'string' && /^[a-z0-9-]{1,32}$/.test(p.tool) ? p.tool : 'unknown';
       const taskKey = typeof p.taskKey === 'string' && p.taskKey.trim()
