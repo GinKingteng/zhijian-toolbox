@@ -47,3 +47,11 @@ Zhijian Qingzhuan puts everyday local document and image tasks in one offline to
 - Website: <https://www.jianqingteng.com/qingtengfang/app/zhijian>
 - Releases: <https://github.com/GinKingteng/zhijian-toolbox/releases>
 - Feedback: <https://www.jianqingteng.com/qingtengfang/feedback?c=zhijian>
+
+## License
+
+The source code in this repository is licensed under the **PolyForm Noncommercial License 1.0.0** (full text in [LICENSE](LICENSE)): free for personal, research and other noncommercial use; **commercial use requires a separate license from the author**. The author reserves the right to grant commercial licenses (paid license, enterprise edition, etc.). Commercial licensing: <verify@jianqingteng.com>.
+
+Third-party components and assets remain under their respective licenses.
+
+Note: releases published previously were distributed under the MIT License; the rights already granted for those releases are not affected.
