@@ -21,7 +21,16 @@ export const MAX_UNZIP_BYTES = 200 * 1024 * 1024;
 export const MAX_UNZIP_ENTRIES = 20000;
 export const EXPORT_DIR_NAME = '指间轻转输出';
 export const PNG_MAX_HEIGHT = 30000;
+export const PDF_PAGE_SIZES = ['A4', 'A3', 'Letter'];
 export const EXPORT_FORMAT_EXT = { folder: '', zip: '.zip', pdf: '.pdf', png: '.png', html: '.html' };
+
+/** PDF 纸张：只接受 A4/A3/Letter（大小写不敏感），其余一律回退 A4。 */
+export function normalizePdfPageSize(value) {
+  const s = String(value == null ? '' : value).trim().toLowerCase();
+  if (s === 'a3') return 'A3';
+  if (s === 'letter') return 'Letter';
+  return 'A4';
+}
 
 // 延迟加载两个较重的依赖，避免拖慢应用启动 / 简单单测。
 async function loadExcelJS() {
@@ -948,7 +957,12 @@ async function waitFontsReady(wc) {
   } catch {}
 }
 
-/** png 格式：隐藏窗口截图整页（高度上限 30000），返回 { path, outDir, name, size }。缺 BrowserWindow 注入时报 EXPORT_FAILED。 */
+/**
+ * png 格式：隐藏窗口截图整页（高度上限 PNG_MAX_HEIGHT=30000）。
+ * 返回 { path, outDir, name, size, truncated, pageHeight, exportedHeight }：
+ * 页面真实高度超过上限时 truncated=true，exportedHeight 为实际截取到的上限高度。
+ * 缺 BrowserWindow 注入时报 EXPORT_FAILED。
+ */
 export async function exportPng({ html, sourcePath, outputPath, width, height, BrowserWindow } = {}) {
   if (!outputPath) throw new UserError('BAD_PATH', '缺少导出位置');
   const out = path.resolve(String(outputPath));
@@ -968,7 +982,9 @@ export async function exportPng({ html, sourcePath, outputPath, width, height, B
         })()`, true);
       } catch {}
       const contentWidth = winWidth;
-      const fullHeight = Math.min(Math.max(Math.round(Number(metrics && metrics.sh) || 0), winHeight), PNG_MAX_HEIGHT);
+      const pageHeight = Math.max(Math.round(Number(metrics && metrics.sh) || 0), winHeight);
+      const fullHeight = Math.min(pageHeight, PNG_MAX_HEIGHT);
+      const truncated = pageHeight > PNG_MAX_HEIGHT;
       // capturePage 只能截到窗口内区域：先把内容区高度拉到目标高度，再截整页。
       if (fullHeight > winHeight) {
         try { win.setContentSize(contentWidth, fullHeight); } catch {}
@@ -994,7 +1010,7 @@ export async function exportPng({ html, sourcePath, outputPath, width, height, B
       const buf = shot.toPNG();
       if (!buf || !buf.length) throw exportFailed('导出图片');
       await writeOutFile(out, buf, '导出失败：无法写入 PNG 图片，请检查磁盘空间或写入权限');
-      return { path: out, outDir: path.dirname(out), name: path.basename(out), size: buf.length };
+      return { path: out, outDir: path.dirname(out), name: path.basename(out), size: buf.length, truncated, pageHeight, exportedHeight: fullHeight };
     });
   } catch (err) {
     if (err instanceof UserError && (err.code !== 'EXPORT_FAILED' || /^导出失败：/.test(err.message))) throw err;
@@ -1002,12 +1018,18 @@ export async function exportPng({ html, sourcePath, outputPath, width, height, B
   }
 }
 
-/** pdf 格式：隐藏窗口 printToPDF（A4、打印背景、默认边距）写文件，返回 { path, outDir, name, size }。 */
-export async function exportPdf({ html, sourcePath, outputPath, width, height, BrowserWindow } = {}) {
+/**
+ * pdf 格式：隐藏窗口 printToPDF（默认 A4 纵向、打印背景、默认边距）写文件。
+ * 支持 landscape（布尔，横向）与 pageSize（A4/A3/Letter，其余回退 A4）。
+ * 返回 { path, outDir, name, size, pageSize, landscape }。
+ */
+export async function exportPdf({ html, sourcePath, outputPath, width, height, landscape = false, pageSize = 'A4', BrowserWindow } = {}) {
   if (!outputPath) throw new UserError('BAD_PATH', '缺少导出位置');
   const out = path.resolve(String(outputPath));
   const winWidth = Math.round(Math.min(Math.max(Number(width) || 1280, 320), 4000));
   const winHeight = Math.round(Math.min(Math.max(Number(height) || 900, 200), 20000));
+  const paper = normalizePdfPageSize(pageSize);
+  const isLandscape = landscape === true || landscape === 'true' || landscape === 1;
   try {
     return await withHiddenPage({ html, sourcePath, width: winWidth, height: winHeight, BrowserWindow }, async ({ wc }) => {
       await waitFontsReady(wc);
@@ -1015,7 +1037,7 @@ export async function exportPdf({ html, sourcePath, outputPath, width, height, B
       let buf;
       try {
         buf = await wc.printToPDF({
-          printBackground: true, pageSize: 'A4', landscape: false,
+          printBackground: true, pageSize: paper, landscape: isLandscape,
           margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
         });
       } catch {
@@ -1023,7 +1045,7 @@ export async function exportPdf({ html, sourcePath, outputPath, width, height, B
       }
       if (!buf || !buf.length) throw exportFailed('导出 PDF');
       await writeOutFile(out, buf, '导出失败：无法写入 PDF 文件，请检查磁盘空间或写入权限');
-      return { path: out, outDir: path.dirname(out), name: path.basename(out), size: buf.length };
+      return { path: out, outDir: path.dirname(out), name: path.basename(out), size: buf.length, pageSize: paper, landscape: isLandscape };
     });
   } catch (err) {
     if (err instanceof UserError && (err.code !== 'EXPORT_FAILED' || /^导出失败：/.test(err.message))) throw err;

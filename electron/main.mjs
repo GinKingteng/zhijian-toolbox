@@ -1241,7 +1241,7 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       else if (format === 'folder') data = await exportFolder({ html, sourcePath: source, outputPath: out, documentsDir: docs });
       else if (format === 'zip') data = await exportZip({ html, sourcePath: source, outputPath: out, documentsDir: docs });
       else if (format === 'png') data = await exportPng({ html, sourcePath: source, outputPath: out, width: p.width, height: p.height, BrowserWindow });
-      else data = await exportPdf({ html, sourcePath: source, outputPath: out, width: p.width, height: p.height, BrowserWindow });
+      else data = await exportPdf({ html, sourcePath: source, outputPath: out, width: p.width, height: p.height, landscape: p.landscape, pageSize: p.pageSize, BrowserWindow });
       const fileCount = Math.max(1, Number(data && data.files) || 1);
       let hist = null;
       if (history) {
