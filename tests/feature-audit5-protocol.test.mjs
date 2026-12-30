@@ -12,8 +12,9 @@ import { normalizeResult } from '../src/core/run-utils.mjs';
 import { STRINGS } from '../src/renderer/i18n.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const APP = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8');
-const MAIN = fs.readFileSync(path.join(ROOT, 'electron/main.mjs'), 'utf8');
+// 统一换行，避免 Windows 检出 CRLF 时含 \n 的切片标记找不到（CI 平台差异）。
+const APP = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8').replace(/\r\n/g, '\n');
+const MAIN = fs.readFileSync(path.join(ROOT, 'electron/main.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(src, start, end) {
   const a = src.indexOf(start);
