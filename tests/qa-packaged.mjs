@@ -195,7 +195,14 @@ delete env.ELECTRON_RUN_AS_NODE;
 let app = null; // { child, ws, send }
 async function launch() {
   const port = 9400 + Math.floor(Math.random() * 500);
-  const child = spawn(appBin, [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
+  // 关闭后台/遮挡节流：测试窗口可能被其他应用遮住，Chromium 会降低 rAF 与定时器频率，导致 CDP 检查偶发超时。
+  const child = spawn(appBin, [
+    `--remote-debugging-port=${port}`,
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-features=CalculateNativeWinOcclusion',
+  ], { env, stdio: 'ignore' });
   let target = null;
   for (let i = 0; i < 120 && !target; i += 1) {
     await sleep(500);
