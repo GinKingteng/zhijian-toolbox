@@ -499,7 +499,7 @@ export const STRINGS = {
 
   // ---------- 编辑网页 ----------
   'he.back': ['返回', 'Back'],
-  'he.backWorkbench': ['返回工作台', 'Back to workspace'],
+  'he.backWorkbench': ['退出编辑器', 'Close editor'],
   'he.backTools': ['返回编辑网页', 'Back to web page editor'],
   'he.untitled': ['未命名网页', 'Untitled page'],
   'he.autosave.saving': ['正在保存…', 'Saving…'],
