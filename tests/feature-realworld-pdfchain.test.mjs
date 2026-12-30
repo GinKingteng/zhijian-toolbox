@@ -206,10 +206,24 @@ test('mergePdfs：keepSourceBookmarks 默认 true —— 源书签作为子书�
     { title: 'book-b', page: 4, level: 1 },
   ]);
 
-  // addBookmarks=false：不写任何书签（即使 keepSourceBookmarks 默认 true）
+  // addBookmarks=false：不加文件名级书签，但 keepSourceBookmarks 默认 true → 仍保留源书签（顶层、页码偏移）
   const r3 = await mergePdfs([a, b], { outDir: d, filename: 'merged-nobm', addBookmarks: false });
-  assert.equal(r3.bookmarks, 0);
-  assert.deepEqual(await readPdfOutline(r3.output), []);
+  assert.equal(r3.addBookmarks, false);
+  assert.equal(r3.bookmarks, 6, '6 条源书签');
+  const o3 = await readPdfOutline(r3.output);
+  assert.equal(o3.some((e) => e.title === 'book-a' || e.title === 'book-b'), false, '不加文件名级书签');
+  assert.deepEqual(o3, [
+    { title: '前言', page: 1, level: 1 },
+    { title: '第一章', page: 2, level: 1 },
+    { title: '第一小节', page: 2, level: 2 },
+    { title: '附录', page: 3, level: 1 },
+    { title: 'B章', page: 4, level: 1 },
+    { title: 'B节', page: 5, level: 2 },
+  ]);
+  // 两个开关都关 → 无书签
+  const r3none = await mergePdfs([a, b], { outDir: d, filename: 'merged-nobm-nosource', addBookmarks: false, keepSourceBookmarks: false });
+  assert.equal(r3none.bookmarks, 0);
+  assert.deepEqual(await readPdfOutline(r3none.output), []);
 });
 
 test('mergePdfs：无书签源不影响（仍每源一条顶级书签）；混入有书签源时只追加它的源书签', async () => {

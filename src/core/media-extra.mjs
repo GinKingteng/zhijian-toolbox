@@ -634,6 +634,9 @@ function renderTextOverlay(text, { fontSize, color, opacity }) {
   const ctx = canvas.getContext('2d');
   ctx.font = font;
   ctx.fillStyle = color;
+  // 文字水印的不透明度（opacity 0–1）此前只存进返回对象、从未真正应用到画布，导致数值无效。
+  const alpha = Number(opacity);
+  ctx.globalAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   lines.forEach((line, idx) => {
@@ -1939,8 +1942,10 @@ export async function batchRenameFiles(files, opts = {}) {
   }
   const outDirRaw = typeof opts.outDir === 'string' ? opts.outDir.trim() : '';
   let mode;
-  if (outDirRaw) mode = 'copy';
-  else if (inPlace) mode = 'in-place';
+  // 原地重命名优先：只要明确 inPlace===true，无论是否传了 outDir 都按原地（与 main 的 rename-preview 完全一致）。
+  // outDir 只对非 inPlace 生效；否则“勾了原地、又带着上次的输出目录”会让预览显示原地、实跑却变成复制。
+  if (inPlace) mode = 'in-place';
+  else if (outDirRaw) mode = 'copy';
   else if (dryRun) mode = 'preview';
   else throw new UserError('OUT_DIR_REQUIRED', '请先选择输出目录；只有明确开启原地重命名（inPlace）时才允许不选输出目录');
   if (!dryRun && mode === 'copy') requireOutDir(opts);
@@ -2072,7 +2077,9 @@ export async function batchRenameFiles(files, opts = {}) {
     }
     try {
       if (mode === 'copy') {
-        await fsp.copyFile(p.input, p.target);
+        // 计划阶段只做过 existsSync 检查；计划与执行之间目标仍可能被抢占（另一实例/同步盘/用户手动创建）。
+        // COPYFILE_EXCL 让“复制改名永不覆盖”成为原子保证，命中 EEXIST 时按 NAME_CONFLICT 记失败项。
+        await fsp.copyFile(p.input, p.target, fs.constants.COPYFILE_EXCL);
         copied += 1;
       } else {
         await fsp.rename(p.input, p.target);
@@ -2081,7 +2088,14 @@ export async function batchRenameFiles(files, opts = {}) {
       items.push({ input: p.input, output: p.target, ok: true, name: path.basename(p.target) });
     } catch (err) {
       failed += 1;
-      items.push({ input: p.input, output: p.target, ok: false, code: errorCodeOf(err, 'UNKNOWN'), error: (err && err.message) || String(err) });
+      const nameConflict = mode === 'copy' && err && err.code === 'EEXIST';
+      items.push({
+        input: p.input,
+        output: p.target,
+        ok: false,
+        code: nameConflict ? 'NAME_CONFLICT' : errorCodeOf(err, 'UNKNOWN'),
+        error: nameConflict ? `目标文件在复制前已出现，未覆盖：${path.basename(p.target)}` : ((err && err.message) || String(err)),
+      });
     }
   }
   const hardFailed = items.filter((it) => !it.ok);
@@ -2092,4 +2106,68 @@ export async function batchRenameFiles(files, opts = {}) {
     ok: true, dryRun: false, mode, preview, items,
     copied, renamed, skipped, failed,
   };
+}
+
+// ---------------------------------------------------------------------------
+// run 通道的两枚纯函数（由 electron/main.mjs 调用；放在本文件是为了不动 run-utils/naming 的归属）
+// ---------------------------------------------------------------------------
+
+/**
+ * 把结果对象里所有指向旧输出路径的字符串值替换成新路径（R4C-11 全局输出命名模板的深度回填）。
+ * - pathMap：Map<旧路径, 新路径> 或普通对象；键按 path.resolve 归一后比较。
+ * - 递归遍历普通对象与数组；只有“字符串完整等于某个旧路径”才替换，不改写包含路径的整段文本。
+ * - 只处理 result 对象本身：输入路径（input/files 里的源路径、template 等）不在 map 中，因此不会被误改。
+ * - 纯函数：返回新对象，不原地修改入参；非普通对象（Buffer/Date/Map 等）与循环引用原样保留。
+ */
+export function remapOutputPaths(result, pathMap) {
+  const entries = pathMap instanceof Map ? [...pathMap.entries()] : Object.entries(pathMap && typeof pathMap === 'object' ? pathMap : {});
+  const map = new Map();
+  for (const [from, to] of entries) {
+    if (typeof from !== 'string' || !from.trim() || typeof to !== 'string' || !to.trim()) continue;
+    map.set(path.resolve(from), to);
+  }
+  if (map.size === 0) return result;
+  const seen = new WeakMap();
+  const walk = (value) => {
+    if (typeof value === 'string') {
+      if (!value.trim()) return value;
+      const hit = map.get(path.resolve(value));
+      return hit === undefined ? value : hit;
+    }
+    if (value === null || typeof value !== 'object') return value;
+    if (seen.has(value)) return seen.get(value);
+    if (Array.isArray(value)) {
+      const copy = new Array(value.length);
+      seen.set(value, copy);
+      for (let i = 0; i < value.length; i += 1) copy[i] = walk(value[i]);
+      return copy;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const copy = {};
+    seen.set(value, copy);
+    for (const key of Object.keys(value)) copy[key] = walk(value[key]);
+    return copy;
+  };
+  return walk(result);
+}
+
+/** 不应落盘到历史（history.options）的自由文本选项：按工具列出（R4C-15）。只作用于历史，不影响当次任务。 */
+const HISTORY_OMIT_OPTIONS = new Map([
+  // 二维码内容可能是 WiFi 密码、门禁码或带 token 的链接；生成/解码当时仍用原 options，只从历史里剔除。
+  // text 是目录里的选项键；content 是旧版/审计脚本使用的同义键（normalizeOptions 会原样透传目录外字段），一并剔除。
+  ['qr-code', ['text', 'content']],
+]);
+
+/**
+ * 返回可写入历史的 options 副本（按工具剔除敏感自由文本；不修改入参对象）。
+ * 其余脱敏（密码类键）与 2KB 截断仍由 run-utils 的 buildHistoryRecord/historyOptionsOf 负责。
+ */
+export function historyOptionsFor(toolId, options) {
+  const src = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const omit = HISTORY_OMIT_OPTIONS.get(toolId);
+  if (!omit || omit.length === 0) return src;
+  const copy = { ...src };
+  for (const key of omit) delete copy[key];
+  return copy;
 }

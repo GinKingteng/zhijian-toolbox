@@ -98,7 +98,10 @@ test('i18n：每条 zh/en 成对非空，所有 UserError 错误码都有 err.* 
   for (const [key, v] of Object.entries(STRINGS)) {
     assert.ok(Array.isArray(v) && v.length === 2 && v[0] && v[1], `文案 ${key} 缺少中文或英文`);
   }
-  const files = ['electron/main.mjs', ...fs.readdirSync(path.join(ROOT, 'src/core')).filter((f) => f.endsWith('.mjs')).map((f) => `src/core/${f}`)];
+  const files = [
+    ...fs.readdirSync(path.join(ROOT, 'electron')).filter((f) => f.endsWith('.mjs')).map((f) => `electron/${f}`),
+    ...fs.readdirSync(path.join(ROOT, 'src/core')).filter((f) => f.endsWith('.mjs')).map((f) => `src/core/${f}`),
+  ];
   const codes = new Set();
   for (const rel of files) {
     const s = fs.readFileSync(path.join(ROOT, rel), 'utf8');

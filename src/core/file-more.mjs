@@ -1297,11 +1297,14 @@ function matchOrganizeRule(rule, baseName) {
  *     都不命中 → <outDir>/未分类/<文件名>。layout 为 ext/date 时忽略 rules。
  *   dryRun 默认 true：只返回计划（dryRun:true, plan:[{from,to,category}]），不动文件、不创建目录；
  *   dryRun=false 才创建目录并移动。重名在扩展名前加 -2/-3…，不覆盖任何已有文件。
+ *   输入已在目标位置（path.resolve(目标目录/同名文件) === path.resolve(输入)）→ 视为同一文件已在位：
+ *   plan/items 标 skipped:true、unchanged:true、reason:'已在目标位置'，不移动、不进 outputs；只有不同来源的
+ *   同名文件才追加 -2/-3。
  *   同一卷 rename；rename 抛 EXDEV 时回退 copyFile（EXCL）+ 大小/SHA-256 校验 + unlink 源；
  *   校验失败清理副本并保留源，item ok:false。
  *   单项失败记入 items[].ok=false（不整体抛错）；全部失败才抛首个错误（与 core 其它工具一致）。
  *   非法自定义规则抛 UserError('INVALID_RULES')（不创建任何目录）。
- * 返回 { ok, dryRun, layout, plan, items, outputs, failed, warnings? }。
+ * 返回 { ok, dryRun, layout, plan, items, outputs, failed, skipped, warnings? }。
  */
 export async function organizeFiles(files, opts = {}) {
   checkCancelled(opts);
@@ -1359,6 +1362,16 @@ export async function organizeFiles(files, opts = {}) {
       category = ext ? ext.slice(1) : '无扩展名';
     }
     const dir = path.join(outDir, ...category.split('/'));
+    // 输入已经就在目标分类目录里（把上次归类的文件夹再选入，或输出目录=源目录）：
+    // 目标路径 === 源路径 = 同一文件已在位 → 跳过（unchanged），不能当作同名冲突生成 -2/-3。
+    // 只有“不同来源的同名文件”（目标路径 ≠ 源路径）才走 availableTarget 追加序号，防止覆盖已有文件。
+    const inPlace = path.resolve(dir, path.basename(input)) === path.resolve(input);
+    if (inPlace) {
+      const skipReason = '已在目标位置';
+      planned.push({ info, input, category, to: input, skipped: true, unchanged: true, reason: skipReason });
+      plan.push({ from: input, to: input, category, skipped: true, unchanged: true, reason: skipReason });
+      continue;
+    }
     const to = availableTarget(dir, path.basename(input), reserved);
     planned.push({ info, input, category, to });
     plan.push({ from: input, to, category });
@@ -1368,16 +1381,21 @@ export async function organizeFiles(files, opts = {}) {
   if (dryRun) {
     for (let i = 0; i < planned.length; i += 1) {
       const p = planned[i];
-      items.push({ input: p.input, ok: true, output: p.to, category: p.category });
+      const item = { input: p.input, ok: true, output: p.to, category: p.category };
+      if (p.skipped) Object.assign(item, { skipped: true, unchanged: true, reason: p.reason });
+      items.push(item);
       progress({ current: i + 1, total: planned.length, file: p.input, stage: 'organize-plan' });
     }
     const failed = items.filter((it) => !it.ok).length;
     if (failed > 0) {
       warnings.push(`有 ${failed} 个文件无法归类：${items.filter((it) => !it.ok).map((it) => `${path.basename(String(it.input))}（${it.error}）`).join('；')}`);
     }
+    const skipped = items.filter((it) => it.skipped === true).length;
     const result = {
-      ok: true, dryRun: true, layout, plan, items, outputs: [], failed,
-      notes: [`共 ${plan.length} 个文件待归类（预览，未移动任何文件）` + (failed > 0 ? `，${failed} 个输入无法归类` : '')],
+      ok: true, dryRun: true, layout, plan, items, outputs: [], failed, skipped,
+      notes: [`共 ${plan.length} 个文件待归类（预览，未移动任何文件）`
+        + (skipped > 0 ? `，其中 ${skipped} 个已在目标位置会跳过` : '')
+        + (failed > 0 ? `，${failed} 个输入无法归类` : '')],
     };
     if (warnings.length > 0) result.warnings = warnings;
     return result;
@@ -1387,6 +1405,15 @@ export async function organizeFiles(files, opts = {}) {
   for (let i = 0; i < planned.length; i += 1) {
     checkCancelled(opts);
     const p = planned[i];
+    if (p.skipped) {
+      // 已在目标位置：不改名、不移动、不进 outputs，只保留 item 让结果/历史能说明“跳过”。
+      items.push({
+        input: p.input, ok: true, output: p.input, category: p.category,
+        skipped: true, unchanged: true, reason: p.reason,
+      });
+      progress({ current: i + 1, total: planned.length, file: p.input, stage: 'organize-skip' });
+      continue;
+    }
     try {
       await fsp.mkdir(path.dirname(p.to), { recursive: true });
       let fallback = null;
@@ -1414,13 +1441,16 @@ export async function organizeFiles(files, opts = {}) {
   }
 
   const failed = items.filter((it) => !it.ok).length;
+  const skipped = items.filter((it) => it.skipped === true).length;
   // 按 S2 规格：有失败项时 items 标记 ok:false，不整体抛错（全部失败也不抛；输入为空/参数非法仍抛）
   if (failed > 0) {
     warnings.push(`有 ${failed} 个文件归类失败：${items.filter((it) => !it.ok).map((it) => `${path.basename(String(it.input))}（${it.error}）`).join('；')}`);
   }
   const result = {
-    ok: true, dryRun: false, layout, plan, items, outputs, failed,
-    notes: [`已归类 ${outputs.length} 个文件` + (failed > 0 ? `，失败 ${failed} 个` : '')],
+    ok: true, dryRun: false, layout, plan, items, outputs, failed, skipped,
+    notes: [`已归类 ${outputs.length} 个文件`
+      + (skipped > 0 ? `，跳过 ${skipped} 个已在目标位置的文件` : '')
+      + (failed > 0 ? `，失败 ${failed} 个` : '')],
   };
   if (warnings.length > 0) result.warnings = warnings;
   return result;

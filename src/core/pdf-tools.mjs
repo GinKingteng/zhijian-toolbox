@@ -165,6 +165,7 @@ export async function mergePdfs(files, opts = {}) {
   merged.setTitle(base);
   const items = [];
   const outline = [];
+  const warnings = [];
   let totalOriginal = 0;
   let startPage = 1;
   for (let i = 0; i < files.length; i += 1) {
@@ -176,36 +177,41 @@ export async function mergePdfs(files, opts = {}) {
     const pages = await merged.copyPages(doc, doc.getPageIndices());
     pages.forEach((p) => merged.addPage(p));
     const count = doc.getPageCount();
-    // 每个源文件一条顶级书签：标题=源文件名（去扩展名、去 -searchable/-ocr 后缀），指向该源文件第一页
+    // 文件名级书签与“保留源文件原有书签”是独立开关（R4C-19）：
+    //   addBookmarks=true  → 每个源文件一条顶级书签（标题=源文件名，去扩展名与 -searchable/-ocr 后缀），指向该源文件第一页；
+    //                        keepSourceBookmarks!==false 时再把该源文件原有书签作为子书签挂进去（层级 +1、页码 + 起始偏移）。
+    //   addBookmarks=false → 不加文件名级书签；keepSourceBookmarks!==false 时仍保留源书签，平铺到顶层（保持源层级、页码仍加起始偏移）。
+    //   两个都关（addBookmarks=false 且 keepSourceBookmarks=false）→ 不写任何书签。
     const title = stripBookmarkSuffix(safeName(baseOf(file), `文档${i + 1}`));
     let sourceBookmarks = 0;
-    if (addBookmarks) {
-      outline.push({ title, page: startPage, level: 1 });
-      if (keepSourceBookmarks) {
-        // 把该源文件原有书签作为子书签（层级 +1、页码 + 起始偏移），挂在文件书签下
-        let srcOutline = [];
-        try {
-          srcOutline = await readOutlineCompat(file, { password: opts.password });
-        } catch {
-          srcOutline = [];
-        }
-        for (const e of srcOutline) {
-          const pg = Number(e.page);
-          if (!Number.isFinite(pg) || pg < 1 || pg > count) continue;
-          const t = String(e.title || '').replace(/\s+/g, ' ').trim();
-          if (!t) continue;
-          outline.push({ title: t, page: startPage + pg - 1, level: Math.max(1, Math.floor(Number(e.level) || 1)) + 1 });
-          sourceBookmarks += 1;
-        }
+    if (addBookmarks) outline.push({ title, page: startPage, level: 1 });
+    if (keepSourceBookmarks) {
+      let srcOutline = [];
+      try {
+        srcOutline = await readOutlineCompat(file, { password: opts.password });
+      } catch (err) {
+        srcOutline = [];
+        warnings.push({ code: 'BOOKMARKS_UNREADABLE', file, message: `${path.basename(file)} 的源书签读取失败（${(err && err.message) || err}），该文件书签未包含在合并结果中` });
+      }
+      for (const e of srcOutline) {
+        const pg = Number(e.page);
+        if (!Number.isFinite(pg) || pg < 1 || pg > count) continue;
+        const t = String(e.title || '').replace(/\s+/g, ' ').trim();
+        if (!t) continue;
+        const level = Math.max(1, Math.floor(Number(e.level) || 1));
+        // 挂在文件名书签下时层级 +1；没有文件名书签时保持源书签自身层级（最外层即顶层书签）。
+        outline.push({ title: t, page: startPage + pg - 1, level: addBookmarks ? level + 1 : level });
+        sourceBookmarks += 1;
       }
     }
     items.push({
       input: file, pages: count, ok: true, startPage,
-      ...(addBookmarks ? { bookmarkTitle: title, sourceBookmarks } : {}),
+      ...(addBookmarks ? { bookmarkTitle: title } : {}),
+      ...(addBookmarks || keepSourceBookmarks ? { sourceBookmarks } : {}),
     });
     startPage += count;
   }
-  if (addBookmarks && outline.length > 0) {
+  if (outline.length > 0) {
     await writeOutlinesCompat(merged, outline);
   }
   const out = uniquePath(outDir, base, '.pdf');
@@ -214,7 +220,8 @@ export async function mergePdfs(files, opts = {}) {
   return {
     ok: true, output: out, pageCount: merged.getPageCount(), size: bytes.length,
     originalBytes: totalOriginal, items,
-    addBookmarks, keepSourceBookmarks, bookmarks: addBookmarks ? outline.length : 0,
+    addBookmarks, keepSourceBookmarks, bookmarks: outline.length,
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
@@ -248,12 +255,14 @@ export async function splitPdf(file, opts = {}) {
   const rangeSpec = opts.ranges || '';
   // 源书签只读一次：分片保留页范围内的书签需要它；bookmarks 模式也复用同一份
   let sourceOutline = [];
+  const warnings = [];
   try {
     sourceOutline = await readOutlineCompat(file, { password: opts.password });
   } catch (err) {
-    // bookmarks 模式保持旧语义：读大纲失败（加密/损坏等）直接抛出；其它模式只是没有书签可保留
+    // bookmarks 模式保持旧语义：读大纲失败（加密/损坏等）直接抛出；其它模式保留内容但明确告警书签未保留
     if (mode === 'bookmarks') throw err;
     sourceOutline = [];
+    warnings.push({ code: 'BOOKMARKS_UNREADABLE', file, message: `${path.basename(file)} 的源书签读取失败（${(err && err.message) || err}），拆分结果未保留书签` });
   }
   let groups;
   let titles = null;
@@ -312,7 +321,7 @@ export async function splitPdf(file, opts = {}) {
       ...(mode === 'bookmarks' ? { title } : {}),
     });
   }
-  return { ok: true, pageCount, mode, files: results };
+  return { ok: true, pageCount, mode, files: results, ...(warnings.length ? { warnings } : {}) };
 }
 
 export async function pdfToImages(file, opts = {}) {

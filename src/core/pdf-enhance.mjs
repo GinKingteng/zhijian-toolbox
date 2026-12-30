@@ -472,6 +472,7 @@ export async function applyPdfPlan(files, opts = {}) {
   const plan = parsePlanInput(opts.plan);
 
   const sources = [];
+  const warnings = [];
   for (let i = 0; i < files.length; i += 1) {
     checkCancelled(opts);
     const { doc } = await loadPdfLib(files[i], opts.password);
@@ -479,8 +480,9 @@ export async function applyPdfPlan(files, opts = {}) {
     let outline = [];
     try {
       outline = await readOutlineCompat(files[i], { password: opts.password });
-    } catch {
+    } catch (err) {
       outline = [];
+      warnings.push({ code: 'BOOKMARKS_UNREADABLE', file: files[i], message: `${path.basename(files[i])} 的源书签读取失败（${(err && err.message) || err}），页面整理结果未保留该书签` });
     }
     sources.push({ doc, pageCount: doc.getPageCount(), file: files[i], outline });
   }
@@ -627,6 +629,7 @@ export async function applyPdfPlan(files, opts = {}) {
     totalPages,
     sourceCount: files.length,
     splits,
+    ...(warnings.length ? { warnings } : {}),
     plan: { pages: pageItems, splits },
   };
 }

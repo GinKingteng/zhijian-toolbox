@@ -580,8 +580,9 @@ async function callCore(toolId, files, o, ctx) {
         conflictPolicy: ['skip', 'suffix'].includes(o.conflictPolicy) ? o.conflictPolicy : 'suffix',
         pattern: typeof o.pattern === 'string' ? o.pattern : undefined,
       };
-      // 明确开启“原地重命名”时，不给核心传默认输出目录，否则会走复制模式。
-      if (o.inPlace === true && !(typeof o.outDir === 'string' && o.outDir.trim())) delete opts.outDir;
+      // 原地重命名优先：只要明确开启 inPlace 就忽略 outDir（无论是否选了输出目录），
+      // 与 rename-preview 分支同一规则，保证预览的 to 与运行的 to 完全一致；outDir 只用于非 inPlace。
+      if (o.inPlace === true) delete opts.outDir;
       return need(mediaExtra, 'batchRenameFiles', '批量重命名')(files, opts);
     }
 
@@ -656,7 +657,7 @@ async function callCore(toolId, files, o, ctx) {
     }
     case 'table-merge':
       return need(await import('../src/core/table-merge.mjs'), 'mergeTables', '跨表合并/对账/脱敏')(files, {
-        ...base, ...pick('action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName'),
+        ...base, ...pick('action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName', 'skipRows'),
       });
     case 'ocr-extract':
       return need(await import('../src/core/ocr-extract.mjs'), 'extractFields', '字段抽取')(files, {
@@ -791,7 +792,9 @@ async function runTool(payload, runState) {
         try {
           const rec = buildHistoryRecord({
             toolId, files, outputs: [], failed: total, outDir,
-            durationMs: Date.now() - startedAt, status, errorMessage, options,
+            durationMs: Date.now() - startedAt, status, errorMessage,
+            // 历史不落盘敏感自由文本（如 qr-code 的二维码内容），当次任务用的仍是原 options。
+            options: mediaExtra.historyOptionsFor(toolId, options),
           });
           hist = history.add(rec);
         } catch {}
@@ -816,16 +819,20 @@ async function runTool(payload, runState) {
       const applied = await naming.renameOutputs(outputs, tpl, { toolId, outDir });
       if (applied && Array.isArray(applied.items)) {
         const map = new Map();
-        for (const it of applied.items) if (it && it.ok && it.from && it.to) map.set(path.resolve(it.from), it.to);
-        const remap = (p) => (typeof p === 'string' ? (map.get(path.resolve(p)) || p) : p);
-        outputs = outputs.map(remap);
+        for (const it of applied.items) {
+          // 已跳过（名称未变）的条目 from === to，也放进 map，保证结果里的旧路径统一指向同一处。
+          if (it && it.ok && it.from && it.to) map.set(path.resolve(it.from), it.to);
+        }
+        outputs = outputs.map((p) => {
+          if (typeof p !== 'string') return p;
+          const hit = map.get(path.resolve(p));
+          return hit === undefined ? p : hit;
+        });
+        // 深度回填结果对象里所有指向旧输出路径的字段（result.files/report/sheets/layout/pages/items[].layout 等）。
+        // 只替换与 map 中旧输出路径精确相等的字符串；输入路径不在 map 中，不会误改。
         if (result && typeof result === 'object') {
-          if (typeof result.output === 'string') result.output = remap(result.output);
-          if (Array.isArray(result.outputs)) result.outputs = result.outputs.map(remap);
-          for (const key of ['items', 'files', 'images']) {
-            if (!Array.isArray(result[key])) continue;
-            for (const it of result[key]) if (it && typeof it === 'object' && typeof it.output === 'string') it.output = remap(it.output);
-          }
+          const remapped = mediaExtra.remapOutputPaths(result, map);
+          if (remapped && typeof remapped === 'object') result = remapped;
         }
       }
     } catch (e) {
@@ -840,7 +847,7 @@ async function runTool(payload, runState) {
     let hist = null;
     if (history) {
       try {
-        hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status: 'failed', errorMessage, options }));
+        hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status: 'failed', errorMessage, options: mediaExtra.historyOptionsFor(toolId, options) }));
       } catch {}
     }
     const e = new UserError('ALL_FAILED', errorMessage || '处理失败');
@@ -863,7 +870,7 @@ async function runTool(payload, runState) {
   let hist = null;
   if (history) {
     try {
-      hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status, options }));
+      hist = history.add(buildHistoryRecord({ toolId, files, outputs, failed, outDir, durationMs: Date.now() - startedAt, status, options: mediaExtra.historyOptionsFor(toolId, options) }));
     } catch {}
   }
   const resultObj = result && typeof result === 'object' ? result : {};
@@ -1395,7 +1402,13 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       const list = Array.isArray(p.files) ? p.files.filter((x) => typeof x === 'string' && x.trim()) : [];
       if (!list.length) return { ok: true, data: { preview: [] } };
       const opts = normalizeOptions('batch-rename', p.options && typeof p.options === 'object' ? p.options : {});
-      const callOpts = { ...opts, dryRun: true };
+      const callOpts = {
+        ...opts,
+        dryRun: true,
+        // 与 callCore 的 batch-rename 使用同一默认冲突策略（suffix）；否则目标已存在时
+        // 预览显示 skip、实跑却加 -2 后缀，预览的 to 与运行的 to 仍会不一致。
+        conflictPolicy: ['skip', 'suffix'].includes(opts.conflictPolicy) ? opts.conflictPolicy : 'suffix',
+      };
       if (opts.inPlace === true) delete callOpts.outDir;
       else callOpts.outDir = suggestedOutDir(opts, list);
       const r = await need(mediaExtra, 'batchRenameFiles', '预览重命名')(list, callOpts);

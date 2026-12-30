@@ -46,10 +46,13 @@ function stripSensitiveDeep(value, depth = 0) {
   }
   return out;
 }
-function sanitizeOptionsMap(options) {
+function sanitizeOptionsMap(options, toolId) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return {};
   const out = stripSensitiveDeep(options);
-  return out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+  const clean = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+  // 二维码内容（text/content）可能含 WiFi 密码、令牌等：与主进程历史记录一致，不落本地存储/草稿/队列。
+  if (String(toolId || '') === 'qr-code') { delete clean.text; delete clean.content; }
+  return clean;
 }
 
 function uid(prefix = 'k') { return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`; }
@@ -160,7 +163,7 @@ function queueSnapshot() {
   return src.map((q) => {
     let result = q.status === 'waiting' || q.status === 'running' ? null : (q.result || null);
     if (result) { try { if (JSON.stringify(result).length > 20000) result = null; } catch { result = null; } }
-    return stripSensitiveDeep({
+    const cleanQ = stripSensitiveDeep({
       id: q.id, tool: q.tool,
       files: Array.isArray(q.files) ? q.files : [],
       options: q.options || {}, outDir: q.outDir || '',
@@ -169,6 +172,9 @@ function queueSnapshot() {
       createdAt: Number(q.createdAt) || Date.now(), startedAt: Number(q.startedAt) || 0, finishedAt: Number(q.finishedAt) || 0,
       result, userOptions: q.userOptions || {},
     });
+    cleanQ.options = sanitizeOptionsMap(cleanQ.options, cleanQ.tool);
+    cleanQ.userOptions = sanitizeOptionsMap(cleanQ.userOptions, cleanQ.tool);
+    return cleanQ;
   });
 }
 function persistQueueNow() {
@@ -198,11 +204,11 @@ function restoreQueue() {
     const total = Number(x.total) || x.files.length || 1;
     out.push({
       id: String(x.id), tool: String(x.tool), files: x.files.map(String),
-      options: sanitizeOptionsMap(x.options),
+      options: sanitizeOptionsMap(x.options, x.tool),
       outDir: x.outDir ? String(x.outDir) : '', status, current: 0, total, file: '', stage: '', cancelling: false,
       createdAt: Number(x.createdAt) || Date.now(), startedAt: Number(x.startedAt) || 0, finishedAt: Number(x.finishedAt) || 0,
       result: x.result ? stripSensitiveDeep(x.result) : null,
-      userOptions: sanitizeOptionsMap(x.userOptions),
+      userOptions: sanitizeOptionsMap(x.userOptions, x.tool),
     });
     seen.add(String(x.id));
     if (out.length >= QUEUE_MAX) break;
@@ -494,10 +500,10 @@ let _toolMemoryTimer = 0;
 function cleanDraftOf(ts) {
   return {
     files: (ts.files || []).slice(0, 1000).map(String),
-    options: sanitizeOptionsMap(ts.options || {}),
+    options: sanitizeOptionsMap(ts.options || {}, ts.id),
     outDir: ts.outDir || '',
     pickedPreset: ts.pickedPreset || '',
-    formValues: sanitizeOptionsMap(ts.formValues || {}),
+    formValues: sanitizeOptionsMap(ts.formValues || {}, ts.id),
     at: Date.now(),
   };
 }
@@ -535,10 +541,10 @@ function loadToolMemory() {
       if (!at || Date.now() - at > DRAFT_TTL_MS) continue;
       state.toolDrafts[id] = {
         files: Array.isArray(d.files) ? d.files.map(String).slice(0, 1000) : [],
-        options: sanitizeOptionsMap(d.options),
+        options: sanitizeOptionsMap(d.options, id),
         outDir: typeof d.outDir === 'string' ? d.outDir : '',
         pickedPreset: typeof d.pickedPreset === 'string' ? d.pickedPreset : '',
-        formValues: sanitizeOptionsMap(d.formValues),
+        formValues: sanitizeOptionsMap(d.formValues, id),
         at,
       };
     }
@@ -546,7 +552,7 @@ function loadToolMemory() {
   const last = LS.get(LAST_OPTIONS_KEY, {});
   if (last && typeof last === 'object' && !Array.isArray(last)) {
     const out = {};
-    for (const [id, opts] of Object.entries(last)) { if (toolById(id)) out[id] = sanitizeOptionsMap(opts); }
+    for (const [id, opts] of Object.entries(last)) { if (toolById(id)) out[id] = sanitizeOptionsMap(opts, id); }
     state.lastOptions = out;
   }
 }
@@ -3002,7 +3008,7 @@ function enqueueRunWith(tl, files, options, outDir) {
   const entry = {
     id: uid('task'), tool: tl.id, files: list, options: opts, outDir: outDir || opts.outDir || '',
     status: 'waiting', current: 0, total: list.length, file: '', stage: '', cancelling: false,
-    createdAt: Date.now(), result: null, userOptions: sanitizeOptionsMap(opts),
+    createdAt: Date.now(), result: null, userOptions: sanitizeOptionsMap(opts, tl.id),
   };
   state.queue.push(entry);
   state.paused = false;
@@ -3254,7 +3260,7 @@ function showQueueResult(id) {
     if (state.tool.id) rememberToolDraft();
     state.tool = newEmptyToolState(q.tool);
     state.tool.files = q.files.slice();
-    state.tool.options = Object.assign(defaultsFor(tl), sanitizeOptionsMap(q.userOptions || normalizeOptions(tl, q.options || {})));
+    state.tool.options = Object.assign(defaultsFor(tl), sanitizeOptionsMap(q.userOptions || normalizeOptions(tl, q.options || {}), q.tool));
     state.tool.outDir = q.outDir || '';
     state.tool.result = q.result;
   } else {
