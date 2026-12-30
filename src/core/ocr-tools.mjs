@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createCanvas } from '@napi-rs/canvas';
 import sharp from 'sharp';
-import { Document, Packer, Paragraph, TextRun, PageBreak } from 'docx';
+import JSZip from 'jszip';
+import { Document, Packer, Paragraph, TextRun, PageBreak, Tab } from 'docx';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import ExcelJS from 'exceljs';
@@ -352,19 +353,22 @@ async function runOcrHelper(imagePath, languages) {
 // PDF 渲染 / 图片预处理
 // ---------------------------------------------------------------------------
 
-async function openPdfjs(file) {
+async function openPdfjs(file, password) {
   const bytes = await fsp.readFile(file);
+  const params = {
+    data: new Uint8Array(bytes),
+    standardFontDataUrl,
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    useSystemFonts: false,
+    disableFontFace: true,
+    verbosity: 0,
+  };
+  const provided = typeof password === 'string' && password.length > 0;
+  if (provided) params.password = password;
   let task;
   try {
-    task = pdfjsLib.getDocument({
-      data: new Uint8Array(bytes),
-      standardFontDataUrl,
-      useWorkerFetch: false,
-      isEvalSupported: false,
-      useSystemFonts: false,
-      disableFontFace: true,
-      verbosity: 0,
-    });
+    task = pdfjsLib.getDocument(params);
     const pdf = await task.promise;
     if (!pdf || pdf.numPages === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
     return { pdf, task };
@@ -372,7 +376,16 @@ async function openPdfjs(file) {
     try { if (task) await task.destroy(); } catch { /* ignore */ }
     if (err instanceof UserError) throw err;
     const msg = String((err && err.message) || err);
-    if (/password|encrypt/i.test(msg)) throw new UserError('ENCRYPTED_PDF', '该 PDF 有密码或加密保护，暂不支持处理');
+    const code = err && err.code;
+    const isPw = (err && err.name === 'PasswordException') || code === 1 || code === 2
+      || /password/i.test(msg) || /encrypt/i.test(msg);
+    if (isPw) {
+      if (code === 2 || /incorrect password|invalid password|password incorrect/i.test(msg)) {
+        throw new UserError('BAD_PASSWORD', 'PDF 密码不正确，请检查后重试');
+      }
+      if (provided) throw new UserError('BAD_PASSWORD', 'PDF 密码不正确，请检查后重试');
+      throw new UserError('ENCRYPTED_PDF', '这个 PDF 有密码保护，请输入打开密码后重试');
+    }
     throw new UserError('PDF_CORRUPT', `无法读取 PDF：${path.basename(file)}`);
   }
 }
@@ -406,7 +419,7 @@ async function preparePages(file, workDir, opts = {}) {
   const pages = [];
 
   if (isPdf(file)) {
-    const { pdf, task } = await openPdfjs(file);
+    const { pdf, task } = await openPdfjs(file, opts.password);
     try {
       const total = pdf.numPages;
       let pageList = Array.from({ length: total }, (_, i) => i + 1);
@@ -496,6 +509,7 @@ async function ocrInputFile(file, workDir, opts) {
   const prepared = await preparePages(file, workDir, {
     dpi: opts.dpi, enhance: opts.enhance, warnings,
     pages: opts.pages,
+    password: opts.password,
     skipTextPages: opts.skipTextPages === true,
     skippedTextPages,
   });
@@ -566,17 +580,22 @@ function cjkFontCandidates() {
   return list;
 }
 
-async function loadPdfLibForEdit(file) {
+async function loadPdfLibForEdit(file, password) {
   const bytes = await fsp.readFile(file);
   try {
-    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    const loadOpts = { updateMetadata: false };
+    if (typeof password === 'string') loadOpts.password = password;
+    const doc = await PDFDocument.load(bytes, loadOpts);
     if (doc.getPageCount() === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
     return doc;
   } catch (err) {
     if (err instanceof UserError) throw err;
     const msg = String((err && err.message) || err);
+    if (/Password incorrect|incorrect password/i.test(msg)) {
+      throw new UserError('BAD_PASSWORD', 'PDF 密码不正确，请检查后重试');
+    }
     if (/encrypt/i.test(msg) || (err && err.name === 'EncryptedPDFError')) {
-      throw new UserError('ENCRYPTED_PDF', '该 PDF 有密码或加密保护，暂不支持处理');
+      throw new UserError('ENCRYPTED_PDF', '这个 PDF 有密码或加密保护：无法在保留原页面的同时生成可搜索 PDF（可改用 txt / docx 输出）');
     }
     throw new UserError('PDF_CORRUPT', `无法读取 PDF：${path.basename(file)}`);
   }
@@ -587,10 +606,10 @@ async function loadPdfLibForEdit(file) {
  * pages 为 ocrInputFile 的结果页（含 lines 与归一化坐标，原点左下）。
  * 返回 {bytes, drawnLines, skippedLines, fontMode, warnings}。
  */
-async function writeSearchablePdf(sourceFile, pages, outPath) {
+async function writeSearchablePdf(sourceFile, pages, outPath, password) {
   const warnings = [];
   const sourceIsPdf = isPdf(sourceFile);
-  const doc = sourceIsPdf ? await loadPdfLibForEdit(sourceFile) : await PDFDocument.create();
+  const doc = sourceIsPdf ? await loadPdfLibForEdit(sourceFile, password) : await PDFDocument.create();
   if (!sourceIsPdf) {
     doc.setProducer('Zhijian Qingzhuan (指间轻转)');
     doc.setCreator('Zhijian Qingzhuan (指间轻转)');
@@ -749,6 +768,34 @@ function normalizeRecognizeFormat(format) {
   throw new UserError('INVALID_FORMAT', `不支持的输出格式：${format}（可选 txt / docx / pdf）`);
 }
 
+/** 把各页 lines 展平成 [{page, text, confidence, x, y, w, h}]（逐行置信度可能为 null）。 */
+function flattenOcrLines(pages) {
+  const out = [];
+  for (const pg of (pages || [])) {
+    for (const line of (pg.lines || [])) {
+      out.push({
+        page: pg.page,
+        text: line.text,
+        confidence: typeof line.confidence === 'number' && Number.isFinite(line.confidence) ? line.confidence : null,
+        x: line.x, y: line.y, w: line.w, h: line.h,
+      });
+    }
+  }
+  return out;
+}
+
+/** 是否拿到了逐行置信度；拿不到时补一条如实的 warning（整页平均置信度仍保留在 confidenceAvg）。 */
+function lineConfidenceInfo(lines, warnings) {
+  const available = (lines || []).some((l) => typeof l.confidence === 'number' && Number.isFinite(l.confidence));
+  if (lines && lines.length > 0 && !available) {
+    warnings.push({
+      code: 'NO_LINE_CONFIDENCE',
+      message: '当前系统 OCR 未提供逐行置信度，只有整页平均置信度可参考（可能为空）',
+    });
+  }
+  return available;
+}
+
 async function writeTextFile(outPath, ocrResult) {
   const text = ocrResult.text ? ocrResult.text.replace(/\n*$/, '\n') : '';
   await fsp.writeFile(outPath, text, 'utf8');
@@ -777,10 +824,128 @@ async function writeDocxFile(outPath, ocrResult) {
   return buf.length;
 }
 
+// ---------------------------------------------------------------------------
+// OCR 校对：读取/写回 OCR 输出（仅 .txt / .docx；可搜索 PDF 的文字层不支持回写）
+// ---------------------------------------------------------------------------
+
+const PROOF_UNSUPPORTED_MESSAGE = 'OCR 校对只支持 .txt 与 .docx 输出；可搜索 PDF 的文字层不支持回写，请重新生成 txt / docx 后校对';
+
+function decodeXmlText(s) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return String(s || '').replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, ent) => {
+    if (ent.charAt(0) === '#') {
+      const cp = ent.charAt(1).toLowerCase() === 'x' ? parseInt(ent.slice(2), 16) : parseInt(ent.slice(1), 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : m;
+    }
+    return Object.prototype.hasOwnProperty.call(named, ent) ? named[ent] : m;
+  });
+}
+
+/** 从 word/document.xml 提取纯文本：每个 w:p 一行，w:t 文本、w:tab → \t、w:br/w:cr → \n。 */
+function docxXmlToText(xml) {
+  const src = String(xml || '');
+  const bodyMatch = /<w:body(?:\s[^>]*)?>([\s\S]*)<\/w:body>/.exec(src);
+  const body = bodyMatch ? bodyMatch[1] : src;
+  const paraRe = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
+  const tokenRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>|<w:(?:br|cr)(?:\s[^>]*)?\/>/g;
+  const out = [];
+  let m;
+  while ((m = paraRe.exec(body))) {
+    if (/\/>\s*$/.test(m[0]) && m[1] === undefined) {
+      out.push('');
+      continue;
+    }
+    const inner = m[1] || '';
+    let text = '';
+    let tm;
+    tokenRe.lastIndex = 0;
+    while ((tm = tokenRe.exec(inner))) {
+      if (tm[1] !== undefined) text += decodeXmlText(tm[1]);
+      else if (tm[0].startsWith('<w:tab')) text += '\t';
+      else text += '\n';
+    }
+    out.push(text);
+  }
+  return out.join('\n');
+}
+
+function paragraphFromProofLine(line) {
+  const parts = String(line ?? '').split('\t');
+  const runs = [];
+  parts.forEach((part, i) => {
+    if (i > 0) runs.push(new Tab());
+    if (part) runs.push(new TextRun({ text: part, size: 22 }));
+  });
+  if (!runs.length) runs.push(new TextRun({ text: '', size: 22 }));
+  return new Paragraph({ children: runs, spacing: { after: 60 } });
+}
+
+/**
+ * 读取 OCR 输出的可校对文本。
+ * .txt：UTF-8 原文（去 BOM）；.docx：解析 word/document.xml 的段落文本。
+ * 其他格式（含可搜索 PDF）→ UserError('OCR_PROOF_UNSUPPORTED')。
+ * 返回 { ok:true, path, format:'txt'|'docx', text }
+ */
+export async function readOcrProof(file) {
+  await assertFiles([file], null, PROOF_UNSUPPORTED_MESSAGE);
+  const ext = path.extname(String(file || '')).toLowerCase();
+  if (ext === '.txt') {
+    let text = await fsp.readFile(file, 'utf8');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    return { ok: true, path: file, format: 'txt', text };
+  }
+  if (ext === '.docx') {
+    let xml;
+    try {
+      const zip = await JSZip.loadAsync(await fsp.readFile(file));
+      const part = zip.file('word/document.xml');
+      if (!part) throw new Error('missing word/document.xml');
+      xml = await part.async('string');
+    } catch {
+      throw new UserError('OCR_PROOF_UNSUPPORTED', `无法读取 Word 文件（文件可能已损坏或不是有效的 .docx）：${path.basename(file)}`);
+    }
+    return { ok: true, path: file, format: 'docx', text: docxXmlToText(xml) };
+  }
+  throw new UserError('OCR_PROOF_UNSUPPORTED', PROOF_UNSUPPORTED_MESSAGE);
+}
+
+/**
+ * 把校对后的文本写回 OCR 输出。
+ * .txt：UTF-8 覆盖写入；.docx：用 docx 生成器重建（每行一个段落，\t 写为制表符）。
+ * 其他格式（含可搜索 PDF）→ UserError('OCR_PROOF_UNSUPPORTED')；不新建、不删除文件。
+ * 返回 { ok:true, path, format:'txt'|'docx', bytes }
+ */
+export async function saveOcrProof(file, text) {
+  await assertFiles([file], null, PROOF_UNSUPPORTED_MESSAGE);
+  const ext = path.extname(String(file || '')).toLowerCase();
+  const value = String(text ?? '');
+  if (ext === '.txt') {
+    await fsp.writeFile(file, value, 'utf8');
+    const st = await fsp.stat(file);
+    return { ok: true, path: file, format: 'txt', bytes: st.size };
+  }
+  if (ext === '.docx') {
+    const lines = value.replace(/\r\n?/g, '\n').split('\n');
+    const children = lines.map(paragraphFromProofLine);
+    if (!children.length) children.push(paragraphFromProofLine(''));
+    const doc = new Document({
+      creator: 'Zhijian Qingzhuan (指间轻转)',
+      title: 'OCR 校对结果',
+      sections: [{ children }],
+    });
+    const buf = await Packer.toBuffer(doc);
+    await fsp.writeFile(file, buf);
+    return { ok: true, path: file, format: 'docx', bytes: buf.length };
+  }
+  throw new UserError('OCR_PROOF_UNSUPPORTED', PROOF_UNSUPPORTED_MESSAGE);
+}
+
 /**
  * R01 文字识别：对每份图片 / PDF 做 OCR，输出 .txt / .docx / 可搜索 PDF。
- * opts: { outDir, format: 'txt'|'docx'|'pdf'|'text', languages, dpi, onProgress }
- * 返回 { ok, items:[{input, output, ok, textPreview, pages, confidenceAvg, ...}], okCount, folder }
+ * opts: { outDir, format: 'txt'|'docx'|'pdf'|'text', languages, dpi, pages, password, onProgress }
+ * 返回 { ok, items:[{input, output, ok, text, lines:[{page,text,confidence,x,y,w,h}], confidenceAvailable,
+ *   textPreview, pages, confidenceAvg, ...}], okCount, folder }
+ * 逐行置信度：系统 OCR 提供时 confidence 为 0..1，不可得时为 null 并附 NO_LINE_CONFIDENCE warning。
  */
 export async function recognizeFiles(files, opts = {}) {
   await assertFiles(files, (f) => isImage(f) || isPdf(f), '文字识别只能处理常见图片（PNG/JPG/WebP 等）或 PDF 文件');
@@ -800,6 +965,7 @@ export async function recognizeFiles(files, opts = {}) {
         dpi: opts.dpi,
         enhance: false,
         pages: opts.pages,
+        password: opts.password,
         skipTextPages: opts.skipTextPages === true,
         onProgress: (pg) => {
           if (opts.onProgress) {
@@ -821,12 +987,17 @@ export async function recognizeFiles(files, opts = {}) {
         await writeDocxFile(output, result);
       } else {
         output = uniquePath(outDir, `${base}-ocr`, '.pdf');
-        const info = await writeSearchablePdf(file, result.pages, output);
+        const info = await writeSearchablePdf(file, result.pages, output, opts.password);
         warnings.push(...info.warnings);
       }
+      const allLines = flattenOcrLines(result.pages);
+      const confidenceAvailable = lineConfidenceInfo(allLines, warnings);
       const size = (await fsp.stat(output)).size;
       items.push({
         input: file, output, ok: true, format,
+        text: result.text,
+        lines: allLines,
+        confidenceAvailable,
         textPreview: previewText(result.text),
         pages: result.pages.length,
         skippedTextPages: result.skippedTextPages,
@@ -875,6 +1046,7 @@ export async function scanWorkflow(files, opts = {}) {
       const result = await ocrInputFile(file, workDir, {
         languages, dpi, enhance, warnings,
         pages: opts.pages,
+        password: opts.password,
         skipTextPages: opts.skipTextPages === true,
         onProgress: (pg) => {
           if (opts.onProgress) {
@@ -895,12 +1067,17 @@ export async function scanWorkflow(files, opts = {}) {
         await writeDocxFile(output, result);
       } else {
         output = uniquePath(outDir, base + '-searchable', '.pdf');
-        const info = await writeSearchablePdf(file, result.pages, output);
+        const info = await writeSearchablePdf(file, result.pages, output, opts.password);
         warnings.push(...info.warnings);
       }
+      const allLines = flattenOcrLines(result.pages);
+      const confidenceAvailable = lineConfidenceInfo(allLines, warnings);
       const size = (await fsp.stat(output)).size;
       items.push({
         input: file, output, ok: true, format: outputMode, enhanced: enhance,
+        text: result.text,
+        lines: allLines,
+        confidenceAvailable,
         textPreview: previewText(result.text),
         pages: result.pages.length,
         skippedTextPages: result.skippedTextPages,
@@ -1018,9 +1195,278 @@ export function linesToTableRows(lines) {
     .filter((r) => r.some((v) => v !== ''));
 }
 
+// ---------------------------------------------------------------------------
+// 表格/段落共用的版式分析：视觉行聚类 → 单元格拆分 → 简单表格块（Word/Excel 共用）
+// 坐标既可能是 OCR 的 0..1 归一化值，也可能是 PDF 的 pt；容差全部按行高比例计算。
+// ---------------------------------------------------------------------------
+
+const CJK_CHAR_RE = /[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+function joinTwoTexts(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const last = a.slice(-1);
+  const first = b.slice(0, 1);
+  if (CJK_CHAR_RE.test(last) || CJK_CHAR_RE.test(first) || /[，。；：、！？）》】”’]/.test(first)) return a + b;
+  return a + ' ' + b;
+}
+
+function joinItemTexts(items) {
+  let text = '';
+  let prevRight = null;
+  for (const s of items) {
+    const t = String(s.text || '').replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    const h = Math.max(0.0005, Number(s.h) || 0.02);
+    if (text && prevRight !== null) {
+      const gap = Number(s.x) - prevRight;
+      if (gap > Math.max(0.0005, h * 0.22)) {
+        const last = text.slice(-1);
+        const first = t.slice(0, 1);
+        if (!(CJK_CHAR_RE.test(last) || CJK_CHAR_RE.test(first) || /^[，。；：、！？）》】”’]/.test(first))) text += ' ';
+      }
+    }
+    text += t;
+    prevRight = Math.max(prevRight ?? -Infinity, Number(s.x) + (Number(s.width) || 0));
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** 按纵向中心（cy = 1 - (y + h/2)，随 y 增大而减小）聚类成视觉行。 */
+function groupLineRows(lines) {
+  const items = (lines || [])
+    .filter((l) => l && String(l.text ?? '').trim() !== '')
+    .map((l) => {
+      const hh = Math.max(0.0005, Number(l.h) || 0.02);
+      return { ...l, h: hh, hh, cy: 1 - ((Number(l.y) || 0) + hh / 2) };
+    });
+  items.sort((a, b) => (a.cy - b.cy) || ((Number(a.x) || 0) - (Number(b.x) || 0)));
+  const rows = [];
+  for (const it of items) {
+    const tol = Math.max(0.0005, it.hh * 0.6);
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(last.cy - it.cy) <= Math.max(tol, last.avgH * 0.6)) {
+      last.lines.push(it);
+      last.cy = last.lines.reduce((s, x) => s + x.cy, 0) / last.lines.length;
+      last.avgH = last.lines.reduce((s, x) => s + x.hh, 0) / last.lines.length;
+    } else {
+      rows.push({ cy: it.cy, avgH: it.hh, lines: [it] });
+    }
+  }
+  return rows;
+}
+
+/** 同行内的文本片段 → 单元格：先按多空格拆，再按 x 间隙合并相邻片段。 */
+function rowCellsFromItems(items, rowH, body) {
+  const parts = [];
+  for (const it of (items || [])) {
+    const raw = String(it.text ?? '').replace(/\u00a0/g, ' ').replace(/\t/g, '  ').trim();
+    if (!raw) continue;
+    const baseX = Number(it.x) || 0;
+    const baseW = Math.max(0, Number(it.width ?? it.w) || 0);
+    const baseH = Math.max(0.0005, Number(it.h) || rowH || 0.02);
+    const pieces = raw.split(/\s{2,}/).filter(Boolean);
+    if (pieces.length <= 1) {
+      parts.push({ text: raw.replace(/\s+/g, ' '), x: baseX, right: baseX + baseW, h: baseH });
+    } else {
+      const total = raw.length || 1;
+      let cursor = 0;
+      for (const piece of pieces) {
+        const idx = raw.indexOf(piece, cursor);
+        if (idx < 0) continue;
+        cursor = idx + piece.length;
+        parts.push({
+          text: piece.replace(/\s+/g, ' '),
+          x: baseX + (idx / total) * baseW,
+          right: baseX + (cursor / total) * baseW,
+          h: baseH,
+        });
+      }
+    }
+  }
+  parts.sort((a, b) => (a.x - b.x));
+  const gapTol = Math.max(body * 0.9, (rowH || body) * 0.8, 0.0005);
+  const cells = [];
+  for (const p of parts) {
+    const last = cells[cells.length - 1];
+    if (last && p.x - last.right <= gapTol) {
+      last.text = joinTwoTexts(last.text, p.text);
+      last.right = Math.max(last.right, p.right);
+    } else {
+      cells.push({ ...p });
+    }
+  }
+  return cells;
+}
+
+function clusterColumnAnchors(xs, body) {
+  const sorted = xs.slice().sort((a, b) => a - b);
+  const tol = Math.max(0.012, (body || 0.02) * 0.7);
+  const anchors = [];
+  for (const x of sorted) {
+    const last = anchors[anchors.length - 1];
+    if (last && x - last.sum / last.count <= tol) {
+      last.sum += x;
+      last.count += 1;
+    } else {
+      anchors.push({ sum: x, count: 1 });
+    }
+  }
+  return anchors.map((a) => a.sum / a.count);
+}
+
+function tableMatrixFromRows(blockRows, anchors, body) {
+  const cols = anchors.length;
+  const bounds = anchors.slice(1).map((x, i) => (x + anchors[i]) / 2);
+  const colOf = (x) => {
+    let c = 0;
+    while (c < bounds.length && x > bounds[c]) c += 1;
+    return c;
+  };
+  const matrix = [];
+  const spans = [];
+  blockRows.forEach((r, ri) => {
+    const arr = new Array(cols).fill('');
+    if (r.cells.length === 1) {
+      const c = r.cells[0];
+      const startCol = colOf(c.x);
+      const endCol = colOf(Math.max(c.x, c.right - Math.max(body * 0.1, 0.0005)));
+      const span = Math.min(Math.max(0, cols - startCol), Math.max(1, endCol - startCol + 1));
+      if (startCol < cols) arr[startCol] = c.text;
+      if (span > 1) spans.push({ row: ri, col: startCol, span });
+    } else {
+      for (const c of r.cells.slice().sort((a, b) => a.x - b.x)) {
+        const col = colOf(c.x);
+        if (col >= cols) continue;
+        arr[col] = arr[col] ? joinTwoTexts(arr[col], c.text) : c.text;
+      }
+    }
+    matrix.push(arr);
+  });
+  return { matrix, spans };
+}
+
+function findTableBlocks(rows, body) {
+  const blocks = [];
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i].cells.length < 2) { i += 1; continue; }
+    let j = i;
+    while (j < rows.length && rows[j].cells.length >= 2) j += 1;
+    let start = i;
+    let end = j;
+    const runRows = rows.slice(start, end);
+    let anchors = clusterColumnAnchors(runRows.flatMap((r) => r.cells.map((c) => c.x)), body);
+    if (anchors.length >= 2 && anchors.length <= 16) {
+      const baseGaps = [];
+      for (let k = start + 1; k < end; k += 1) baseGaps.push(rows[k].cy - rows[k - 1].cy);
+      const sortedGaps = baseGaps.filter((g) => g > 0).sort((a, b) => a - b);
+      const medianGap = sortedGaps[Math.floor(sortedGaps.length / 2)] || body;
+      const gapLimit = Math.max(medianGap * 2.2, body * 1.6);
+      const tolX = Math.max(body * 0.8, 0.012);
+      const canExtend = (row, tableRows, gap) => {
+        if (!row || row.cells.length !== 1) return false;
+        const c = row.cells[0];
+        if (!c || String(c.text).length > 40) return false;
+        if (!(gap > 0) || gap > gapLimit) return false;
+        const maxRight = Math.max(...tableRows.flatMap((r) => r.cells.map((x) => x.right)));
+        const first = anchors[0];
+        const tableW = Math.max(0.0001, maxRight - first);
+        const spanW = c.right - c.x;
+        return Math.abs(c.x - first) <= tolX && spanW >= tableW * 0.5;
+      };
+      // 相邻的单格行若像“跨列表头”（窄文本、宽度覆盖半张表、紧贴表格）→ 并入表格作为跨列单元格
+      while (start > 0 && canExtend(rows[start - 1], rows.slice(start, end), rows[start].cy - rows[start - 1].cy)) start -= 1;
+      while (end < rows.length && canExtend(rows[end], rows.slice(start, end), rows[end].cy - rows[end - 1].cy)) end += 1;
+      const blockRows = rows.slice(start, end);
+      anchors = clusterColumnAnchors(blockRows.flatMap((r) => r.cells.map((c) => c.x)), body);
+      const strongRows = blockRows.filter((r) => r.cells.length >= 2);
+      const allCells = blockRows.flatMap((r) => r.cells);
+      const avgLen = allCells.reduce((s, c) => s + c.text.length, 0) / Math.max(1, allCells.length);
+      const shortShare = allCells.filter((c) => c.text.length <= 30).length / Math.max(1, allCells.length);
+      if (strongRows.length >= 2 && anchors.length >= 2 && anchors.length <= 16
+        && shortShare >= 0.6 && avgLen <= 40) {
+        const { matrix, spans } = tableMatrixFromRows(blockRows, anchors, body);
+        blocks.push({ start, end, columns: anchors.length, matrix, spans });
+        i = end;
+        continue;
+      }
+    }
+    i = end;
+  }
+  return blocks;
+}
+
+/**
+ * 把行（PDF 文本行 pageLines 或 OCR 行；items 可省略）整理成视觉行，并找出“简单表格”块。
+ * 返回 { rows:[{cy,y,h,text,items,cells}], body, blocks:[{start,end,columns,matrix,spans}] }；
+ * blocks 的 start/end 是 rows 的下标（end 不含），matrix 为字符串二维数组，
+ * spans 为跨列单元格 [{row,col,span}]（row 相对块首行，0 起）。
+ */
+export function layoutLinesWithTables(lines) {
+  const grouped = groupLineRows(lines || []);
+  const rows = [];
+  for (const g of grouped) {
+    const sourceLines = g.lines.map((l) => {
+      const x = Number(l.x) || 0;
+      const hh = Math.max(0.0005, Number(l.h) || g.avgH || 0.02);
+      const ww = Math.max(0, Number(l.w ?? l.width) || 0);
+      const items = Array.isArray(l.items) && l.items.length
+        ? l.items.map((it) => ({
+          text: String(it.text ?? ''),
+          x: Number(it.x) || 0,
+          y: Number(it.y) || 0,
+          h: Math.max(0.0005, Number(it.h) || hh),
+          width: Number(it.width ?? it.w) || 0,
+        }))
+        : [{ text: String(l.text ?? ''), x, y: Number(l.y) || 0, h: hh, width: ww }];
+      return { line: l, items };
+    });
+    const items = sourceLines.flatMap((s) => s.items)
+      .filter((it) => it.text.trim() !== '')
+      .sort((a, b) => a.x - b.x);
+    if (!items.length) continue;
+    let text;
+    if (sourceLines.length === 1 && String(sourceLines[0].line.text ?? '').trim()) {
+      text = String(sourceLines[0].line.text).replace(/\s+/g, ' ').trim();
+    } else {
+      text = joinItemTexts(items);
+    }
+    const yAvg = g.lines.reduce((s, l) => s + (Number(l.y) || 0), 0) / Math.max(1, g.lines.length);
+    rows.push({ cy: g.cy, y: yAvg, h: g.avgH, text, items, cells: [] });
+  }
+  const hs = rows.map((r) => r.h).sort((a, b) => a - b);
+  const body = hs[Math.floor(hs.length / 2)] || 0.02;
+  for (const r of rows) r.cells = rowCellsFromItems(r.items, r.h, body);
+  const blocks = findTableBlocks(rows, body);
+  return { rows, body, blocks };
+}
+
+/** 相邻行间距明显大于中位行距 → 视为两张表（用于 Excel 多 sheet）。 */
+function splitBlockRowsByGaps(rows) {
+  if (rows.length <= 2) return [rows];
+  const gaps = [];
+  for (let i = 1; i < rows.length; i += 1) gaps.push(rows[i].cy - rows[i - 1].cy);
+  const positive = gaps.filter((g) => g > 0).sort((a, b) => a - b);
+  const median = positive[Math.floor(positive.length / 2)] || 0.05;
+  const threshold = Math.max(median * 2.2, 0.05);
+  const groups = [];
+  let cur = [rows[0]];
+  for (let i = 1; i < rows.length; i += 1) {
+    if (gaps[i - 1] > threshold) {
+      groups.push(cur);
+      cur = [rows[i]];
+    } else {
+      cur.push(rows[i]);
+    }
+  }
+  groups.push(cur);
+  return groups;
+}
+
 /**
  * R03 表格识别：图片 / PDF → Excel（.xlsx）。
- * opts: { outDir, languages, onProgress, dpi, enhance }
+ * opts: { outDir, languages, onProgress, dpi, enhance, pages, password }
  * 返回 { ok, items:[{input, output, ok, rows, columns, sheets, ...}], okCount, folder, output? }
  */
 export async function recognizeTable(file, opts = {}) {
@@ -1029,11 +1475,17 @@ export async function recognizeTable(file, opts = {}) {
   const languages = resolveOcrLanguages(opts.languages);
   await ensureOcrComponent();
   const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-table-'));
+  const checkWarning = {
+    code: 'TABLE_CHECK_REQUIRED',
+    message: '表格识别为启发式重建，可能有错列、漏字，多表头/合并单元格仅能尽力还原，请核对：原始图片或扫描件为准，请逐格核对后再使用',
+  };
   try {
     const result = await ocrInputFile(file, workDir, {
       languages,
       dpi: opts.dpi || 220,
       enhance: opts.enhance === true,
+      pages: opts.pages,
+      password: opts.password,
       onProgress: (pg) => {
         if (opts.onProgress) {
           opts.onProgress({
@@ -1043,20 +1495,34 @@ export async function recognizeTable(file, opts = {}) {
         }
       },
     });
+    const warnings = [...result.warnings, checkWarning];
 
-    const sheets = result.pages.map((p, idx) => ({
-      page: p.page,
-      name: `Sheet${idx + 1}`,
-      rows: linesToTableRows(p.lines),
-    }));
-    const totalRows = sheets.reduce((s, sh) => s + sh.rows.length, 0);
+    // 每页：版式分析 → 表格块 → 大行距处分表 → 每个表一个 sheet
+    const sheetModels = [];
+    for (const p of result.pages) {
+      const layout = layoutLinesWithTables(p.lines || []);
+      for (const block of layout.blocks) {
+        const blockRows = layout.rows.slice(block.start, block.end);
+        const groups = splitBlockRowsByGaps(blockRows);
+        let offset = 0;
+        for (const grp of groups) {
+          const matrix = block.matrix.slice(offset, offset + grp.length);
+          const spans = block.spans
+            .filter((s) => s.row >= offset && s.row < offset + grp.length)
+            .map((s) => ({ row: s.row - offset, col: s.col, span: s.span }));
+          sheetModels.push({ page: p.page, matrix, spans });
+          offset += grp.length;
+        }
+      }
+    }
+    const totalRows = sheetModels.reduce((s, sh) => s + sh.matrix.length, 0);
     if (totalRows === 0) {
       return {
-        ok: true, okCount: 0, folder: outDir,
+        ok: true, okCount: 0, folder: outDir, warnings,
         items: [{
           input: file, ok: false, code: 'OCR_EMPTY', error: '没有识别到可用于生成表格的文字',
           pages: result.pages.length, confidenceAvg: result.confidenceAvg,
-          ...(result.warnings.length ? { warnings: result.warnings } : {}),
+          warnings,
         }],
       };
     }
@@ -1065,45 +1531,60 @@ export async function recognizeTable(file, opts = {}) {
     workbook.creator = 'Zhijian Qingzhuan (指间轻转)';
     workbook.created = new Date();
     const summary = [];
-    for (const sh of sheets) {
-      const ws = workbook.addWorksheet(sh.name);
-      const maxCols = sh.rows.reduce((m, r) => Math.max(m, r.length), 0);
-      for (let r = 0; r < sh.rows.length; r += 1) {
-        for (let c = 0; c < sh.rows[r].length; c += 1) {
+    const pageTableCount = new Map();
+    for (let idx = 0; idx < sheetModels.length; idx += 1) {
+      const sh = sheetModels[idx];
+      const name = `Sheet${idx + 1}`;
+      const ws = workbook.addWorksheet(name);
+      const maxCols = sh.matrix.reduce((m, r) => Math.max(m, r.length), 0);
+      for (let r = 0; r < sh.matrix.length; r += 1) {
+        for (let c = 0; c < sh.matrix[r].length; c += 1) {
           const cell = ws.getCell(r + 1, c + 1);
-          const v = sh.rows[r][c];
+          const v = String(sh.matrix[r][c] ?? '');
           // 纯数字（含千分位/负号/小数）写成数值，便于后续计算；其他保持文本。
-          if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(v)) cell.value = Number(v.replace(/,/g, ''));
-          else if (/^-?\d+(\.\d+)?$/.test(v)) cell.value = Number(v);
+          if (v !== '' && /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(v)) cell.value = Number(v.replace(/,/g, ''));
+          else if (v !== '' && /^-?\d+(\.\d+)?$/.test(v)) cell.value = Number(v);
           else cell.value = v;
           cell.alignment = { vertical: 'top', wrapText: true };
         }
       }
+      // 合并单元格（单格行覆盖多列时）与首行加粗
+      for (const sp of sh.spans) {
+        if (sp.span > 1) {
+          try { ws.mergeCells(sp.row + 1, sp.col + 1, sp.row + 1, sp.col + sp.span); } catch { /* ignore */ }
+        }
+      }
+      for (let c = 1; c <= Math.max(1, maxCols); c += 1) {
+        const hc = ws.getCell(1, c);
+        if (hc.value !== null && hc.value !== undefined && hc.value !== '') hc.font = { bold: true };
+      }
       for (let c = 1; c <= Math.max(1, maxCols); c += 1) {
         let longest = 0;
-        for (let r = 0; r < sh.rows.length; r += 1) {
-          const v = sh.rows[r][c - 1] || '';
+        for (let r = 0; r < sh.matrix.length; r += 1) {
+          const v = sh.matrix[r][c - 1] || '';
           // 中文按 2 个字符宽度估算列宽
           const len = [...String(v)].reduce((s, ch) => s + (/[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? 2 : 1), 0);
           if (len > longest) longest = len;
         }
         ws.getColumn(c).width = Math.min(60, Math.max(8, longest + 2));
       }
-      summary.push({ page: sh.page, name: sh.name, rows: sh.rows.length, columns: maxCols });
+      const tableNo = (pageTableCount.get(sh.page) || 0) + 1;
+      pageTableCount.set(sh.page, tableNo);
+      summary.push({ page: sh.page, table: tableNo, name, rows: sh.matrix.length, columns: maxCols });
     }
     const buf = await workbook.xlsx.writeBuffer();
     const output = uniquePath(outDir, `${safeName(baseOf(file), 'table')}-table`, '.xlsx');
     await fsp.writeFile(output, Buffer.from(buf));
     const totalCols = Math.max(...summary.map((s) => s.columns));
     return {
-      ok: true, okCount: 1, folder: outDir, output,
+      ok: true, okCount: 1, folder: outDir, output, warnings,
       items: [{
         input: file, output, ok: true,
         rows: totalRows, columns: totalCols, sheets: summary,
         pages: result.pages.length,
         confidenceAvg: result.confidenceAvg,
         size: buf.byteLength || buf.length,
-        ...(result.warnings.length ? { warnings: result.warnings } : {}),
+        warnings,
       }],
     };
   } finally {
@@ -1117,7 +1598,7 @@ export async function recognizeTable(file, opts = {}) {
 
 /**
  * 对单份图片或 PDF 做 OCR。
- * opts: { languages, dpi, onProgress }
+ * opts: { languages, dpi, pages, password, onProgress }
  * 返回 { ok: true, pages: [{ page, text, lines:[{text,confidence,x,y,w,h}], confidenceAvg, width, height }], text, confidenceAvg }
  * 坐标：x/y/w/h 为 0..1 归一化值，原点【左下角】；PDF 页为渲染时显示方向（已应用 /Rotate）的归一化坐标。
  */
@@ -1131,6 +1612,8 @@ export async function ocrImageToResult(file, opts = {}) {
       languages,
       dpi: opts.dpi,
       enhance: false,
+      pages: opts.pages,
+      password: opts.password,
       onProgress: (pg) => {
         if (opts.onProgress) {
           opts.onProgress({

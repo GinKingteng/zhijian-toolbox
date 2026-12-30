@@ -7,9 +7,13 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createCanvas } from '@napi-rs/canvas';
-import { Document, Packer, Paragraph, TextRun, ImageRun, PageBreak } from 'docx';
+import {
+  Document, Packer, Paragraph, TextRun, ImageRun, PageBreak,
+  Table, TableRow, TableCell, WidthType, BorderStyle,
+} from 'docx';
 import { UserError } from './errors.mjs';
 import { assertFiles, baseOf, ensureDir, isPdf, safeName, uniquePath } from './files.mjs';
+import { layoutLinesWithTables, ocrImageToResult } from './ocr-tools.mjs';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
 
@@ -19,14 +23,17 @@ try {
   standardFontDataUrl = path.join(path.dirname(pkgFile), 'standard_fonts') + path.sep;
 } catch { standardFontDataUrl = ''; }
 
-async function openPdfjs(file) {
+async function openPdfjs(file, password) {
   const bytes = await fsp.readFile(file);
+  const params = {
+    data: new Uint8Array(bytes), standardFontDataUrl, useWorkerFetch: false,
+    isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: 0,
+  };
+  const provided = typeof password === 'string' && password.length > 0;
+  if (provided) params.password = password;
   let task;
   try {
-    task = pdfjsLib.getDocument({
-      data: new Uint8Array(bytes), standardFontDataUrl, useWorkerFetch: false,
-      isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: 0,
-    });
+    task = pdfjsLib.getDocument(params);
     const pdf = await task.promise;
     if (!pdf || pdf.numPages === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
     return { pdf, task };
@@ -34,7 +41,14 @@ async function openPdfjs(file) {
     try { if (task) await task.destroy(); } catch {}
     if (err instanceof UserError) throw err;
     const msg = String((err && err.message) || err);
-    if (/password|encrypt/i.test(msg)) throw new UserError('ENCRYPTED_PDF', '该 PDF 有密码或加密保护，暂不支持处理');
+    const code = err && err.code;
+    if ((err && err.name === 'PasswordException') || code === 1 || code === 2 || /password|encrypt/i.test(msg)) {
+      if (code === 2 || /incorrect password|invalid password/i.test(msg)) {
+        throw new UserError('BAD_PASSWORD', 'PDF 密码不正确，请检查后重试');
+      }
+      if (provided) throw new UserError('BAD_PASSWORD', 'PDF 密码不正确，请检查后重试');
+      throw new UserError('ENCRYPTED_PDF', '这个 PDF 有密码保护，请输入打开密码后重试');
+    }
     throw new UserError('PDF_CORRUPT', `无法读取 PDF：${path.basename(file)}`);
   }
 }
@@ -126,22 +140,269 @@ function linesToParagraphs(lines, body) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// editable 模式增强：内嵌图片提取、简单表格 → Word 表格、扫描页 OCR 回填
+// ---------------------------------------------------------------------------
+
+function waitForPdfObject(page, id, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      if (page.objs && typeof page.objs.has === 'function' && page.objs.has(id)) {
+        try {
+          const v = page.objs.get(id);
+          clearTimeout(timer);
+          if (v) return finish(v);
+        } catch { /* 继续走回调 */ }
+      }
+      if (page.objs && typeof page.objs.get === 'function') {
+        try {
+          const maybe = page.objs.get(id, (obj) => {
+            clearTimeout(timer);
+            finish(obj || null);
+          });
+          if (maybe) {
+            clearTimeout(timer);
+            finish(maybe);
+          }
+        } catch {
+          clearTimeout(timer);
+          finish(null);
+        }
+      } else {
+        clearTimeout(timer);
+        finish(null);
+      }
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
+function imageObjToPng(obj) {
+  const { width, height, kind } = obj || {};
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) throw new Error('图片对象缺少有效尺寸');
+  if (w * h > 40_000_000) throw new Error('图片尺寸过大');
+  let data = obj.data;
+  if (!data && obj.bitmap) {
+    const canvas = createCanvas(w, h);
+    canvas.getContext('2d').drawImage(obj.bitmap, 0, 0);
+    return { png: canvas.toBuffer('image/png'), width: w, height: h };
+  }
+  if (!data || typeof data.length !== 'number') throw new Error('图片对象缺少像素数据');
+  const canvas = createCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  const imgData = ctx.createImageData(w, h);
+  const out = imgData.data;
+  if (kind === 3) {
+    // RGBA_32BPP
+    const n = Math.min(out.length, data.length);
+    for (let i = 0; i < n; i += 1) out[i] = data[i];
+  } else if (kind === 2) {
+    // RGB_24BPP
+    const n = w * h;
+    for (let i = 0, j = 0; i < n; i += 1, j += 3) {
+      out[i * 4] = data[j];
+      out[i * 4 + 1] = data[j + 1];
+      out[i * 4 + 2] = data[j + 2];
+      out[i * 4 + 3] = 255;
+    }
+  } else if (kind === 1) {
+    // GRAYSCALE_1BPP：1=白，0=黑
+    const rowBytes = (w + 7) >> 3;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const bit = (data[y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1;
+        const v = bit ? 255 : 0;
+        const o = (y * w + x) * 4;
+        out[o] = v;
+        out[o + 1] = v;
+        out[o + 2] = v;
+        out[o + 3] = 255;
+      }
+    }
+  } else {
+    throw new Error(`不支持的图片像素格式 kind=${kind}`);
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return { png: canvas.toBuffer('image/png'), width: w, height: h };
+}
+
+async function extractPageImages(page) {
+  const images = [];
+  let failed = 0;
+  try {
+    const ops = await page.getOperatorList();
+    const fn = ops.fnArray || [];
+    const args = ops.argsArray || [];
+    const OPS = pdfjsLib.OPS;
+    const jobs = [];
+    const seen = new Set();
+    for (let i = 0; i < fn.length; i += 1) {
+      const op = fn[i];
+      const a = args[i] || [];
+      if (op === OPS.paintImageXObject || op === OPS.paintImageXObjectRepeat) {
+        const id = a[0];
+        if (typeof id !== 'string' || seen.has(id)) continue;
+        seen.add(id);
+        jobs.push({ source: 'xobject', id });
+      } else if (op === OPS.paintInlineImageXObject) {
+        jobs.push({ source: 'inline', obj: a[0] });
+      }
+    }
+    for (const job of jobs) {
+      try {
+        let obj = job.obj;
+        if (job.source === 'xobject') obj = await waitForPdfObject(page, job.id, 5000);
+        if (!obj) { failed += 1; continue; }
+        const { png, width, height } = imageObjToPng(obj);
+        images.push({ png, width, height });
+      } catch { failed += 1; /* 单张提取失败，调用方按数量汇报 */ }
+    }
+  } catch { /* operator list 失败则视为无内嵌图 */ }
+  return { images, failed };
+}
+
+function imageParagraphFromPng(png, widthPx, heightPx) {
+  return new Paragraph({
+    children: [new ImageRun({
+      type: 'png', data: png,
+      transformation: { width: Math.max(1, Math.round(widthPx)), height: Math.max(1, Math.round(heightPx)) },
+    })],
+  });
+}
+
+function wholePageImageParagraph(png, baseVp) {
+  const wPx = Math.min(600, Math.max(120, Math.round(baseVp.width * 96 / 72)));
+  const hPx = Math.round(wPx * (baseVp.height / Math.max(1, baseVp.width)));
+  return imageParagraphFromPng(png, wPx, Math.min(800, hPx));
+}
+
+function embeddedImageParagraph(img, baseVp) {
+  const maxW = Math.max(120, baseVp.width * 96 / 72);
+  const wPx = Math.min(img.width, maxW, 900);
+  const hPx = Math.max(1, Math.round(wPx * img.height / Math.max(1, img.width)));
+  return imageParagraphFromPng(img.png, wPx, hPx);
+}
+
+function wordTableFromMatrix(matrix, spans) {
+  const cols = matrix.reduce((m, r) => Math.max(m, r.length), 0);
+  const spanAt = new Map((spans || []).map((s) => [`${s.row}:${s.col}`, s.span]));
+  const border = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
+  const rows = matrix.map((cells, ri) => {
+    const rowCells = [];
+    for (let ci = 0; ci < cols; ci += 1) {
+      const span = spanAt.get(`${ri}:${ci}`) || 1;
+      const text = String(cells[ci] ?? '');
+      rowCells.push(new TableCell({
+        ...(span > 1 ? { columnSpan: span } : {}),
+        children: [new Paragraph({ children: [new TextRun({ text, size: 22 })] })],
+      }));
+      ci += span - 1;
+    }
+    return new TableRow({ children: rowCells });
+  });
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: border, bottom: border, left: border, right: border,
+      insideHorizontal: border, insideVertical: border,
+    },
+    rows,
+  });
+}
+
+/** 行 → Word 元素：连续的多列表格行生成 Word 表格，其余行生成段落。 */
+function docxChildrenFromLines(lines) {
+  const { rows, body, blocks } = layoutLinesWithTables(lines || []);
+  const children = [];
+  let normal = [];
+  let tables = 0;
+  const flush = () => {
+    if (!normal.length) return;
+    const paras = linesToParagraphs(normal, body || 12);
+    for (const para of paras) children.push(para);
+    normal = [];
+  };
+  const blockAt = new Map(blocks.map((b) => [b.start, b]));
+  for (let i = 0; i < rows.length; i += 1) {
+    const block = blockAt.get(i);
+    if (block) {
+      flush();
+      children.push(wordTableFromMatrix(block.matrix, block.spans));
+      tables += 1;
+      i = block.end - 1;
+      continue;
+    }
+    normal.push(rows[i]);
+  }
+  flush();
+  const chars = rows.map((r) => r.text).join('').replace(/\s+/g, '').length;
+  return { children, tables, chars };
+}
+
+/** 把 OCR 的归一化行（原点左下）换算成 PDF 页 pt 坐标的文本行（供 layoutLinesWithTables）。 */
+function ocrLinesToPdfLines(ocrLines, pageW, pageH) {
+  const out = [];
+  for (const l of (ocrLines || [])) {
+    const text = String((l && l.text) || '').replace(/\r/g, '').trim();
+    if (!text) continue;
+    out.push({
+      text,
+      x: Math.max(0, (Number(l.x) || 0) * pageW),
+      y: Math.max(0, (Number(l.y) || 0) * pageH),
+      w: Math.max(1, (Number(l.w) || 0.02) * pageW),
+      h: Math.max(1, (Number(l.h) || 0.02) * pageH),
+    });
+  }
+  return out;
+}
+
+async function renderPdfPagePng(page, baseVp, maxDim = 2200) {
+  let scale = 1.5;
+  const biggest = Math.max(baseVp.width, baseVp.height);
+  if (biggest * scale > maxDim) scale = maxDim / Math.max(1, biggest);
+  const vp = page.getViewport({ scale });
+  const canvas = createCanvas(Math.max(1, Math.ceil(vp.width)), Math.max(1, Math.ceil(vp.height)));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
+  return canvas.toBuffer('image/png');
+}
+
 /**
  * PDF → Word（.docx）。
  * mode=layout（默认）：逐页高清渲染为图片，按原 PDF 页面尺寸零边距放入 Word，
  *   完整保留表格、段落、标题、图片、分栏和图表版式；页面文字不可编辑，不做 OCR。
- * mode=editable：提取文字重建段落与标题，文字可编辑；复杂版式（表格、分栏、图片）可能丢失。
+ * mode=editable：有文字层的页重建可编辑文字（标题/段落 + 简单表格 → Word 表格）并嵌入页内图片；
+ *   无文字层的扫描页走系统 OCR 回填文字（kind=ocr），OCR 不可用时降级为图片页并记 note；
+ *   返回 pageDetails/items 逐页说明 {page, kind, chars, images, tables}（pages 仍是总页数）。
  */
 export async function pdfToWord(file, opts = {}) {
   await assertFiles([file], isPdf, 'PDF 转 Word 只能处理 .pdf 文件');
   const outDir = ensureDir(String(opts.outDir || ''));
   const base = safeName(baseOf(file), 'document');
   const mode = opts.mode === 'editable' ? 'editable' : 'layout';
-  const { pdf, task } = await openPdfjs(file);
+  const { pdf, task } = await openPdfjs(file, opts.password);
   const warnings = [];
   const children = [];
   const sections = [];
+  const pageDetails = [];
+  const notes = [];
   let imagePages = 0; let textPages = 0;
+  let ocrPages = 0;
+  let ocrState = 'unknown'; // unknown | available | unavailable（组件缺失后不再逐页重试）
+  let ocrUnavailableMessage = '';
   try {
     const total = pdf.numPages;
     for (let p = 1; p <= total; p += 1) {
@@ -175,6 +436,7 @@ export async function pdfToWord(file, opts = {}) {
             children: [new ImageRun({ type: 'png', data: png, transformation: { width: Math.round(imgW * 100) / 100, height: Math.round(imgH * 100) / 100 } })],
           })],
         });
+        pageDetails.push({ page: p, kind: 'image', chars: 0, images: 1, tables: 0 });
         imagePages += 1;
         continue;
       }
@@ -182,37 +444,94 @@ export async function pdfToWord(file, opts = {}) {
       const lines = pageLines(tc);
       if (p > 1) children.push(new Paragraph({ children: [new PageBreak()] }));
       if (!lines.length) {
-        imagePages += 1;
-        let scale = 1.5;
-        if (Math.max(baseVp.width, baseVp.height) * scale > 2200) scale = 2200 / Math.max(baseVp.width, baseVp.height);
-        const vp = page.getViewport({ scale });
-        const canvas = createCanvas(Math.max(1, Math.ceil(vp.width)), Math.max(1, Math.ceil(vp.height)));
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
-        const png = canvas.toBuffer('image/png');
-        const wPx = Math.min(600, Math.max(120, Math.round(baseVp.width * 96 / 72)));
-        const hPx = Math.round(wPx * (baseVp.height / baseVp.width));
-        children.push(new Paragraph({ children: [new ImageRun({ type: 'png', data: png, transformation: { width: wPx, height: Math.min(800, hPx) } })] }));
-        warnings.push({ code: 'IMAGE_ONLY_PAGE', page: p });
+        // 扫描页（无文字层）：先走系统 OCR 回填文字，再保留整页扫描图
+        let ocrPage = null;
+        let ocrText = '';
+        if (ocrState !== 'unavailable') {
+          try {
+            const ocrRes = await ocrImageToResult(file, {
+              pages: String(p), password: opts.password, dpi: 200, languages: opts.languages,
+            });
+            ocrPage = ocrRes.pages && ocrRes.pages[0] ? ocrRes.pages[0] : null;
+            ocrText = ocrPage ? String(ocrPage.text || '') : '';
+            ocrState = 'available';
+          } catch (err) {
+            if (err instanceof UserError && err.code === 'COMPONENT_MISSING') {
+              ocrState = 'unavailable';
+              ocrUnavailableMessage = String(err.message || '');
+            } else {
+              warnings.push({
+                code: 'OCR_FAILED', page: p,
+                message: `第 ${p} 页 OCR 识别失败：${String((err && err.message) || err).slice(0, 200)}`,
+              });
+            }
+          }
+        }
+        const png = await renderPdfPagePng(page, baseVp);
+        if (ocrText.trim() && ocrPage) {
+          const ocrLines = ocrLinesToPdfLines(ocrPage.lines, baseVp.width, baseVp.height);
+          const built = docxChildrenFromLines(ocrLines);
+          for (const c of built.children) children.push(c);
+          children.push(wholePageImageParagraph(png, baseVp));
+          ocrPages += 1;
+          pageDetails.push({ page: p, kind: 'ocr', chars: built.chars, images: 1, tables: built.tables });
+          notes.push(`第 ${p} 页：系统 OCR 识别页（回填文字 ${built.chars} 字、表格 ${built.tables} 个，请核对识别结果），保留扫描图片`);
+        } else {
+          children.push(wholePageImageParagraph(png, baseVp));
+          imagePages += 1;
+          let reason = 'OCR 识别失败，未回填文字';
+          if (ocrState === 'unavailable') {
+            reason = '系统 OCR 组件不可用，无法回填文字';
+            warnings.push({
+              code: 'OCR_UNAVAILABLE', page: p,
+              message: `第 ${p} 页没有文字层，系统 OCR 不可用${ocrUnavailableMessage ? '（' + ocrUnavailableMessage.slice(0, 120) + '）' : ''}，已按图片页保留`,
+            });
+          } else if (ocrPage) {
+            reason = 'OCR 未识别出文字';
+            warnings.push({
+              code: 'OCR_EMPTY', page: p,
+              message: `第 ${p} 页没有文字层，OCR 未识别出文字，已按图片页保留`,
+            });
+          }
+          warnings.push({ code: 'IMAGE_ONLY_PAGE', page: p, message: `第 ${p} 页没有可编辑文字，已按图片页保留` });
+          pageDetails.push({ page: p, kind: 'image', chars: 0, images: 1, tables: 0 });
+          notes.push(`第 ${p} 页：图片页（${reason}），文字不可编辑`);
+        }
         continue;
       }
+      // 有文字层的页：可编辑文字（标题/段落 + 简单表格）+ 保留内嵌图片
       textPages += 1;
-      const fonts = lines.map((l) => l.h).sort((a, b) => a - b);
-      const body = fonts[Math.floor(fonts.length / 2)] || 12;
-      const paras = linesToParagraphs(lines, body, baseVp.width);
-      for (const para of paras) children.push(para);
-      try {
-        const ops = await page.getOperatorList();
-        const imgOps = ops.fnArray.filter((fn) => fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintJpegXObject || fn === pdfjsLib.OPS.paintInlineImageXObject).length;
-        if (imgOps > 0 && lines.length) warnings.push({ code: 'IMAGES_SKIPPED', page: p, count: imgOps });
-      } catch {}
+      const built = docxChildrenFromLines(lines);
+      for (const c of built.children) children.push(c);
+      let images = 0;
+      let failed = 0;
+      const extracted = await extractPageImages(page);
+      const pics = extracted.images;
+      failed += extracted.failed;
+      for (const pic of pics) {
+        try {
+          children.push(embeddedImageParagraph(pic, baseVp));
+          images += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (failed > 0) {
+        warnings.push({
+          code: 'IMAGES_EXTRACT_FAILED', page: p, count: failed,
+          message: `第 ${p} 页有 ${failed} 张内嵌图片未能嵌入 Word`,
+        });
+      }
+      pageDetails.push({ page: p, kind: 'editable', chars: built.chars, images, tables: built.tables });
+      notes.push(`第 ${p} 页：可编辑文字页，${built.chars} 字，表格 ${built.tables} 个，保留图片 ${images} 张`);
     }
     let doc;
     if (mode === 'layout') {
       doc = new Document({ sections: sections.length ? sections : [{}] });
+      notes.push(`共 ${total} 页均按原版式以图片保留（文字不可编辑）`);
     } else {
       doc = new Document({ sections: [{ children: children.length ? children : [new Paragraph({ text: '' })] }] });
+      notes.unshift(`共 ${total} 页：可编辑文字页 ${textPages} 页、OCR 识别页 ${ocrPages} 页、图片页 ${imagePages} 页`);
     }
     const buf = await Packer.toBuffer(doc);
     const out = uniquePath(outDir, base, '.docx');
@@ -221,6 +540,8 @@ export async function pdfToWord(file, opts = {}) {
       ok: true, output: out, pages: total, mode,
       textPages: mode === 'layout' ? 0 : textPages,
       imagePages: mode === 'layout' ? total : imagePages,
+      ocrPages: mode === 'layout' ? 0 : ocrPages,
+      pageDetails, items: pageDetails, notes,
       size: buf.length, warnings, outputType: 'docx',
     };
   } finally {
