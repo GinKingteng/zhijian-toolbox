@@ -225,7 +225,7 @@ export function detectComponents() {
     const missing = want.filter(([k]) => !(fmts[k] && fmts[k].input && (fmts[k].input.buffer || fmts[k].input.file))).map(([, label]) => label);
     const heifAlias = fmts.heif && fmts.heif.output && Array.isArray(fmts.heif.output.alias) ? fmts.heif.output.alias : [];
     if (!missing.includes('HEIF/AVIF') && !heifAlias.includes('avif')) missing.push('AVIF');
-    if (missing.length === 0) c4 = { status: 'ready', detail: '内置 sharp 支持 HEIF / AVIF / TIFF / GIF，已随应用提供' };
+    if (missing.length === 0) c4 = { status: 'ready', detail: '内置 sharp 支持 AVIF / TIFF / GIF，已随应用提供（HEIC 未内置）' };
     else c4 = { status: 'missing', detail: '当前客户端缺少可用的图片扩展格式，请重新安装应用' };
   } catch {}
   list.push({ id: 'C4', name: '图片格式扩展', status: c4.status, installable: false, detail: c4.detail });
