@@ -26,7 +26,7 @@ import fontkit from '@pdf-lib/fontkit';
 import ExcelJS from 'exceljs';
 import { UserError } from './errors.mjs';
 import {
-  assertFiles, baseOf, ensureDir, isImage, isPdf, safeName, uniquePath,
+  assertFiles, baseOf, ensureDir, isImage, isPdf, parseRanges, safeName, uniquePath,
 } from './files.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -384,6 +384,17 @@ function enhanceSharp(input) {
   return p.png({ compressionLevel: 6 });
 }
 
+async function pdfPageHasText(pdf, pn) {
+  const page = await pdf.getPage(pn);
+  try {
+    const tc = await page.getTextContent();
+    const text = (tc.items || []).map((it) => (typeof it.str === 'string' ? it.str : '')).join('');
+    return text.replace(/\s+/g, '').length > 0;
+  } finally {
+    try { page.cleanup(); } catch { /* ignore */ }
+  }
+}
+
 /**
  * 把输入（图片或 PDF）准备成待识别的 PNG 页。
  * 返回页元数据：{page, imagePath, width, height, sourceKind}。
@@ -397,7 +408,29 @@ async function preparePages(file, workDir, opts = {}) {
   if (isPdf(file)) {
     const { pdf, task } = await openPdfjs(file);
     try {
-      for (let pn = 1; pn <= pdf.numPages; pn += 1) {
+      const total = pdf.numPages;
+      let pageList = Array.from({ length: total }, (_, i) => i + 1);
+      // pages：页码范围（如 "2-3" / "1,3-4"）；留空/未给 = 全部页。仅 PDF 生效。
+      if (opts.pages !== undefined && opts.pages !== null && String(opts.pages).trim() !== '') {
+        pageList = [];
+        for (const [a, b] of parseRanges(opts.pages, total)) {
+          for (let p = a; p <= b; p += 1) if (!pageList.includes(p)) pageList.push(p);
+        }
+      }
+      // skipTextPages：先用 pdfjs 判断页面已有文字层（去空白后非空），有则该页不参与 OCR，并记入 skippedTextPages。
+      if (opts.skipTextPages) {
+        const kept = [];
+        for (const pn of pageList) {
+          if (await pdfPageHasText(pdf, pn)) {
+            if (Array.isArray(opts.skippedTextPages)) opts.skippedTextPages.push(pn);
+          } else {
+            kept.push(pn);
+          }
+        }
+        pageList = kept;
+      }
+      for (let pi = 0; pi < pageList.length; pi += 1) {
+        const pn = pageList[pi];
         const page = await pdf.getPage(pn);
         const base = page.getViewport({ scale: 1 });
         let scale = requestedDpi / 72;
@@ -459,8 +492,12 @@ async function preparePages(file, workDir, opts = {}) {
 
 async function ocrInputFile(file, workDir, opts) {
   const warnings = opts.warnings || [];
+  const skippedTextPages = [];
   const prepared = await preparePages(file, workDir, {
     dpi: opts.dpi, enhance: opts.enhance, warnings,
+    pages: opts.pages,
+    skipTextPages: opts.skipTextPages === true,
+    skippedTextPages,
   });
   const pages = [];
   for (let i = 0; i < prepared.length; i += 1) {
@@ -478,7 +515,17 @@ async function ocrInputFile(file, workDir, opts) {
     });
   }
   const text = pages.map((p) => p.text).filter((t) => t !== '').join('\n\n');
-  return { pages, text, confidenceAvg: avgOf(pages.map((p) => p.confidenceAvg)), warnings };
+  if (prepared.length === 0 && skippedTextPages.length > 0) {
+    warnings.push({
+      code: 'ALL_PAGES_SKIPPED',
+      pages: skippedTextPages.slice(),
+      message: `所有待处理页面都已有文字层，已跳过文字识别（共 ${skippedTextPages.length} 页）`,
+    });
+  }
+  return {
+    pages, text, confidenceAvg: avgOf(pages.map((p) => p.confidenceAvg)), warnings,
+    skippedTextPages,
+  };
 }
 
 function previewText(text, max = 180) {
@@ -548,9 +595,6 @@ async function writeSearchablePdf(sourceFile, pages, outPath) {
     doc.setProducer('Zhijian Qingzhuan (指间轻转)');
     doc.setCreator('Zhijian Qingzhuan (指间轻转)');
   }
-  if (sourceIsPdf && doc.getPageCount() !== pages.length) {
-    throw new UserError('PDF_CORRUPT', `PDF 页数不一致，无法为 ${path.basename(sourceFile)} 添加文字层`);
-  }
 
   doc.registerFontkit(fontkit);
   const helvetica = await doc.embedFont(StandardFonts.Helvetica);
@@ -585,7 +629,10 @@ async function writeSearchablePdf(sourceFile, pages, outPath) {
     const src = pages[i];
     let page;
     if (sourceIsPdf) {
-      page = doc.getPage(i);
+      // 识别页可能只是原 PDF 的子集（页码范围/跳过已有文字层页）：按原始页码把文字层叠加到对应页，
+      // 未识别的页保留原样。缺 page 字段时退回按顺序映射。
+      const pn = Number.isInteger(src.page) && src.page >= 1 && src.page <= doc.getPageCount() ? src.page : i + 1;
+      page = doc.getPage(pn - 1);
     } else {
       // 图片输入：新建页面，图片铺满整页（150 DPI → pt）。
       const pw = Math.max(72, src.width * 72 / IMAGE_PDF_DPI);
@@ -752,6 +799,8 @@ export async function recognizeFiles(files, opts = {}) {
         languages,
         dpi: opts.dpi,
         enhance: false,
+        pages: opts.pages,
+        skipTextPages: opts.skipTextPages === true,
         onProgress: (pg) => {
           if (opts.onProgress) {
             opts.onProgress({
@@ -780,6 +829,7 @@ export async function recognizeFiles(files, opts = {}) {
         input: file, output, ok: true, format,
         textPreview: previewText(result.text),
         pages: result.pages.length,
+        skippedTextPages: result.skippedTextPages,
         confidenceAvg: result.confidenceAvg,
         size,
         ...(warnings.length ? { warnings } : {}),
@@ -824,6 +874,8 @@ export async function scanWorkflow(files, opts = {}) {
       const warnings = [];
       const result = await ocrInputFile(file, workDir, {
         languages, dpi, enhance, warnings,
+        pages: opts.pages,
+        skipTextPages: opts.skipTextPages === true,
         onProgress: (pg) => {
           if (opts.onProgress) {
             opts.onProgress({
@@ -851,6 +903,7 @@ export async function scanWorkflow(files, opts = {}) {
         input: file, output, ok: true, format: outputMode, enhanced: enhance,
         textPreview: previewText(result.text),
         pages: result.pages.length,
+        skippedTextPages: result.skippedTextPages,
         confidenceAvg: result.confidenceAvg,
         size,
         ...(warnings.length ? { warnings } : {}),

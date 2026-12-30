@@ -16,6 +16,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import sharp from 'sharp';
 import { UserError } from './errors.mjs';
+import { compressOffice } from './doc-tools.mjs';
 import {
   assertFiles, baseOf, ensureDir, parseRanges, safeName, uniquePath,
 } from './files.mjs';
@@ -184,15 +185,33 @@ const LEGACY_TARGET_FILTERS = {
   pdf: 'pdf',
 };
 
+const LEGACY_SAME_TARGET = {
+  '.doc': 'docx', '.docx': 'docx',
+  '.xls': 'xlsx', '.xlsx': 'xlsx',
+  '.ppt': 'pptx', '.pptx': 'pptx',
+};
+
+/**
+ * 解析旧版 Office 转换的目标格式：显式 docx/xlsx/pptx/pdf 原样返回；
+ * 'same'（目录默认「同类型新版格式」）/空 按源文件扩展名选择同类型新版格式（.doc→docx、.xls→xlsx、.ppt→pptx）。
+ * 不认识的目标/扩展名返回 ''。
+ */
+export function legacyTargetFor(file, target) {
+  const t = String(target || 'same').toLowerCase();
+  if (LEGACY_TARGET_FILTERS[t]) return t;
+  if (t !== 'same' && t !== 'new') return '';
+  return LEGACY_SAME_TARGET[path.extname(String(file || '')).toLowerCase()] || '';
+}
+
 /**
  * O05：旧版 Office（.doc/.xls/.ppt，也接受已为现代格式的文件）转换为 docx / xlsx / pptx / pdf。
- * opts: { outDir, target: 'docx'|'xlsx'|'pptx'|'pdf', timeoutMs?, onProgress? }
- * 返回 { ok:true, items:[{input, output, ok, target, size} | 失败项], okCount, folder, target }
+ * opts: { outDir, target: 'same'|'docx'|'xlsx'|'pptx'|'pdf'（缺省 same = 同类型新版格式）, timeoutMs?, onProgress? }
+ * 返回 { ok:true, items:[{input, output, ok, target(实际目标), size} | 失败项], okCount, folder, target(请求值) }
  */
 export async function legacyOfficeConvert(files, opts = {}) {
-  const target = String(opts.target || '').toLowerCase();
-  if (!LEGACY_TARGET_FILTERS[target]) {
-    throw new UserError('INVALID_TARGET', `不支持的目标格式：${opts.target || '(空)'}（可选 docx / xlsx / pptx / pdf）`);
+  const requested = String(opts.target || 'same').toLowerCase();
+  if (requested !== 'same' && requested !== 'new' && !LEGACY_TARGET_FILTERS[requested]) {
+    throw new UserError('INVALID_TARGET', `不支持的目标格式：${opts.target}（可选 same / docx / xlsx / pptx / pdf）`);
   }
   await assertFiles(
     files,
@@ -207,6 +226,10 @@ export async function legacyOfficeConvert(files, opts = {}) {
     const file = files[i];
     if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: path.basename(file), stage: 'office-convert' });
     try {
+      const target = legacyTargetFor(file, requested);
+      if (!target) {
+        throw new UserError('INVALID_TARGET', `无法根据文件类型确定新版格式：${path.basename(file)}`);
+      }
       const r = await convertWithLibreOffice(bin, file, {
         convertTo: LEGACY_TARGET_FILTERS[target], outDir, expectedExt: target, timeoutMs,
       });
@@ -217,7 +240,7 @@ export async function legacyOfficeConvert(files, opts = {}) {
     }
   }
   const okCount = items.filter((x) => x.ok).length;
-  return { ok: true, items, okCount, folder: outDir, target };
+  return { ok: true, items, okCount, folder: outDir, target: requested };
 }
 
 // ---------------------------------------------------------------------------
@@ -553,6 +576,12 @@ export async function compressOfficeMedia(files, opts = {}) {
       const finalBytes = improved ? outBytes : bytes;
       const out = uniquePath(outDir, safeName(`${baseOf(file)}-media`, 'file'), `.${kind}`);
       await fsp.writeFile(out, finalBytes);
+      // 无收益（整体体积未变小）时给出人类可读的原因；note 保留既有 code 供程序判断。
+      const noGainReason = improved ? undefined : (mediaNames.length === 0
+        ? '包内没有可压缩的内嵌图片（jpg/png/webp）'
+        : (replaced === 0
+          ? '内嵌图片本身已足够紧凑（或格式不支持），没有可替换的图片'
+          : '虽已替换部分图片，但重新打包后整体体积未变小，已输出原文件副本'));
       items.push({
         input: file, ok: true, output: out,
         originalBytes: beforeBytes, newBytes: finalBytes.length,
@@ -560,6 +589,7 @@ export async function compressOfficeMedia(files, opts = {}) {
         imagesReplaced: replaced, imagesSkipped: skipped, imagesTotal: mediaNames.length,
         preset: presetName, quality, maxDim,
         note: improved ? undefined : 'mediaNoGainOrAlreadyTight',
+        ...(noGainReason ? { reason: noGainReason } : {}),
       });
     } catch (err) {
       const u = err instanceof UserError ? err : new UserError('OFFICE_CORRUPT', String((err && err.message) || err));
@@ -568,4 +598,30 @@ export async function compressOfficeMedia(files, opts = {}) {
   }
   const okCount = items.filter((x) => x.ok).length;
   return { ok: true, items, okCount, folder: outDir, kind, preset: presetName };
+}
+
+/**
+ * O01–O03 Office 压缩统一入口（D9/P0-7）。
+ * mode 'repack'（默认）：仅无损重打包（doc-tools.compressOffice，逐条 SHA-256 校验，不变大则输出原文件副本）。
+ * mode 'images'：连内嵌图片一起压缩（compressOfficeMedia：重编码/缩小 media 图片，保留 ZIP 复核与
+ * 「体积不更大」兜底，输出另存不覆盖源文件）。
+ * 返回项沿用 compressOffice / compressOfficeMedia 字段，并在顶层附带 mode。
+ * 无收益时 item.note 给出既有 code，item.reason 给人类可读原因。
+ */
+export async function compressOfficeWithMode(files, opts = {}) {
+  const kind = OFFICE_MEDIA[opts.kind] ? opts.kind : 'docx';
+  const mode = opts.mode === 'images' ? 'images' : 'repack';
+  if (mode === 'images') {
+    const r = await compressOfficeMedia(files, { ...opts, kind });
+    return { ...r, mode };
+  }
+  const r = await compressOffice(files, { ...opts, kind });
+  const items = (Array.isArray(r.items) ? r.items : []).map((it) => {
+    if (!it || !it.ok || it.reason) return it;
+    if (it.note === 'officeAlreadyTight') {
+      return { ...it, reason: '重新打包后体积没有变小（原文件已是较优压缩），已输出原文件副本' };
+    }
+    return it;
+  });
+  return { ...r, items, mode };
 }
