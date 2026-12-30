@@ -1261,7 +1261,7 @@ function renderOption(tl, opt, val) {
     const choices = opt.choices || opt.options || [];
     ctl = `<select ${attrs}>${choices.map((c) => {
       const v = (c && typeof c === 'object' && c.value !== undefined) ? c.value : c;
-      const l = (c && typeof c === 'object') ? (l10n(c.label || c.name || {}, lang) || String(v)) : String(c);
+      const l = (c && typeof c === 'object') ? (l10n(c.label || c.name || c, lang) || String(v)) : String(c);
       return `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`;
     }).join('')}</select>`;
   } else if (opt.type === 'number') {
