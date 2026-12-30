@@ -17,6 +17,20 @@ const LS = {
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
   del(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } },
 };
+const EXPORT_PREFS_KEY = 'zj.htmlEditor.exportPrefs.v1';
+const PNG_MAX_HEIGHT = 30000;
+const PDF_PAGE_SIZES = ['A4', 'A3', 'Letter'];
+function normPdfPageSize(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  if (s === 'a3') return 'A3';
+  if (s === 'letter') return 'Letter';
+  return 'A4';
+}
+function readExportPrefs() {
+  const raw = LS.get(EXPORT_PREFS_KEY, null);
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  return { pdfPageSize: normPdfPageSize(o.pdfPageSize), pdfLandscape: o.pdfLandscape === true };
+}
 let _seq = 0;
 function idSeq() { _seq += 1; return 'e' + Date.now().toString(36) + _seq.toString(36); }
 function fmtClock(ts) { try { const d = new Date(ts); const p = (n) => String(n).padStart(2, '0'); return p(d.getHours()) + ':' + p(d.getMinutes()); } catch { return ''; } }
@@ -110,6 +124,7 @@ export function mount(root, opts) {
   void lang;
 
   /* ---------- 状态 ---------- */
+  const savedExportPrefs = readExportPrefs();
   const S = {
     path: cfg.path || '', sourcePath: cfg.path || '', entryPath: '', name: '', dir: '', scriptHeavy: false,
     baseUrl: cfg.baseUrl || '',
@@ -135,6 +150,7 @@ export function mount(root, opts) {
     treeFilter: '',
     destroyed: false,
     exportFormat: 'folder', exportMode: 'keep', lastExportPath: '',
+    exportPdfPage: savedExportPrefs.pdfPageSize, exportPdfLandscape: savedExportPrefs.pdfLandscape,
   };
 
   /* ---------- 外壳 ---------- */
@@ -165,6 +181,7 @@ export function mount(root, opts) {
     '    <button type="button" class="he-btn" id="heCheckBtn" data-testid="he-check-btn">' + esc(t('he.checkTitle')) + ' <span class="he-badge" id="heCheckBadge" data-testid="he-check-badge" hidden></span></button>',
     '    <button type="button" class="he-btn" id="heLogBtn" data-testid="he-log-btn">' + esc(t('he.logTitle')) + '</button>',
     '    <button type="button" class="he-btn" id="heRestoreBtn" data-testid="he-restore-btn" title="' + esc(t('he.resetElem')) + '">' + esc(t('he.resetElem')) + '</button>',
+    '    <button type="button" class="he-btn he-icon-btn" id="heHelpBtn" data-testid="he-help-btn" title="' + esc(t('he.shortcuts')) + '" aria-label="' + esc(t('he.shortcuts')) + '">?</button>',
     '    <button type="button" class="he-btn he-primary" id="heExportBtn" data-testid="he-export-btn">' + esc(t('he.exportTitle')) + '…</button>',
     '  </div>',
     '</header>',
@@ -560,7 +577,12 @@ export function mount(root, opts) {
       else if (k === 'd' && S.sel.length) { e.preventDefault(); actDuplicate(); }
       else if (k === 'f') { e.preventDefault(); openFindBar(); }
       else if (k === 's') { e.preventDefault(); saveDraftNow(true); }
+      else if (k === 'g') { e.preventDefault(); actGroup(); }
     }
+    const dtg = e.target;
+    const dtag = dtg && dtg.tagName ? dtg.tagName.toLowerCase() : '';
+    const dtyping = dtag === 'input' || dtag === 'textarea' || dtag === 'select' || (dtg && dtg.isContentEditable);
+    if (!mod && !e.altKey && !dtyping && (e.key === '?' || (e.shiftKey && e.key === '/'))) { e.preventDefault(); openShortcutSheet(); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel.length) { e.preventDefault(); actDelete(); }
     if (e.key === 'Escape') { e.preventDefault(); handleEscape(); return; }
     if (e.key.indexOf('Arrow') === 0 && S.sel.length && !S.editing) {
@@ -2433,6 +2455,8 @@ export function mount(root, opts) {
   function onRootChange(e) {
     const tg = e.target;
     if (!tg || !tg.getAttribute) return;
+    if (tg.hasAttribute('data-export-pdf-size')) { S.exportPdfPage = normPdfPageSize(tg.value); saveExportPrefs(); return; }
+    if (tg.hasAttribute('data-export-pdf-landscape')) { S.exportPdfLandscape = !!tg.checked; saveExportPrefs(); return; }
     const prop = tg.getAttribute('data-he-prop');
     if (prop) { if (/^page-/.test(prop)) applyPageProp(prop, tg); else applyProp(prop, tg); return; }
     if (tg.getAttribute('data-he-textsize')) { applyTextSize(tg.value); return; }
@@ -2455,6 +2479,8 @@ export function mount(root, opts) {
       });
       const note = E.sheetBody.querySelector('[data-export-fixednote]');
       if (note) note.hidden = interactive;
+      const pdfOpts = E.sheetBody.querySelector('[data-export-pdfopts]');
+      if (pdfOpts) pdfOpts.hidden = v !== 'pdf';
     }
   }
   let _findTimer = 0;
@@ -3000,6 +3026,50 @@ export function mount(root, opts) {
   }
 
   /* ============================================================
+   * 快捷键帮助
+   * ============================================================ */
+  function openShortcutSheet() {
+    let mac = false;
+    try { mac = document.body.classList.contains('is-mac') || /Mac/i.test(navigator.platform || ''); } catch { /* ignore */ }
+    const MOD = mac ? '⌘' : 'Ctrl';
+    const SHIFT = mac ? '⇧' : 'Shift';
+    const row = (label, keys) => '<tr><td>' + esc(label) + '</td><td style="width:42%"><div class="sc-keys">' + keys.map((x) => '<kbd>' + esc(x) + '</kbd>').join('') + '</div></td></tr>';
+    const group = (titleKey, rows) => '<div class="he-sub">' + esc(t(titleKey)) + '</div><table class="sc-table" data-testid="he-shortcut-table"><tbody>' + rows.map(([lk, keys]) => row(t(lk), keys)).join('') + '</tbody></table>';
+    const body = '<div class="he-sheet-pad">'
+      + '<p class="he-hint">' + esc(t('he.scLead')) + '</p>'
+      + group('he.scGroupEdit', [
+        ['he.sc.saveDraft', [MOD, 'S']],
+        ['he.sc.find', [MOD, 'F']],
+        ['he.sc.undo', [MOD, 'Z']],
+        ['he.sc.redo', [MOD, SHIFT, 'Z']],
+        ['he.sc.redoAlt', [MOD, 'Y']],
+        ['he.sc.help', ['?']],
+      ])
+      + group('he.scGroupSelect', [
+        ['he.sc.copy', [MOD, 'C']],
+        ['he.sc.cut', [MOD, 'X']],
+        ['he.sc.paste', [MOD, 'V']],
+        ['he.sc.duplicate', [MOD, 'D']],
+        ['he.sc.selectAll', [MOD, 'A']],
+        ['he.sc.group', [MOD, 'G']],
+        ['he.sc.delete', ['Delete', 'Backspace']],
+        ['he.sc.nudge', ['←', '↑', '→', '↓']],
+        ['he.sc.nudgeFine', [SHIFT, '←', '↑', '→', '↓']],
+        ['he.sc.esc', ['Esc']],
+      ])
+      + group('he.scGroupText', [
+        ['he.sc.finishText', [MOD, 'Enter']],
+        ['he.sc.finishTextEsc', ['Esc']],
+      ])
+      + group('he.scGroupTree', [
+        ['he.sc.treeMove', ['↑', '↓']],
+        ['he.sc.treeSelect', ['Enter', 'Space']],
+      ])
+      + '<div class="he-sheet-actions"><button type="button" class="he-btn he-primary" data-sheet-cancel data-testid="he-shortcut-close">' + esc(t('he.logClose')) + '</button></div></div>';
+    openSheet(t('he.shortcuts'), body, null, false, 'help');
+  }
+
+  /* ============================================================
    * 导出
    * ============================================================ */
   // 五种导出格式，默认“整套网站（文件夹）”。
@@ -3014,6 +3084,9 @@ export function mount(root, opts) {
   const EXPORT_INTERACTIVE = ['folder', 'html', 'zip'];
   function exportFormatOk(f) { return EXPORT_FORMATS.some(([k]) => k === f); }
   function exportFormatIsInteractive(f) { return EXPORT_INTERACTIVE.indexOf(f) >= 0; }
+  function saveExportPrefs() {
+    LS.set(EXPORT_PREFS_KEY, { pdfPageSize: normPdfPageSize(S.exportPdfPage), pdfLandscape: !!S.exportPdfLandscape });
+  }
   function exportSheetHtml() {
     const fmt = exportFormatOk(S.exportFormat) ? S.exportFormat : 'folder';
     const interactive = exportFormatIsInteractive(fmt);
@@ -3027,6 +3100,12 @@ export function mount(root, opts) {
       h += '<label class="he-fmt"><input type="radio" name="heExportFmt" value="' + key + '" data-testid="he-export-fmt-' + key + '"' + (key === fmt ? ' checked' : '') + '><span class="he-fmt-name">' + esc(t(lk)) + '</span>' + (dk ? '<span class="he-fmt-desc">' + esc(t(dk)) + '</span>' : '') + '</label>';
     }
     h += '</div>';
+    const paper = normPdfPageSize(S.exportPdfPage);
+    h += '<div data-export-pdfopts' + (fmt === 'pdf' ? '' : ' hidden') + '><div class="he-sub">' + esc(t('he.pdfPaper')) + '</div><div class="he-fmtlist">';
+    h += '<label class="he-fmt"><span class="he-fmt-name" style="flex:0 0 auto">' + esc(t('he.pdfPageSize')) + '</span><select class="he-select" data-export-pdf-size data-testid="he-export-pdf-size" aria-label="' + esc(t('he.pdfPageSize')) + '" style="max-width:180px">'
+      + PDF_PAGE_SIZES.map((s) => '<option value="' + s + '"' + (s === paper ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></label>';
+    h += '<label class="he-fmt"><input type="checkbox" data-export-pdf-landscape data-testid="he-export-pdf-landscape"' + (S.exportPdfLandscape ? ' checked' : '') + '><span class="he-fmt-name">' + esc(t('he.pdfLandscape')) + '</span><span class="he-fmt-desc">' + esc(t('he.pdfLandscapeDesc')) + '</span></label>';
+    h += '</div></div>';
     h += '<div data-export-scriptblock' + (interactive ? '' : ' class="is-disabled"') + '><div class="he-sub">' + esc(t('he.exportScripts')) + '</div><div class="he-fmtlist">';
     h += '<label class="he-fmt' + (keepOn ? '' : ' off') + '"><input type="radio" name="heExportMode" value="keep"' + (keep ? ' checked' : '') + (keepOn ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportKeepScripts')) + ' <span class="he-fmt-badge he-fmt-good">' + esc(t('he.exportKeepScriptsRecommended')) + '</span></span><span class="he-fmt-desc">' + esc(t('he.exportKeepScriptsDesc')) + '</span></label>';
     h += '<label class="he-fmt' + (keepOn ? '' : ' off') + '"><input type="radio" name="heExportMode" value="freeze"' + (!keep ? ' checked' : '') + (keepOn ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportFreeze')) + '</span><span class="he-fmt-desc">' + esc(t('he.exportFreezeDesc')) + '</span></label>';
@@ -3043,11 +3122,43 @@ export function mount(root, opts) {
     openSheet(t('he.exportTitle'), exportSheetHtml(), null, true, 'export');
   }
   async function openPath(target, mode) {
-    try { const r = await put('open-path', { target, mode }); if (!r || !r.ok) toast((r && r.error && r.error.message) || t('he.exportFailed')); } catch (e) { toast(t('he.exportFailed')); }
+    try {
+      const r = await put('open-path', { target, mode });
+      if (!r || !r.ok) toast(exportErrorInfo(r && r.error).text);
+    } catch (e) { toast(exportErrorInfo(e).text); }
+  }
+  const EXPORT_ERROR_KEYS = {
+    BAD_PATH: 'he.exportErr.BAD_PATH',
+    BAD_FORMAT: 'he.exportErr.BAD_FORMAT',
+    EXPORT_FAILED: 'he.exportErr.EXPORT_FAILED',
+    OVERWRITE_SOURCE: 'he.exportErr.OVERWRITE_SOURCE',
+    NO_FILES: 'he.exportErr.NO_FILES',
+    TOO_LARGE: 'he.exportErr.TOO_LARGE',
+    BAD_HTML: 'he.exportErr.BAD_HTML',
+    OPEN_FAILED: 'he.exportErr.OPEN_FAILED',
+    FETCH_FAILED: 'he.exportErr.FETCH_FAILED',
+  };
+  function exportErrorInfo(err) {
+    const e = (err && typeof err === 'object') ? err : {};
+    const code = String(e.code || '').trim().toUpperCase();
+    const message = e.message || (typeof err === 'string' ? err : '');
+    const detail = e.detail || '';
+    let text = '';
+    const key = code && EXPORT_ERROR_KEYS[code];
+    if (key) { const s = t(key); if (s !== key) text = s; }
+    if (!text) { const g = t('err.GENERIC'); text = g !== 'err.GENERIC' ? g : t('he.exportFailed'); }
+    return { code, message: String(message || ''), detail: String(detail || ''), text };
   }
   function showExportError(err) {
-    const msg = err && err.message ? err.message : (typeof err === 'string' ? err : '');
-    openSheet(t('he.exportTitle'), '<div class="he-sheet-pad"><p>' + esc(t('he.exportFailed')) + '</p>' + (msg ? '<p class="he-hint">' + esc(msg) + '</p>' : '') + '<div class="he-sheet-actions"><button type="button" class="he-btn" data-sheet-cancel>' + esc(t('he.logClose')) + '</button></div></div>', null, false, 'export');
+    const info = exportErrorInfo(err);
+    try { console.error('[html-export]', err); } catch { /* ignore */ }
+    const raw = [info.code ? t('err.code', { code: info.code }) : '', info.message, info.detail].filter(Boolean).join('\n');
+    openSheet(t('he.exportTitle'),
+      '<div class="he-sheet-pad"><p>' + esc(t('he.exportFailed')) + '</p>'
+      + '<p class="he-hint" data-testid="he-export-error-reason">' + esc(info.text) + '</p>'
+      + (raw ? '<details class="err-details" data-testid="he-export-error-details"><summary>' + esc(t('err.details')) + '</summary><pre>' + esc(raw) + '</pre></details>' : '')
+      + '<div class="he-sheet-actions"><button type="button" class="he-btn" data-sheet-cancel>' + esc(t('he.logClose')) + '</button></div></div>',
+      null, false, 'export');
   }
   async function startExport() {
     if (S.busy) return;
@@ -3074,16 +3185,25 @@ export function mount(root, opts) {
       if (!pick || !pick.ok) { setBusy(false); showExportError(pick && pick.error); return; }
       const outPath = typeof pick.data === 'string' ? pick.data : '';
       if (!outPath) { setBusy(false); return; }
-      const res = await put('html-export', { format, html, sourcePath: S.entryPath || S.path || '', outputPath: outPath, title: S.name || stem, baseUrl: S.baseUrl || '' });
+      const payload = { format, html, sourcePath: S.entryPath || S.path || '', outputPath: outPath, title: S.name || stem, baseUrl: S.baseUrl || '' };
+      if (format === 'pdf') { payload.pageSize = normPdfPageSize(S.exportPdfPage); payload.landscape = !!S.exportPdfLandscape; }
+      const res = await put('html-export', payload);
       setBusy(false);
       if (!res || !res.ok) { showExportError(res && res.error); return; }
-      const savedPath = (res.data && res.data.path) || outPath;
+      const outData = (res && res.data) || {};
+      const savedPath = outData.path || outPath;
       S.lastExportPath = savedPath;
       S.log.push({ t: Date.now(), a: t('he.exportDone') + ' → ' + baseName(savedPath), html: '' });
       if (S.log.length > MAX_LOG) S.log.splice(0, S.log.length - MAX_LOG);
       persistLog();
       E.autosave.textContent = t('he.autosave.exported', { t: fmtClock(Date.now()) });
-      openSheet(t('he.exportDone'), '<div class="he-sheet-pad"><p class="he-done">✓ ' + esc(t('he.exportDone')) + '</p><p class="he-hint he-path">' + esc(t('he.exportDonePath', { path: savedPath })) + '</p><p class="he-hint">' + esc(mode === 'exportFreeze' ? t('he.exportFrozenNote') : t('he.exportKeptNote')) + '</p><div class="he-sheet-actions">' +
+      const truncated = format === 'png' && outData.truncated === true;
+      const pageH = Math.max(Math.round(Number(outData.pageHeight) || 0), Math.round(Number(outData.exportedHeight) || 0));
+      const exportedH = Math.round(Number(outData.exportedHeight) || 0) || PNG_MAX_HEIGHT;
+      const truncNote = truncated
+        ? '<p class="he-hint" data-testid="he-export-truncated" style="background:var(--warn-soft);color:var(--warn-text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;line-height:1.6">⚠ ' + esc(t('he.exportPngTruncated', { page: Math.max(pageH, exportedH), max: PNG_MAX_HEIGHT, exported: exportedH })) + '</p>'
+        : '';
+      openSheet(t('he.exportDone'), '<div class="he-sheet-pad"><p class="he-done">✓ ' + esc(t('he.exportDone')) + '</p><p class="he-hint he-path">' + esc(t('he.exportDonePath', { path: savedPath })) + '</p>' + truncNote + '<p class="he-hint">' + esc(mode === 'exportFreeze' ? t('he.exportFrozenNote') : t('he.exportKeptNote')) + '</p><div class="he-sheet-actions">' +
         '<button type="button" class="he-btn" data-export="reveal" data-testid="he-export-reveal">' + esc(tl('he.exportReveal', '打开所在文件夹')) + '</button>' +
         '<button type="button" class="he-btn he-primary" data-export="open" data-testid="he-export-open">' + esc(tl('he.exportOpen', '打开看看')) + '</button>' +
         '<button type="button" class="he-btn" data-export="again">' + esc(t('he.exportMore')) + '</button>' +
@@ -3137,6 +3257,7 @@ export function mount(root, opts) {
     on('heCheckBtn', 'click', openCheckSheet);
     on('heLogBtn', 'click', () => openLogSheet(null));
     on('heRestoreBtn', 'click', actResetEl);
+    on('heHelpBtn', 'click', openShortcutSheet);
     on('heExportBtn', 'click', openExportSheet);
     on('heAddBtn', 'click', openAddSheet);
     on('hePageBtn', 'click', () => { setSel([]); renderPanel(); E.panel.scrollTop = 0; });
@@ -3213,6 +3334,7 @@ export function mount(root, opts) {
     const tag = tg && tg.tagName ? tg.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (tg && tg.isContentEditable);
     const mod = e.ctrlKey || e.metaKey;
+    if (!mod && !e.altKey && !typing && (e.key === '?' || (e.shiftKey && e.key === '/'))) { e.preventDefault(); openShortcutSheet(); return; }
     if (!mod || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 's') { e.preventDefault(); saveDraftNow(true); return; }
@@ -3220,6 +3342,7 @@ export function mount(root, opts) {
     if (typing) return;
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
     else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); }
+    else if (k === 'g') { e.preventDefault(); actGroup(); }
   }
 
   function handleEscape() {
