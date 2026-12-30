@@ -454,7 +454,13 @@ export function createUsage(opts = {}) {
       try { await flushingPromise; } catch {}
     }
     if (!enabled || unsupported) return;
-    if (!queue.length || wallNow() < retryNotBefore) return;
+    if (!queue.length) return;
+    if (wallNow() < retryNotBefore) {
+      // 定时器可能比 retryNotBefore 早到几毫秒（setTimeout 的常见抖动）：
+      // 这时必须按剩余时间重排，否则这一轮重试会永久停住（只能在下一个 60s 心跳/长延迟时才被叫醒）。
+      scheduleFlush(retryNotBefore - wallNow());
+      return;
+    }
     flushingPromise = runFlush();
     await flushingPromise;
   }
