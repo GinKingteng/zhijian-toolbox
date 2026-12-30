@@ -111,12 +111,13 @@ async function makeXfaPdf(file) {
 test('D1 页码样式：目录每个 format 值都输出正确文案（不再输出字面量 zh/en）', async () => {
   const twoPage = await makeTwoPagePdf(path.join(TMP, 'two-page-d1.pdf'));
   const fmt = TOOL_MAP['pdf-page-numbers'].options.find((o) => o.key === 'format');
-  assert.deepEqual(fmt.choices.map((c) => c.value), ['n', 'n/N', 'zh', 'en']);
+  assert.deepEqual(fmt.choices.map((c) => c.value), ['n', 'n/N', 'zh', 'zhN', 'en']);
   assert.equal(fmt.default, 'n/N');
   const label = {
     n: (n) => String(n),
     'n/N': (n, m) => `${n}/${m}`,
     zh: (n) => `第 ${n} 页`,
+    zhN: (n, m) => `第 ${n} 页 / 共 ${m} 页`,
     en: (n, m) => `Page ${n} of ${m}`,
   };
   for (const choice of fmt.choices) {
@@ -129,7 +130,7 @@ test('D1 页码样式：目录每个 format 值都输出正确文案（不再输
     assert.ok(t1.includes(label[choice.value](1, 2)), `format=${choice.value} 第 1 页缺少「${label[choice.value](1, 2)}」，实际：${t1}`);
     assert.ok(t2.includes(label[choice.value](2, 2)), `format=${choice.value} 第 2 页缺少「${label[choice.value](2, 2)}」，实际：${t2}`);
     assert.ok(!/\bzh\b/.test(t1) && !/\ben\b/.test(t1), `不应输出字面量 zh/en：${t1}`);
-    if (choice.value === 'zh') assert.ok(r.font && r.font !== 'Helvetica', `zh 样式应嵌入中文字体，实际：${r.font}`);
+    if (choice.value === 'zh' || choice.value === 'zhN') assert.ok(r.font && r.font !== 'Helvetica', `${choice.value} 样式应嵌入中文字体，实际：${r.font}`);
     if (choice.value === 'en') assert.equal(r.font, 'Helvetica');
   }
   // 目录默认值 n/N 经 normalizeOptions 走 main 路径，输出 1/2、2/2

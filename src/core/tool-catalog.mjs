@@ -54,13 +54,14 @@ export const CATEGORIES = [
 export const TOOLS = [
   // ───────── 图片 13 ─────────
   C('image-compress', 'image', 'I01', '压缩图片', 'Compress images', 'images', true, {
-    d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。',
-    ed: 'Compress each image to a target size without touching the original.',
+    d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。开启「保证不缩到看不清」时短边不会低于 480px（原图更小则不缩图），达不到目标会如实报告最小可达大小。',
+    ed: 'Compress each image to a target size without touching the original. With "Keep it readable" on, the short side never drops below 480 px (smaller originals are not resized); when the target is unreachable the smallest reachable size is reported.',
     options: [
       num('targetValue', '目标大小', 'Target size', 500, 'KB/MB 数值', 1, 100000),
       sel('targetUnit', '单位', 'Unit', [['KB', 'KB', 'KB'], ['MB', 'MB', 'MB']], 'KB'),
       sel('outFormat', '输出格式', 'Output format', [['keep', '保持原格式', 'Keep original'], ['jpeg', 'JPEG', 'JPEG'], ['png', 'PNG', 'PNG'], ['webp', 'WebP', 'WebP']], 'keep'),
       sw('allowResize', '必要时缩小尺寸', 'Allow resizing if needed', true),
+      sw('protectReadability', '保证不缩到看不清（短边不低于 480px）', 'Keep it readable (short side at least 480 px)', true),
       sw('qualityMode', '只看画质不设目标', 'Use quality mode instead of target', false),
       sel('preset', '画质档位', 'Quality preset', [['small', '省空间', 'Smaller'], ['balanced', '均衡（推荐）', 'Balanced'], ['clear', '更清晰', 'Clearer'], ['max', '最高画质', 'Maximum']], 'balanced'),
     ],
@@ -112,6 +113,8 @@ export const TOOLS = [
       num('fontSize', '字号（像素）', 'Font size (px)', 28, 'px', 8, 300),
       txt('color', '颜色', 'Color', '#ffffff', '#ffffff', '#ffffff'),
       txt('imagePath', '图片水印路径（可选）', 'Image watermark path (optional)', '', '', ''),
+      num('marginPct', '水印边距（占图片短边 %）', 'Watermark margin (% of short side)', 3, '%', 0, 30),
+      num('imageWidthPct', '图片水印宽度（占短边 %）', 'Image watermark width (% of short side)', 20, '%', 5, 100),
     ],
   }),
   C('image-annotate', 'image', 'I06', '标注打码', 'Annotate & redact', 'images', true, {
@@ -180,8 +183,8 @@ export const TOOLS = [
     ],
   }),
   C('image-idphoto', 'image', 'I13', '证件照排版', 'ID photo layout', 'images', false, {
-    d: '按一寸/二寸等规格裁剪证件照，可选相纸排版（6 寸 4×6in=1200×1800、5 寸 3.5×5in=1050×1500 画布）。像素 = 物理尺寸(mm)/25.4×DPI 四舍五入（自定义像素时 DPI 只写入元数据）；居中裁剪填满，或留白完整保留（透明底仅 PNG，此时输出 PNG）；排版按相纸 300DPI、证件照按所选 DPI 铺满，留边与间隔各 3mm。不做换底、抠图、美颜，裁剪不保证人脸合规，请自行对照办理要求核对。',
-    ed: 'Crop ID photos to 1-inch / 2-inch specs and optionally lay them out on 6-inch (4×6in = 1200×1800) or 5-inch (3.5×5in = 1050×1500) paper. Pixels = mm / 25.4 × DPI, rounded (with custom pixels DPI is metadata only). Cover does a centre crop; contain keeps the whole image with padding (transparent padding is PNG only and writes PNG). Layout fills the 300-DPI paper with photos at the chosen DPI, with 3mm margins and gaps. No background replacement, cut-out or retouching; cropping does not guarantee ID compliance — check official requirements yourself.',
+    d: '按一寸/二寸等规格裁剪证件照，可选相纸排版（6 寸 4×6in=1200×1800、5 寸 3.5×5in=1050×1500 画布）。像素 = 物理尺寸(mm)/25.4×DPI 四舍五入（自定义像素时 DPI 只写入元数据）；居中裁剪填满，或留白完整保留（透明底仅 PNG，此时输出 PNG）；排版按相纸 300DPI、证件照按所选 DPI 铺满，留边与间隔各 3mm。排版方式「多张合排一版」会把多张照片按顺序排到相纸上，可用「每版张数」控制每版几张（0=排满自动网格，多余位置留白）。不做换底、抠图、美颜，裁剪不保证人脸合规，请自行对照办理要求核对。',
+    ed: 'Crop ID photos to 1-inch / 2-inch specs and optionally lay them out on 6-inch (4×6in = 1200×1800) or 5-inch (3.5×5in = 1050×1500) paper. Pixels = mm / 25.4 × DPI, rounded (with custom pixels DPI is metadata only). Cover does a centre crop; contain keeps the whole image with padding (transparent padding is PNG only and writes PNG). Layout fills the 300-DPI paper with photos at the chosen DPI, with 3mm margins and gaps. \"Group photos on one sheet\" arranges multiple photos in input order onto the paper; \"Photos per sheet\" controls how many per sheet (0 = fill the auto grid, spare cells stay blank). No background replacement, cut-out or retouching; cropping does not guarantee ID compliance — check official requirements yourself.',
     options: [
       sel('spec', '规格', 'Spec', [['1inch', '一寸 25×35mm', '1 inch 25×35mm'], ['big1inch', '大一寸 33×48mm', 'Big 1 inch 33×48mm'], ['2inch', '二寸 35×49mm', '2 inch 35×49mm'], ['small2inch', '小二寸 35×45mm', 'Small 2 inch 35×45mm'], ['custom', '自定义像素', 'Custom pixels']], '1inch'),
       num('dpi', '清晰度（DPI）', 'Resolution (DPI)', 300, 'DPI', 150, 600),
@@ -189,6 +192,8 @@ export const TOOLS = [
       sel('fit', '适配方式', 'Fit', [['cover', '裁剪填满（居中裁剪）', 'Cover (centre crop)'], ['contain', '留白完整保留', 'Contain (keep full image)']], 'cover'),
       sel('pad', '留白颜色（仅留白方式）', 'Padding colour (contain only)', [['white', '白色', 'White'], ['transparent', '透明（仅 PNG）', 'Transparent (PNG only)']], 'white'),
       sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
+      sel('layoutMode', '排版方式', 'Sheet arrangement', [['per-file', '每张照片各出一版（原行为）', 'One sheet per photo (original behaviour)'], ['group', '多张照片合排一版', 'Group photos on one sheet']], 'per-file'),
+      num('perSheet', '每版张数（0=排满自动网格）', 'Photos per sheet (0 = auto grid)', 0, '张', 0, 50),
     ],
   }),
   C('image-ico', 'image', 'I14', 'ICO 图标', 'ICO icons', 'images', true, {
@@ -256,6 +261,7 @@ export const TOOLS = [
     options: [
       txt('filename', '输出文件名', 'Output name', '合并文档', '合并文档', 'merged'),
       sw('addBookmarks', '按源文件加书签', 'Add bookmarks per source file', true),
+      sw('keepSourceBookmarks', '保留源文件原有书签（嵌套在文件名书签下）', 'Keep source bookmarks (nested under each file)', true),
       pw(),
     ], order: true,
   }),
@@ -315,9 +321,10 @@ export const TOOLS = [
     ],
   }),
   C('pdf-page-numbers', 'pdf', 'P13', '加页码', 'Add page numbers', 'pdfs', false, {
-    d: '给 PDF 逐页添加页码，另存副本。', ed: 'Add page numbers to a PDF copy.',
+    d: '给 PDF 添加页码，另存副本；可指定页码范围（如 2-48，封面不编号）。', ed: 'Add page numbers to a PDF copy; optionally limit the page range (e.g. 2-48 to leave the cover unnumbered).',
     options: [
-      sel('format', '样式', 'Style', [['n', '1, 2, 3', '1, 2, 3'], ['n/N', '1 / N', '1 / N'], ['zh', '第 X 页', 'Page X (zh)'], ['en', 'Page X of Y', 'Page X of Y']], 'n/N'),
+      sel('format', '样式', 'Style', [['n', '1, 2, 3', '1, 2, 3'], ['n/N', '1 / N', '1 / N'], ['zh', '第 X 页', 'Page X (zh)'], ['zhN', '第 X 页 / 共 M 页', 'Page X of M (zh)'], ['en', 'Page X of Y', 'Page X of Y']], 'n/N'),
+      txt('pages', '页码范围（留空全部，如 2-48）', 'Page range (blank = all, e.g. 2-48)', '', '1-3,5', '1-3,5'),
       num('start', '起始编号', 'Start number', 1, '', 0, 100000),
       sel('position', '位置', 'Position', [['bottom-center', '底部居中', 'Bottom center'], ['bottom-right', '底部右侧', 'Bottom right'], ['top-center', '顶部居中', 'Top center']], 'bottom-center'),
       num('fontSize', '字号', 'Font size', 10, 'pt', 6, 48),
@@ -325,12 +332,13 @@ export const TOOLS = [
     ],
   }),
   C('pdf-metadata', 'pdf', 'P14', '编辑文件信息', 'Edit metadata', 'pdfs', true, {
-    d: '修改 PDF 的标题、作者等信息，不改页面内容。', ed: 'Edit PDF metadata without changing page content.',
+    d: '修改 PDF 的标题、作者等信息，不改页面内容。编辑时会移除 XMP 元数据（避免残留旧电脑名）；开启「先清空原有信息」可把创建工具/生成器等一并清掉再写入。对已加密 PDF 编辑后输出不保留加密（结果里会提示，请重新加密）。', ed: 'Edit PDF metadata without changing page content. Editing removes XMP metadata (avoiding stale computer names); turn on "Clear existing metadata first" to wipe creator/producer and the rest before writing. Editing an encrypted PDF produces an unencrypted copy (the result says so — re-encrypt afterwards).',
     options: [
       txt('title', '标题', 'Title', '', '', ''),
       txt('author', '作者', 'Author', '', '', ''),
       txt('subject', '主题', 'Subject', '', '', ''),
       txt('keywords', '关键词', 'Keywords', '', '', ''),
+      sw('clearAll', '先清空原有信息（含创建工具/生成器），再写入下面填写的内容', 'Clear existing metadata first (including creator/producer), then apply the values below', false),
       pw(),
     ],
   }),
@@ -434,14 +442,16 @@ export const TOOLS = [
     ],
   }),
   C('table-convert', 'office', 'O07', '表格转换', 'Convert tables', 'tables', true, {
-    d: 'Excel（.xlsx）↔ CSV / TSV 互转；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。默认把 Excel 导出为 CSV；CSV/TSV 选 xlsx 则转成 Excel（全部按文本写入，不产生公式）。CSV 只保留纯数据，不保留颜色、合并单元格与公式；Excel 公式单元格取其计算结果（无缓存结果时留空并提示）。CSV 用「CSV 分隔符」选项、行尾 CRLF 并可按开关写 BOM；TSV 固定制表符、行尾 LF、不带 BOM。导出 CSV/TSV 时开启「公式注入防护」会给以 = + - @ 或制表符/回车开头的文本前加单引号（纯数字如 -5 除外）；写入 Excel 时不做改写。空工作簿/空文件会明确提示。',
-    ed: 'Convert Excel (.xlsx) ↔ CSV / TSV. Input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030); output is UTF-8. Default exports Excel to CSV; choose xlsx for CSV/TSV input (all cells stored as text, no formulas). CSV keeps plain data only (no styles, merged cells or formulas); Excel formulas use the cached result (empty with a warning when none). CSV uses the CSV separator option, CRLF line endings and an optional BOM; TSV always uses tabs, LF endings and no BOM. With formula-injection protection on, exported CSV/TSV text starting with = + - @ or tab/CR gets a leading apostrophe (plain numbers like -5 stay); cells written to Excel are never rewritten. Empty workbooks/files are reported clearly.',
+    d: 'Excel（.xlsx）↔ CSV / TSV 互转；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。默认把 Excel 导出为 CSV；CSV/TSV 选 xlsx 则转成 Excel（不产生公式）。CSV 只保留纯数据，不保留颜色、合并单元格与公式；Excel 公式单元格取其计算结果（无缓存结果时留空并提示）。CSV 用「CSV 分隔符」选项、行尾 CRLF 并可按开关写 BOM；TSV 固定制表符、行尾 LF、不带 BOM。导出 CSV/TSV 时开启「公式注入防护」会给以 = + - @ 或制表符/回车开头的文本前加单引号（纯数字如 -5 除外）；写入 Excel 时不做改写。 CSV/TSV 转 Excel 时：像 95、88.5 这样的纯数字会写成数值（可求和/平均）；带前导零的 0301、超过 15 位的号码（身份证/电话）或「—」保持文本；可用「跳过前 N 行」去掉标题行，用「强制文本列」保护学号、身份证等列（填列名或从 1 起的列号，逗号分隔）。空工作簿/空文件会明确提示。',
+    ed: 'Convert Excel (.xlsx) ↔ CSV / TSV. Input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030); output is UTF-8. Default exports Excel to CSV; choose xlsx for CSV/TSV input (no formulas). In CSV/TSV → Excel, plain numbers like 95 or 88.5 become real numeric cells (summable); leading-zero IDs like 0301, numbers longer than 15 digits (ID/phone) and dashes like — stay text. Use "Skip first N rows" to drop title rows and "Force text columns" to protect student IDs etc. (column names or 1-based indexes, comma separated). CSV keeps plain data only (no styles, merged cells or formulas); Excel formulas use the cached result (empty with a warning when none). CSV uses the CSV separator option, CRLF line endings and an optional BOM; TSV always uses tabs, LF endings and no BOM. With formula-injection protection on, exported CSV/TSV text starting with = + - @ or tab/CR gets a leading apostrophe (plain numbers like -5 stay); cells written to Excel are never rewritten. Empty workbooks/files are reported clearly.',
     options: [
       sel('to', '目标格式', 'Target format', [['csv', 'CSV（Excel → CSV）', 'CSV (Excel → CSV)'], ['tsv', 'TSV（制表符分隔）', 'TSV (tab separated)'], ['xlsx', 'Excel（.xlsx）', 'Excel (.xlsx)']], 'csv'),
       sel('sheet', '工作表（仅 Excel 转出时生效）', 'Worksheet (Excel → CSV/TSV only)', [['all', '全部工作表（每表一个文件）', 'All sheets (one file each)'], ['first', '只导出第一个工作表', 'First sheet only']], 'all'),
       sel('sep', 'CSV 分隔符', 'CSV separator', [['comma', '逗号 ,', 'Comma ,'], ['tab', '制表符', 'Tab'], ['semicolon', '分号 ;', 'Semicolon ;']], 'comma'),
       sw('bom', 'CSV 带 BOM（Excel 打开更友好）', 'Add BOM to CSV (friendlier in Excel)', true),
       sw('safe', '公式注入防护（导出 CSV/TSV 时）', 'Formula-injection protection (CSV/TSV export)', true),
+      num('skipRows', '跳过前 N 行（CSV/TSV→Excel）', 'Skip first N rows (CSV/TSV → Excel)', 0, '行', 0, 1000),
+      txt('textColumns', '强制文本列（列名或 1 起列号，逗号分隔；CSV/TSV→Excel）', 'Force text columns (names or 1-based indexes, comma separated; CSV/TSV → Excel)', '', '例：学号,身份证,4', 'e.g. StudentID, 4'),
     ],
   }),
   C('office-to-image', 'office', 'O08', 'Office 转图片', 'Office to images', 'office', true, {
@@ -470,13 +480,13 @@ export const TOOLS = [
     ],
   }),
   C('ocr-scan', 'ocr', 'R02', '扫描件工作流', 'Scan workflow', 'images-pdf', true, {
-    d: '整理、识别并输出可搜索 PDF 或文本；运行后可在结果区对 TXT/Word 做校对。', ed: 'Enhance, recognize and produce a searchable PDF/text; TXT/Word results can be proofread in the result area.',
+    d: '整理、识别并输出可搜索 PDF 或文本；「整理」只做 90° 旋转与对比度增强，不会自动拉直倾斜/去阴影。运行后可在结果区对 TXT/Word 做校对。', ed: 'Enhance, recognize and produce a searchable PDF/text. "Enhance" only does 90° rotation and contrast; it does not deskew tilted scans or remove shadows. TXT/Word results can be proofread in the result area.',
     options: [
       sel('format', '输出', 'Output', [['pdf', '可搜索 PDF', 'Searchable PDF'], ['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word']], 'pdf'),
       txt('languages', '语言（逗号分隔，可多选）', 'Languages (comma separated, multiple allowed)', 'zh-Hans,en-US', '', ''),
       txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'),
       sw('skipTextPages', '跳过已有文字层的页面', 'Skip pages that already have a text layer', true),
-      sw('enhance', '整理（转正/增强对比）', 'Enhance (rotate/contrast)', true),
+      sw('enhance', '整理（旋转 90° 摆正 / 增强对比，不自动纠偏）', 'Enhance (rotate 90° / contrast; no auto-deskew)', true),
       pw(),
     ],
   }),
@@ -491,9 +501,10 @@ export const TOOLS = [
   }),
   // ───────── File 3 ─────────
   C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
-    d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area.',
+    d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次；开启「去掉文件名里的空格」可一步清掉名字中的空格。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area; "Remove spaces" strips spaces from the final name in the same step.',
     options: [
       txt('pattern', '命名规则（如 {name}_{index}、{date}_{name}；留空用下面规则）', 'Naming pattern (e.g. {name}_{index}, {date}_{name}; blank uses the rules below)', '', '可用：{name} {index} {index:3} {date} {parent} {ext}', 'Available: {name} {index} {index:3} {date} {parent} {ext}'),
+      sw('cleanSpaces', '去掉文件名里的空格', 'Remove spaces from file names', false),
       txt('find', '查找', 'Find', '', '', ''),
       txt('replace', '替换为', 'Replace with', '', '', ''),
       txt('prefix', '前缀', 'Prefix', '', '', ''),
@@ -554,9 +565,10 @@ export const TOOLS = [
     ],
   }),
   C('file-organize', 'file', 'F07', '按规则归类', 'Organize into folders', 'any', true, {
-    d: '按规则把文件归到子文件夹：按扩展名，或按修改时间的年/月；先预览（默认只预览），开启移动后才移动，不删除。', ed: 'File files into subfolders by extension or by modification date (year/month). Preview by default; files move only when preview is off, and nothing is deleted.',
+    d: '按规则把文件归到子文件夹：按扩展名、按修改时间的年/月，或自定义规则；先预览（默认只预览），开启移动后才移动，不删除。自定义规则每行「目标文件夹: 关键词, *.扩展名」，按文件名（含扩展名）从上到下第一条命中，未命中归入「未分类」。', ed: 'File files into subfolders by extension, by modified date (year/month), or with custom rules. Preview by default; files move only when preview is off, and nothing is deleted. Custom rules: one per line, "Folder: keyword, *.ext"; the first match against the file name (with extension) wins, unmatched files go to "未分类".',
     options: [
-      sel('layout', '归类方式', 'Group by', [['ext', '按扩展名', 'Extension'], ['date', '按修改时间（年/月）', 'Modified date (year/month)']], 'ext'),
+      sel('layout', '归类方式', 'Group by', [['ext', '按扩展名', 'Extension'], ['date', '按修改时间（年/月）', 'Modified date (year/month)'], ['custom', '自定义规则', 'Custom rules']], 'ext'),
+      area('rules', '自定义规则（每行：目标文件夹: 关键词1, 关键词2, *.扩展名）', 'Custom rules (one per line: Folder: keyword1, keyword2, *.ext)', '', '01_问卷: 问卷, *.docx\n02_访谈: 访谈, *.txt', '01_Survey: survey, *.docx\n02_Interview: interview, *.txt'),
       sw('dryRun', '只预览（不移动，推荐先看）', 'Preview only (do not move)', true),
     ],
   }),

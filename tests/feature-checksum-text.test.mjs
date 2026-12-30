@@ -63,9 +63,9 @@ test('tool-catalog：57 个工具；新工具 id/编号/分类/kind/选项默认
   };
   check('file-checksum', { cat: 'file', num: 'F02', kind: 'any', multiple: true, keys: ['algo', 'expected', 'report'], defaults: { algo: 'sha256', expected: '', report: true } });
   check('text-tidy', { cat: 'file', num: 'F03', kind: 'texts', multiple: true, keys: ['trim', 'dropEmpty', 'dedupe', 'sort', 'case', 'eol', 'mdTable', 'bom', 'stats'], defaults: { trim: true, dropEmpty: true, dedupe: false, sort: 'none', case: 'none', eol: 'keep', mdTable: false, bom: false, stats: true } });
-  check('table-convert', { cat: 'office', num: 'O07', kind: 'tables', multiple: true, keys: ['to', 'sheet', 'sep', 'bom', 'safe'], defaults: { to: 'csv', sheet: 'all', sep: 'comma', bom: true, safe: true } });
+  check('table-convert', { cat: 'office', num: 'O07', kind: 'tables', multiple: true, keys: ['to', 'sheet', 'sep', 'bom', 'safe', 'skipRows', 'textColumns'], defaults: { to: 'csv', sheet: 'all', sep: 'comma', bom: true, safe: true, skipRows: 0, textColumns: '' } });
   check('pdf-inspect', { cat: 'pdf', num: 'P18', kind: 'pdfs', multiple: true, keys: ['report', 'password'], defaults: { report: 'md', password: '' } });
-  check('image-idphoto', { cat: 'image', num: 'I13', kind: 'images', multiple: false, keys: ['spec', 'dpi', 'custom', 'fit', 'pad', 'layout'], defaults: { spec: '1inch', dpi: 300, custom: '', fit: 'cover', pad: 'white', layout: 'single' } });
+  check('image-idphoto', { cat: 'image', num: 'I13', kind: 'images', multiple: false, keys: ['spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet'], defaults: { spec: '1inch', dpi: 300, custom: '', fit: 'cover', pad: 'white', layout: 'single', layoutMode: 'per-file', perSheet: 0 } });
   // idphoto 选项范围锁定
   const idPhoto = getTool('image-idphoto');
   const dpiOpt = idPhoto.options.find((o) => o.key === 'dpi');

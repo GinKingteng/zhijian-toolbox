@@ -32,6 +32,11 @@
 - 目标大小压缩会二分搜索质量，并在允许时缩小尺寸；达不到会提示最小可达大小。PDF 转 Word 默认「保留原版式」（逐页高清图片，表格/段落/标题/图片版式一致，页面文字不可编辑），也可选「可编辑文字」（重建段落与标题，扫描页走系统 OCR 回填、保留图片、简单表格转 Word 表格；逐页说明可编辑页/图片页/识别页，复杂表格/分栏可能走样）。
 - 命令行构建与测试：`npm install`、`npm test`、`npm run dist:mac`、`npm run dist:win`；打包版界面回归：`ZHIJIAN_APP_BIN=<可执行文件> npm run qa:packaged`。
 
+### 已知边界与使用说明（如实）
+- 2026-12-30 第二轮（以真实场景核对为准）的可靠性与可用性改进：批量表单的输出文件名支持多列模板（如 `{工号}_{姓名}_入职登记表`）；数据列「是否同意」这类值可自动勾选 PDF 里成对的「是/否」复选框；内置字体缺少生僻字字形时会明确报错，不再静默印成方框。CSV/TSV → Excel 会把 95、88.5 这类纯数字写成数值（可求和），`0301` 这类前导零编号与超过 15 位的号码保持文本，并新增「跳过前 N 行」「强制文本列」。PDF 合并保留源文件书签（嵌套在文件名书签下），拆分与页面整理也保留书签；压缩开启「保留文字层」时会重编码内嵌 JPEG 与 8 位 Flate 图像（不支持的图保持原样，绝不把整页栅格化）；编辑文件信息会清除 XMP、可先清空原有信息；加密会保留原元数据；页码可选「第 X 页 / 共 M 页」并可指定页码范围；PDF 体检能识别纯图空白页。图片压缩默认不把短边缩到 480px 以下（可关），避免长截图被压到看不清；水印边距与图片水印宽度可调；证件照可选「多张合排一版」并按每版张数自动分版。批量重命名可去掉文件名里的空格；按规则归类支持自定义规则（每行「目标文件夹: 关键词, *.扩展名」）；一次最多处理文件数提高到 1000。
+- 仍未实现（真实场景核对里的大缺，留待后续）：证件照换底色/抠图/美颜/人脸对齐与横拍自动转正、人脸自动打码、自动纠偏/去阴影/透视、手写识别、无表单框 PDF 的位置套打或邮件合并、跨表合并/按单号比对/问卷数据清洗、发票或截图字段抽取、CSV 批量生成二维码、Office 音频压缩、近似重复与糊片检测、Excel 驱动命名。
+- 限制：多步处理可视化构建器支持 9 类步骤（改尺寸/裁剪/旋转/翻转/水印/压缩/转换/去信息），不含标注打码、图片水印与圆角；OCR「整理」只做 90° 旋转与对比度，不会拉直倾斜/去阴影；「打开密码」留空按未提供处理（仅所有者限制、打开密码为空的 PDF 请用「解除密码与限制」）；Windows 真机、WPS/Office、LibreOffice 实机未验证。
+
 ## English
 
 Zhijian Qingzhuan puts everyday local document, image, spreadsheet and web tasks in one offline tool: 6 categories, 57 tools.
@@ -53,6 +58,11 @@ Zhijian Qingzhuan puts everyday local document, image, spreadsheet and web tasks
 - Chinese / English UI (errors are in English in the English UI); light / dark theme; settings open as a page in the main area.
 - Change the default output folder in Settings → General, or override it for the current task from the top-right control. Target-size compression searches quality and resizes when allowed, and reports the smallest reachable size. PDF to Word defaults to "Keep original layout" (high-resolution page images; page text is not editable) or choose "Editable text" (scanned pages are OCR'd back in, images are kept and simple tables become Word tables; each page is reported as editable / image / recognized; complex tables and columns may shift).
 - Build and test: `npm install`, `npm test`, `npm run dist:mac`, `npm run dist:win`; packaged UI regression: `ZHIJIAN_APP_BIN=<exe> npm run qa:packaged`.
+
+### Known limits and notes
+- 2026-12-30 second pass (driven by the real-scenario review): batch form output names accept multi-column templates like `{id}_{name}_form`; a data column of yes/no values auto-ticks paired checkbox fields; a rare character the embedded PDF font cannot render now fails loudly instead of printing a box. CSV/TSV → Excel restores numeric cells (95, 88.5) while keeping leading-zero IDs like `0301` and numbers longer than 15 digits as text, with "Skip first N rows" and "Force text columns". PDF merge keeps nested source bookmarks; split and page organizing preserve bookmarks; "keep text layer" compression also re-encodes embedded 8-bit Flate images (pages are never rasterised); metadata editing removes XMP and offers "clear existing metadata first"; encryption preserves metadata; page numbers gain "第 X 页 / 共 M 页" (zhN) and page ranges; PDF inspection detects image-only blank pages. Image compression keeps a 480 px short-side floor by default (can be turned off); watermark margin and image width are adjustable; ID photo layout can group multiple photos per sheet. Batch rename can strip spaces; folder organizing supports custom rules; the batch limit is now 1000 files.
+- Still not implemented (large gaps from the real-scenario review): ID-photo background replacement / face alignment, automatic face redaction, deskew/shadow/perspective correction, handwriting OCR, position-based stamping of non-form PDFs, cross-table merge/diff/cleaning, field extraction from invoices or screenshots, CSV batch QR generation, Office audio compression, near-duplicate detection, Excel-driven naming.
+- Limits: the visual multi-step builder covers 9 step types (no annotate, image watermark or rounded corners); OCR "Enhance" only rotates 90° and adjusts contrast; a blank open password counts as not provided; Windows, WPS/Office and LibreOffice were not tested for real.
 
 ## License
 

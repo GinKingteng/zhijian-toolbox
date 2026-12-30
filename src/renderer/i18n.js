@@ -104,7 +104,7 @@ export const STRINGS = {
   'tool.moveDown': ['下移一位', 'Move down'],
   'tool.needFile': ['先添加要处理的文件。', 'Add at least one file first.'],
   'tool.needMore': ['这个工具至少需要 {n} 个文件，还差 {m} 个。', 'This tool needs at least {n} files; add {m} more.'],
-  'tool.overLimit': ['一次最多 300 个文件，请分几批处理。', 'Up to 300 files at a time — please split into batches.'],
+  'tool.overLimit': ['一次最多 1000 个文件，请分几批处理。', 'Up to 1000 files at a time — please split into batches.'],
   'tool.preset': ['预设', 'Preset'],
   'tool.presetNone': ['不使用预设', 'No preset'],
   'tool.presetSave': ['存为预设', 'Save as preset'],
@@ -1003,7 +1003,7 @@ export const STRINGS = {
   'kind.html': ['网页文件（.html、.htm）', 'Web pages (.html, .htm)'],
   'kind.any': ['任何文件', 'Any file'],
   'tool.accept': ['可处理：{kind}', 'Accepts: {kind}'],
-  'tool.filesInfo': ['{n} / 最多 300', '{n} / up to 300'],
+  'tool.filesInfo': ['{n} / 最多 1000', '{n} / up to 1000'],
   'tool.noOptions': ['这个工具没有需要调整的选项，直接处理就好。', 'This tool has no options — just run it.'],
   'tool.addOutputDir': ['加上上次的输出文件夹', 'Add last output folder'],
   'tool.recentRuns': ['这个工具最近的处理记录', 'Recent runs with this tool'],
@@ -1356,6 +1356,10 @@ export const STRINGS = {
   'err.TABLE_READ_FAILED': ['没能读取这个表格。请确认文件没有损坏、没有被别的程序占用，然后再试。', 'Couldn\'t read this spreadsheet. Check that it isn\'t damaged or open in another program, then try again.'],
   'err.TABLE_WRITE_FAILED': ['没能写出表格文件。请检查输出位置和磁盘空间后再试。', 'Couldn\'t write the spreadsheet file. Check the output location and disk space, then try again.'],
   'err.INVALID_REPORT_FORMAT': ['报告格式不对。请选择 Markdown、TXT 或 JSON。', 'That report format isn\'t valid. Choose Markdown, TXT or JSON.'],
+  'err.INVALID_RULES': ['归类规则格式不对。每行写「目标文件夹: 关键词1, 关键词2, *.扩展名」，例如「01_问卷: 问卷, *.docx」。', 'Invalid organize rules. Use one line per folder: "Folder: keyword1, keyword2, *.ext", e.g. "01_Survey: survey, *.docx".'],
+  'err.OUTPUT_NOT_ENCRYPTED': ['源 PDF 受密码保护，编辑后的输出不再加密；如仍需保护，请对输出重新设置打开密码。', 'The source PDF was protected; the edited copy is no longer encrypted. If you still need protection, set an open password on the output again.'],
+  'err.FONT_GLYPH_MISSING': ['PDF 内置字体缺少要填写的字符（生僻字等），无法正确显示。请换用支持这些字符的字体，或删去这些字符后再试；本次没有写出可能显示成方框的结果。', 'The PDF font lacks glyphs for some characters (rare characters etc.), so they cannot be displayed correctly. Use a font that covers them or remove them and try again; nothing with missing-glyph boxes was written.'],
+  'err.INVALID_SKIP_ROWS': ['「跳过前 N 行」必须是 0 到 1000 之间的整数。', '"Skip first N rows" must be an integer between 0 and 1000.'],
 
   // ── 2026-12-30 核心迭代新增错误码（M1/M2/M4） ──
   'err.NO_TEXT_LAYER': ['这个 PDF 没有文字层，可能是扫描件。请先用「扫描件工作流」识别，或在转 Markdown 时打开「扫描页先 OCR」。', 'This PDF has no text layer (it may be a scan). Run the scan workflow first, or turn on "OCR scanned pages" when converting to Markdown.'],

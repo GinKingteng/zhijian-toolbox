@@ -52,7 +52,7 @@ test('2026-12-30 新增工具都在目录里且选项 key 符合契约', () => {
     'image-effects': ['radius', 'shadow', 'shadowBlur', 'shadowOpacity', 'shadowOffsetY', 'borderWidth', 'borderColor', 'format'],
     'office-to-image': ['format', 'dpi'],
     'office-to-text': ['tabular'],
-    'file-organize': ['layout', 'dryRun'],
+    'file-organize': ['layout', 'rules', 'dryRun'],
   };
   for (const [id, keys] of Object.entries(expectNew)) {
     const tl = TOOLS.find((t) => t.id === id);
@@ -74,6 +74,28 @@ test('每个 PDF 输入工具都有统一的 password 选项（加密 PDF 全链
   assert.deepEqual(noPw, [], `缺 password 选项：${noPw.join(', ')}`);
   // PDF 分类 22 个 + 图片类里的 pdf-to-images（PDF 输入）
   assert.ok(pdfTools.length >= 23);
+});
+
+test('第二轮真实场景修复选项都在目录里（可读性保护/水印参数/合版/去空格/表格导入/书签保留/页码/清空元数据/自定义归类）', () => {
+  const has = (id, key) => {
+    const tl = TOOLS.find((t) => t.id === id);
+    return !!tl && (tl.options || []).some((o) => o.key === key);
+  };
+  for (const [id, key] of [
+    ['image-compress', 'protectReadability'],
+    ['image-watermark', 'marginPct'], ['image-watermark', 'imageWidthPct'],
+    ['image-idphoto', 'layoutMode'], ['image-idphoto', 'perSheet'],
+    ['batch-rename', 'cleanSpaces'],
+    ['table-convert', 'skipRows'], ['table-convert', 'textColumns'],
+    ['pdf-merge', 'keepSourceBookmarks'],
+    ['pdf-page-numbers', 'pages'], ['pdf-page-numbers', 'format'],
+    ['pdf-metadata', 'clearAll'],
+    ['file-organize', 'rules'],
+  ]) assert.ok(has(id, key), `缺第二轮选项 ${id}.${key}`);
+  const fmt = TOOLS.find((t) => t.id === 'pdf-page-numbers').options.find((o) => o.key === 'format');
+  assert.ok(fmt.choices.some((c) => c.value === 'zhN'), 'pdf-page-numbers 缺 zhN 样式');
+  const org = TOOLS.find((t) => t.id === 'file-organize').options.find((o) => o.key === 'layout');
+  assert.ok(org.choices.some((c) => c.value === 'custom'), 'file-organize 缺 custom 方式');
 });
 
 test('增强选项都在目录里（P1 清单）', () => {

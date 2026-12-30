@@ -493,7 +493,7 @@ const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 let _toolMemoryTimer = 0;
 function cleanDraftOf(ts) {
   return {
-    files: (ts.files || []).slice(0, 300).map(String),
+    files: (ts.files || []).slice(0, 1000).map(String),
     options: sanitizeOptionsMap(ts.options || {}),
     outDir: ts.outDir || '',
     pickedPreset: ts.pickedPreset || '',
@@ -534,7 +534,7 @@ function loadToolMemory() {
       const at = Number(d.at) || 0;
       if (!at || Date.now() - at > DRAFT_TTL_MS) continue;
       state.toolDrafts[id] = {
-        files: Array.isArray(d.files) ? d.files.map(String).slice(0, 300) : [],
+        files: Array.isArray(d.files) ? d.files.map(String).slice(0, 1000) : [],
         options: sanitizeOptionsMap(d.options),
         outDir: typeof d.outDir === 'string' ? d.outDir : '',
         pickedPreset: typeof d.pickedPreset === 'string' ? d.pickedPreset : '',
@@ -1143,7 +1143,7 @@ function fileMetaOf(p) { const m = state.fileMeta || {}; return m[String(p)] || 
 function fileTypeLabel(p) { const e = extOfPath(p); return e ? e.slice(1).toUpperCase() : ''; }
 /** 向主进程询问文件大小（stat-paths 由主进程提供；旧主进程没有时静默降级为不显示大小）。 */
 async function ensureFileMeta(paths) {
-  const list = uniq((paths || []).map(String).filter(Boolean)).slice(0, 300);
+  const list = uniq((paths || []).map(String).filter(Boolean)).slice(0, 1000);
   state.fileMeta = state.fileMeta || {};
   const want = list.filter((p) => { const m = state.fileMeta[p]; return !m || !m.checked; });
   if (!want.length) return false;
@@ -2738,7 +2738,7 @@ function openTool(id, opts = {}) {
     const base = newEmptyToolState(id);
     base.result = (state.lastResultByTool && state.lastResultByTool[id]) || null;
     if (fresh) {
-      base.files = uniq(draft.files || []).slice(0, 300);
+      base.files = uniq(draft.files || []).slice(0, 1000);
       base.options = Object.assign(defaultsFor(tool), normalizeOptions(tool, draft.options || {}));
       base.outDir = draft.outDir || '';
       const dp = draft.pickedPreset ? state.presets.find((p) => p.id === draft.pickedPreset && p.tool === id) : null;
@@ -2777,7 +2777,7 @@ function openTool(id, opts = {}) {
     }
     const seen = new Set(ts.files);
     let over = false;
-    for (const s of accepted) { if (seen.has(s)) continue; if (ts.files.length >= 300) { over = true; break; } seen.add(s); ts.files.push(s); }
+    for (const s of accepted) { if (seen.has(s)) continue; if (ts.files.length >= 1000) { over = true; break; } seen.add(s); ts.files.push(s); }
     if (over) toast(t('tool.overLimit'));
     if (rejected.length) ts.rejectedFiles = rejected.slice(0, 20).concat(ts.rejectedFiles || []).slice(0, 50);
   }
@@ -2900,7 +2900,7 @@ async function addPathsToTool(paths) {
   let added = 0; let over = false;
   for (const p of classification.accepted) {
     if (seen.has(p)) continue;
-    if (ts.files.length >= 300) { over = true; break; }
+    if (ts.files.length >= 1000) { over = true; break; }
     seen.add(p); ts.files.push(p); added += 1;
   }
   if (classification.rejected.length) {
@@ -2955,7 +2955,7 @@ async function addFolderToTool(kind) {
 function homeMerge(paths) {
   const seen = new Set(state.homeFiles);
   let added = 0;
-  for (const p of paths || []) { const s = String(p); if (seen.has(s)) continue; if (state.homeFiles.length >= 300) { toast(t('tool.overLimit')); break; } seen.add(s); state.homeFiles.push(s); added += 1; }
+  for (const p of paths || []) { const s = String(p); if (seen.has(s)) continue; if (state.homeFiles.length >= 1000) { toast(t('tool.overLimit')); break; } seen.add(s); state.homeFiles.push(s); added += 1; }
   return added;
 }
 
@@ -2995,7 +2995,7 @@ function reminderOn() { return LS.get('zj.reminder.v1', true) !== false; }
 
 function enqueueRunWith(tl, files, options, outDir) {
   if (!tl) return false;
-  const list = uniq((files || []).map(String).filter(Boolean)).slice(0, 300);
+  const list = uniq((files || []).map(String).filter(Boolean)).slice(0, 1000);
   // 目录里 min=0 的工具（如二维码生成）允许零文件入队；其余工具仍要求至少一个输入。
   if (!list.length && toolMin(tl) > 0) { toast(t('tool.needFile')); return false; }
   const opts = options && typeof options === 'object' ? options : {};
@@ -3391,7 +3391,7 @@ function startToolWith(tl, paths, options) {
   if (state.tool.id && state.tool.id !== tl.id) rememberToolDraft();
   const useOpts = options && typeof options === 'object' ? normalizeOptions(tl, options) : null;
   state.tool = newEmptyToolState(tl.id);
-  state.tool.files = uniq(paths || []).slice(0, 300);
+  state.tool.files = uniq(paths || []).slice(0, 1000);
   state.tool.options = useOpts ? Object.assign(defaultsFor(tl), useOpts) : defaultsFor(tl);
   if (!useOpts) {
     const defP = state.presets.find((p) => p.id === presetDefaultId(tl.id) && p.tool === tl.id);

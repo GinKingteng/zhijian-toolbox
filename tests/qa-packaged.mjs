@@ -43,7 +43,7 @@ const fx = path.join(tmp, '测试 素材');
 const outDir = path.join(tmp, '集合 输出');
 const dataDir = path.join(tmp, 'data');
 const badDir = path.join(tmp, 'bad');
-const manyDir = path.join(fx, '批量 301');
+const manyDir = path.join(fx, '批量 1001');
 const missingSrcDir = path.join(tmp, '待删 素材');
 for (const d of [fx, outDir, dataDir, badDir, manyDir, missingSrcDir]) fs.mkdirSync(d, { recursive: true });
 // 测试从中文界面开始（Windows CI 默认 locale 为 en-US，否则首屏是英文）；onboarded=true 跳过首启欢迎层，统计关闭。
@@ -140,7 +140,7 @@ fs.writeFileSync(F.emptyPdf, '');
 fs.writeFileSync(F.badJpg, 'this is not an image');
 fs.writeFileSync(F.emptyPng, '');
 const tinyPng = await sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 51, g: 102, b: 153 } } }).png().toBuffer();
-for (let i = 1; i <= 301; i += 1) fs.writeFileSync(path.join(manyDir, `批量图 ${String(i).padStart(3, '0')}.png`), tinyPng);
+for (let i = 1; i <= 1001; i += 1) fs.writeFileSync(path.join(manyDir, `批量图 ${String(i).padStart(4, '0')}.png`), tinyPng);
 fs.writeFileSync(path.join(fx, 'pic.png'), tinyPng);
 fs.writeFileSync(F.html, `<!doctype html><html><head><meta charset="utf-8"><title>Plain</title><style>body{font-family:sans-serif;padding:24px;} h1{color:#124b43;}</style></head><body><h1>Original Title</h1><p id="para">Hello world editable text</p><img id="pic" src="pic.png" alt="Old alt" width="120" height="80"><a href="https://example.com/">link</a><script>window.__ran=1;document.body.setAttribute('data-script-ran','1');</script></body></html>`);
 await makeFormPdf(F.formPdf);
@@ -1002,19 +1002,19 @@ async function main() {
     return out.join(' | ');
   });
 
-  // ===== M. 批量上限 300 =====
-  await check('批量上限', '选择含 301 张图片的文件夹 → 明确提示分批，且不加入任何文件', async () => {
+  // ===== M. 批量上限 1000 =====
+  await check('批量上限', '选择含 1001 张图片的文件夹 → 明确提示分批，且不加入任何文件', async () => {
     await freshTool('image-compress');
     await evalJS(`(() => { const t = document.querySelector('#toast'); if (t) { t.hidden = true; t.textContent = ''; } return true; })()`);
     setPick({ folder: manyDir });
     const r = await clickSel('#pick-folder-btn');
     assert.equal(r, 'ok', '添加文件夹按钮不可用');
-    await waitFor(`!document.querySelector('#toast').hidden && /太多|分批|300/.test(document.querySelector('#toast').textContent)`, 20000);
+    await waitFor(`!document.querySelector('#toast').hidden && /太多|分批|1000/.test(document.querySelector('#toast').textContent)`, 20000);
     const text = await textOf('#toast');
     assert.ok(/太多|分批/.test(text), '提示应说明文件太多需分批: ' + text);
     assert.equal(await appState(`s.tool.files.length`), 0, '超限时不应静默加入部分文件');
     assert.equal(await evalJS(`document.querySelectorAll('#tool-files .file-row').length`), 0);
-    await shot('zh-15-超过批量上限300提示.png');
+    await shot('zh-15-超过批量上限1000提示.png');
     return text;
   });
   await check('批量上限', '超限后仍可重新选择少量文件继续使用', async () => {

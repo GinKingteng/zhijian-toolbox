@@ -160,32 +160,32 @@ test('scanDir/expandInputs：混合文件夹、跳过隐藏项/输出目录/node
   assert.deepEqual(deep.files.map((p) => path.basename(p)), ['ok.png']);
 });
 
-test('批量上限 300：恰好 300 通过，301 明确报 TOO_MANY_FILES（不静默截断）', async () => {
-  const dir = fresh('limit300');
-  for (let i = 0; i < 300; i += 1) touch(path.join(dir, `图${String(i + 1).padStart(3, '0')}.png`));
+test('批量上限 1000：恰好 1000 通过，1001 明确报 TOO_MANY_FILES（不静默截断）', async () => {
+  const dir = fresh('limit1000');
+  for (let i = 0; i < 1000; i += 1) touch(path.join(dir, `图${String(i + 1).padStart(4, '0')}.png`));
   // 再放一些非匹配文件，不应计入上限
   for (let i = 0; i < 50; i += 1) touch(path.join(dir, `note-${i}.txt`));
   const okScan = await scanDir(dir, true, false);
-  assert.equal(okScan.files.length, 300);
+  assert.equal(okScan.files.length, 1000);
   assert.equal(okScan.truncated, false);
   const list = await expandInputs([dir], true, false);
-  assert.equal(list.length, 300);
-  assert.equal(MAX_FILES, 300);
-  // 第 301 个文件
+  assert.equal(list.length, 1000);
+  assert.equal(MAX_FILES, 1000);
+  // 第 1001 个文件
   touch(path.join(dir, '溢出.png'));
   const overScan = await scanDir(dir, true, false);
-  assert.equal(overScan.files.length, 300);
+  assert.equal(overScan.files.length, 1000);
   assert.equal(overScan.truncated, true);
   await assert.rejects(expandInputs([dir], true, false), (e) => e.code === 'TOO_MANY_FILES');
-  // 显式传入 301 个文件路径（如系统多选）
-  const files301 = Array.from({ length: 301 }, (_, i) => okScan.files[i % 300]);
-  files301[300] = path.join(dir, '溢出.png');
-  await assert.rejects(expandInputs(files301, true, false), (e) => e.code === 'TOO_MANY_FILES');
+  // 显式传入 1001 个文件路径（如系统多选）
+  const files1001 = Array.from({ length: 1001 }, (_, i) => okScan.files[i % 1000]);
+  files1001[1000] = path.join(dir, '溢出.png');
+  await assert.rejects(expandInputs(files1001, true, false), (e) => e.code === 'TOO_MANY_FILES');
   // 多目录累加超过上限
-  const dir2 = fresh('limit300-b');
+  const dir2 = fresh('limit1000-b');
   touch(path.join(dir2, 'extra.png'));
-  const dirA = fresh('limit300-a');
-  for (let i = 0; i < 300; i += 1) touch(path.join(dirA, `a${i}.png`));
+  const dirA = fresh('limit1000-a');
+  for (let i = 0; i < 1000; i += 1) touch(path.join(dirA, `a${i}.png`));
   await assert.rejects(expandInputs([dirA, dir2], true, false), (e) => e.code === 'TOO_MANY_FILES');
 });
 

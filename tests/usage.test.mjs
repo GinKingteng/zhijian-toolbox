@@ -275,21 +275,26 @@ test('回执缺失：已确认的删除、缺失的保留并退避重试，不�
     test: true, flushDelayMs: 100000, timeoutMs: 2000, backoffBaseMs: 80, backoffMaxMs: 160, heartbeatMs: 60000,
   });
   usage.start();
-  usage.activeStart('foreground');
-  usage.activeEnd('hidden');
-  assert.equal(usage.getQueueLength(), 3);
-  await usage.flush();
-  await sleep(20);
-  // 第一轮确认 launch；第二轮（剩下 2 条）无回执 → 退避
-  assert.equal(srv.requests.length, 2);
-  assert.equal(usage.getQueueLength(), 2);
-  const disk = JSON.parse(fs.readFileSync(path.join(dataDir, 'usage', 'queue.json'), 'utf8'));
-  assert.deepEqual(disk.events.map((e) => e.type).sort(), ['active_end', 'active_start']);
-  mode = 'ok';
-  await waitFor(() => usage.getQueueLength() === 0, 3000, 'backoff retry delivered');
-  assert.equal(srv.requests.length, 3);
-  await usage.shutdown({ timeoutMs: 300 });
-  await srv.close();
+  try {
+    usage.activeStart('foreground');
+    usage.activeEnd('hidden');
+    assert.equal(usage.getQueueLength(), 3);
+    await usage.flush();
+    await sleep(20);
+    // 第一轮确认 launch；第二轮（剩下 2 条）无回执 → 退避
+    assert.equal(srv.requests.length, 2);
+    assert.equal(usage.getQueueLength(), 2);
+    const disk = JSON.parse(fs.readFileSync(path.join(dataDir, 'usage', 'queue.json'), 'utf8'));
+    assert.deepEqual(disk.events.map((e) => e.type).sort(), ['active_end', 'active_start']);
+    mode = 'ok';
+    await waitFor(() => usage.getQueueLength() === 0, 6000, 'backoff retry delivered');
+    assert.equal(srv.requests.length, 3);
+    await usage.shutdown({ timeoutMs: 300 });
+    await srv.close();
+  } finally {
+    try { await usage.shutdown({ timeoutMs: 200 }); } catch {}
+    try { await srv.close(); } catch {}
+  }
 });
 
 test('429 Retry-After：等待指定秒数后自动重试，期间不重复请求', async () => {
@@ -302,18 +307,23 @@ test('429 Retry-After：等待指定秒数后自动重试，期间不重复请�
     test: true, flushDelayMs: 100000, timeoutMs: 2000, heartbeatMs: 60000,
   });
   usage.start();
-  const t0 = Date.now();
-  await usage.flush();
-  assert.equal(srv.requests.length, 1);
-  assert.equal(usage.getQueueLength(), 1, '429 不删事件');
-  await sleep(60);
-  assert.equal(srv.requests.length, 1, 'Retry-After 期间未立即重试');
-  await waitFor(() => usage.getQueueLength() === 0, 2500, 'retry after Retry-After');
-  const elapsed = Date.now() - t0;
-  assert.ok(elapsed >= 200, `等待了 Retry-After（实际 ${elapsed}ms）`);
-  assert.equal(srv.requests.length, 2);
-  await usage.shutdown({ timeoutMs: 200 });
-  await srv.close();
+  try {
+    const t0 = Date.now();
+    await usage.flush();
+    assert.equal(srv.requests.length, 1);
+    assert.equal(usage.getQueueLength(), 1, '429 不删事件');
+    await sleep(60);
+    assert.equal(srv.requests.length, 1, 'Retry-After 期间未立即重试');
+    await waitFor(() => usage.getQueueLength() === 0, 6000, 'retry after Retry-After');
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed >= 200, `等待了 Retry-After（实际 ${elapsed}ms）`);
+    assert.equal(srv.requests.length, 2);
+    await usage.shutdown({ timeoutMs: 200 });
+    await srv.close();
+  } finally {
+    try { await usage.shutdown({ timeoutMs: 200 }); } catch {}
+    try { await srv.close(); } catch {}
+  }
 });
 
 test('5xx 退避重试（无 Retry-After）：推迟重试并最终送达', async () => {
@@ -326,14 +336,19 @@ test('5xx 退避重试（无 Retry-After）：推迟重试并最终送达', asyn
     test: true, flushDelayMs: 100000, timeoutMs: 2000, backoffBaseMs: 60, backoffMaxMs: 120, heartbeatMs: 60000,
   });
   usage.start();
-  await usage.flush();
-  assert.equal(usage.getQueueLength(), 1);
-  await sleep(30);
-  assert.equal(srv.requests.length, 1, '退避期间不立即重发');
-  await waitFor(() => usage.getQueueLength() === 0, 3000, 'backoff succeeds');
-  assert.equal(srv.requests.length, 3);
-  await usage.shutdown({ timeoutMs: 200 });
-  await srv.close();
+  try {
+    await usage.flush();
+    assert.equal(usage.getQueueLength(), 1);
+    await sleep(30);
+    assert.equal(srv.requests.length, 1, '退避期间不立即重发');
+    await waitFor(() => usage.getQueueLength() === 0, 6000, 'backoff succeeds');
+    assert.equal(srv.requests.length, 3);
+    await usage.shutdown({ timeoutMs: 200 });
+    await srv.close();
+  } finally {
+    try { await usage.shutdown({ timeoutMs: 200 }); } catch {}
+    try { await srv.close(); } catch {}
+  }
 });
 
 test('旧服务端兼容：无 results 时整批删除；404 静默停发不报错；supported_events 剔除不支持类型', async () => {

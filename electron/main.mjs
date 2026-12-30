@@ -387,7 +387,7 @@ async function callCore(toolId, files, o, ctx) {
       const preset = ['small', 'balanced', 'clear', 'max'].includes(o.preset) ? o.preset : 'balanced';
       if (qualityMode) {
         // 画质模式：按 preset 编码，不设目标、不缩尺寸，因此不校验 targetValue。
-        return compressImages(files, { ...base, isCancelled: ctx.isCancelled, qualityMode: true, preset, outFormat });
+        return compressImages(files, { ...base, isCancelled: ctx.isCancelled, qualityMode: true, preset, outFormat, protectReadability: o.protectReadability !== false });
       }
       let targetBytes = Number(o.targetBytes);
       if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
@@ -397,7 +397,7 @@ async function callCore(toolId, files, o, ctx) {
       if (!Number.isFinite(targetBytes) || targetBytes < 1024) throw new UserError('BAD_TARGET', '请填写目标大小（至少 1 KB）');
       return compressImages(files, {
         ...base, isCancelled: ctx.isCancelled, targetBytes, outFormat,
-        allowResize: o.allowResize !== false, preset, qualityMode: false,
+        allowResize: o.allowResize !== false, preset, qualityMode: false, protectReadability: o.protectReadability !== false,
       });
     }
     case 'image-convert': {
@@ -419,7 +419,7 @@ async function callCore(toolId, files, o, ctx) {
       });
     case 'image-watermark':
       return need(mediaExtra, 'watermarkImages', '加水印')(files, {
-        ...base, ...pick('text', 'imagePath', 'position', 'opacity', 'fontSize', 'color', 'format', 'quality'),
+        ...base, ...pick('text', 'imagePath', 'position', 'opacity', 'fontSize', 'color', 'format', 'quality', 'marginPct', 'imageWidthPct'),
       });
     case 'image-annotate':
       return need(mediaExtra, 'annotateImages', '标注打码')(files, { ...base, shapes: o.shapes, ...pick('format', 'quality') });
@@ -468,7 +468,7 @@ async function callCore(toolId, files, o, ctx) {
     case 'pdf-merge': {
       if (files.length < 2) throw new UserError('NEED_TWO', '合并至少需要 2 个 PDF 文件');
       const filename = String(o.filename || '合并文档').trim() || '合并文档';
-      return mergePdfs(files, { ...base, filename, ...pick('addBookmarks', 'password') });
+      return mergePdfs(files, { ...base, filename, ...pick('addBookmarks', 'keepSourceBookmarks', 'password') });
     }
     case 'pdf-split': {
       const mode = ['each', 'every', 'ranges', 'bookmarks'].includes(o.mode) ? o.mode : 'each';
@@ -576,7 +576,7 @@ async function callCore(toolId, files, o, ctx) {
     case 'batch-rename': {
       const opts = {
         ...base,
-        ...pick('find', 'replace', 'prefix', 'suffix', 'start', 'step', 'useIndex', 'dryRun', 'inPlace'),
+        ...pick('find', 'replace', 'prefix', 'suffix', 'start', 'step', 'useIndex', 'dryRun', 'inPlace', 'cleanSpaces'),
         conflictPolicy: ['skip', 'suffix'].includes(o.conflictPolicy) ? o.conflictPolicy : 'suffix',
         pattern: typeof o.pattern === 'string' ? o.pattern : undefined,
       };
@@ -592,7 +592,7 @@ async function callCore(toolId, files, o, ctx) {
       });
     case 'table-convert':
       return need(tableTools, 'convertTables', '表格转换')(files, {
-        ...base, ...pick('to', 'sheet', 'sep', 'bom', 'safe'),
+        ...base, ...pick('to', 'sheet', 'sep', 'bom', 'safe', 'skipRows', 'textColumns'),
       });
     case 'pdf-inspect':
       return need(pdfInspect, 'inspectPdfs', 'PDF 体检')(files, {
@@ -600,7 +600,7 @@ async function callCore(toolId, files, o, ctx) {
       });
     case 'image-idphoto':
       return need(photoId, 'makeIdPhotos', '证件照排版')(files, {
-        ...base, ...pick('spec', 'dpi', 'custom', 'fit', 'pad', 'layout'),
+        ...base, ...pick('spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet'),
       });
     case 'text-tidy':
       return need(fileTools, 'tidyTexts', '文本整理')(files, {

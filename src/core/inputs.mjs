@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ensureDir, isImage, isPdf, naturalCompare } from './files.mjs';
 import { UserError } from './errors.mjs';
 
-export const MAX_FILES = 300;
+export const MAX_FILES = 1000;
 export const MAX_DEPTH = 6;
 export const OUTPUT_FOLDERS = { zh: '指间轻转输出', en: 'Zhijian Qingzhuan Output' };
 const SKIP_DIRS = new Set(['node_modules', OUTPUT_FOLDERS.zh, OUTPUT_FOLDERS.en, '纸间输出', 'Zhijian Output']);
