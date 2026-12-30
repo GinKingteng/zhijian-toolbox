@@ -1,4 +1,4 @@
-// 指间轻转 · 57 工具统一目录（主进程与渲染层共用）
+// 指间轻转 · 60 工具统一目录（主进程与渲染层共用）
 // 字段：id, cat, num, name/desc (zh/en), kind, multiple, min, options[], component?
 
 const sel = (key, zhLabel, enLabel, choices, def) => ({
@@ -54,8 +54,8 @@ export const CATEGORIES = [
 export const TOOLS = [
   // ───────── 图片 13 ─────────
   C('image-compress', 'image', 'I01', '压缩图片', 'Compress images', 'images', true, {
-    d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。开启「保证不缩到看不清」时短边不会低于 480px（原图更小则不缩图），达不到目标会如实报告最小可达大小。',
-    ed: 'Compress each image to a target size without touching the original. With "Keep it readable" on, the short side never drops below 480 px (smaller originals are not resized); when the target is unreachable the smallest reachable size is reported.',
+    d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。开启「保证不缩到看不清」时短边不会低于 480px（原图更小则不缩图），达不到目标会如实报告最小可达大小。可选平台规格（淘宝主图 1200×1200 / 小红书 1080×1440）先自动裁剪为 JPEG 再按目标大小/画质压缩。',
+    ed: 'Compress each image to a target size without touching the original. With "Keep it readable" on, the short side never drops below 480 px (smaller originals are not resized); when the target is unreachable the smallest reachable size is reported. Optional platform specs (Taobao 1200×1200 / Xiaohongshu 1080×1440) crop to JPEG first, then compress to the target size/quality.',
     options: [
       num('targetValue', '目标大小', 'Target size', 500, 'KB/MB 数值', 1, 100000),
       sel('targetUnit', '单位', 'Unit', [['KB', 'KB', 'KB'], ['MB', 'MB', 'MB']], 'KB'),
@@ -64,6 +64,7 @@ export const TOOLS = [
       sw('protectReadability', '保证不缩到看不清（短边不低于 480px）', 'Keep it readable (short side at least 480 px)', true),
       sw('qualityMode', '只看画质不设目标', 'Use quality mode instead of target', false),
       sel('preset', '画质档位', 'Quality preset', [['small', '省空间', 'Smaller'], ['balanced', '均衡（推荐）', 'Balanced'], ['clear', '更清晰', 'Clearer'], ['max', '最高画质', 'Maximum']], 'balanced'),
+      sel('platform', '平台规格（自动裁剪尺寸，输出 JPEG）', 'Platform spec (crop to size, output JPEG)', [['none', '不套用', 'None'], ['taobao', '淘宝主图 1200×1200', 'Taobao main image 1200×1200'], ['xiaohongshu', '小红书 1080×1440', 'Xiaohongshu 1080×1440']], 'none'),
     ],
   }),
   C('image-convert', 'image', 'I02', '格式转换', 'Convert images', 'images', true, {
@@ -194,6 +195,11 @@ export const TOOLS = [
       sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
       sel('layoutMode', '排版方式', 'Sheet arrangement', [['per-file', '每张照片各出一版（原行为）', 'One sheet per photo (original behaviour)'], ['group', '多张照片合排一版', 'Group photos on one sheet']], 'per-file'),
       num('perSheet', '每版张数（0=排满自动网格）', 'Photos per sheet (0 = auto grid)', 0, '张', 0, 50),
+      area('roster', '名单匹配（每行：匹配文本,工号,姓名；匹配到→按 工号_姓名 命名；未在名单的照片不输出）', 'Roster (one per line: match text, ID, name; matched photos are named ID_Name; photos not on the list are skipped)', '', '张伟,WH2026001,张伟', 'Zhang Wei,WH2026001,Zhang Wei'),
+      sw('dedupe', '重复照片只保留第一张', 'Keep only the first of identical photos', false),
+      sw('mirror', '自拍水平翻转', 'Mirror selfies horizontally', false),
+      sw('autoOrient', '横拍照片自动转正（宽>高 时顺时针 90°）', 'Auto-rotate landscape photos (clockwise 90° when wider than tall)', false),
+      sel('cropAnchor', '裁剪对齐（cover 时）', 'Crop anchor (cover)', [['center', '居中', 'Centre'], ['top', '保留顶部（头顶）', 'Keep top']], 'center'),
     ],
   }),
   C('image-ico', 'image', 'I14', 'ICO 图标', 'ICO icons', 'images', true, {
@@ -406,7 +412,16 @@ export const TOOLS = [
       pw(),
     ],
   }),
-  // ───────── Office 7 ─────────
+  C('pdf-stamp-batch', 'pdf', 'P23', '无框表单套打（按坐标）', 'Stamp at fixed positions', 'any', true, {
+    d: '给没有表单框的 PDF 模板按坐标批量套打（如家长通知书、编号签收页）：模板 PDF + 数据表（CSV/Excel）+ 位置模板 JSON。先用「生成坐标网格」量好坐标：x/y 单位 mm，原点为页面左上角；空值不画、保持模板原样；输出每行一份可搜索 PDF + 套打报告。适合没有 AcroForm 的模板。', ed: 'Batch-stamp a PDF template that has no form fields at fixed coordinates (e.g. parent notices, numbered receipt pages): template PDF + data table (CSV/Excel) + layout JSON. Measure coordinates first with the grid action: x/y are mm from the top-left corner; empty values are left untouched; one searchable PDF per row plus a stamping report. For templates without AcroForm fields.',
+    options: [
+      sel('action', '操作', 'Action', [['stamp', '批量套打', 'Stamp rows'], ['grid', '生成坐标网格（量坐标用，只需 PDF）', 'Create coordinate grid (PDF only)']], 'stamp'),
+      area('layout', '位置模板（JSON：fields 数组，column/page/x/y/size/align；x,y 为 mm，原点左上）', 'Layout (JSON: fields array with column/page/x/y/size/align; x,y in mm from top-left)', '', '{"fields":[{"column":"姓名","page":1,"x":20,"y":30,"size":14},{"column":"分数","page":1,"x":20,"y":45,"size":12}]}', '{"fields":[{"column":"Name","page":1,"x":20,"y":30,"size":14}]}'),
+      txt('nameColumn', '输出文件名模板（可用 {列名}，留空自动找 文件名/name/filename 列，否则 行N）', 'Output name template (use {column}; blank = auto 文件名/name/filename, else RowN)', '', '例：{班级}-{学号}-{姓名}-家长通知书', 'e.g. {Class}-{ID}-{Name}-notice'),
+      pw(),
+    ],
+  }),
+  // ───────── Office 10 ─────────
   C('docx-compress', 'office', 'O01', 'Word 压缩', 'Compress Word', 'docx', true, {
     d: '重新打包 Word 文件，或连同内嵌图片一起压缩；原文件不动。', ed: 'Repack a Word document, or also compress embedded images; your original stays untouched.',
     options: [
@@ -468,7 +483,18 @@ export const TOOLS = [
       sw('tabular', '表格用制表符分行', 'Tables as tab-separated rows', true),
     ],
   }),
-  // ───────── OCR 3 ─────────
+  C('table-merge', 'office', 'O10', '跨表合并/对账/脱敏', 'Merge, compare & mask tables', 'tables', true, {
+    d: '把多张 Excel/CSV 合在一起：纵向拼接（append）、按关键列带出另一张表的列（join）、按关键列对比两表生成对账差异清单（diff：输出 仅在主表 / 仅在附表 / 不一致 三个工作表）、按列脱敏（mask：手机号/姓名/地址/邮箱/身份证/全部）。保留 0301 前导零与长号码文本；不修改原文件。', ed: 'Combine Excel/CSV files: append rows; join columns from another table by a key; diff two tables by key into three sheets (only in main / only in other / mismatched); mask columns (phone/name/address/email/ID/all). Leading-zero IDs stay text; originals untouched.',
+    options: [
+      sel('action', '操作', 'Action', [['append', '纵向拼接（多表合一）', 'Append rows'], ['join', '按关键列合并（带出附表列）', 'Join by key'], ['diff', '按关键列对账（差异清单）', 'Diff by key'], ['mask', '按列脱敏', 'Mask columns']], 'append'),
+      txt('keyColumn', '关键列（join/diff 必填，如 学号、运单号）', 'Key column (required for join/diff, e.g. StudentID, tracking no.)', '', '', ''),
+      txt('valueColumns', '附加/比对列（join=附表要带入的列；diff=要比对的列；逗号分隔，留空=自动）', 'Value columns (join = columns from the other table; diff = columns to compare; comma separated, blank = auto)', '', '', ''),
+      txt('maskColumns', '要脱敏的列（mask 必填，逗号分隔）', 'Columns to mask (required for mask, comma separated)', '', '', ''),
+      sel('maskMode', '脱敏方式（mask）', 'Mask mode (mask)', [['auto', '自动识别（手机号/姓名/地址/邮箱/身份证）', 'Auto-detect'], ['phone', '手机号', 'Phone'], ['name', '姓名', 'Name'], ['address', '地址', 'Address'], ['email', '邮箱', 'Email'], ['idcard', '身份证', 'ID number'], ['full', '全部 ***', 'All ***']], 'auto'),
+      txt('outputName', '输出文件名（可留空）', 'Output name (optional)', '', '', ''),
+    ],
+  }),
+  // ───────── OCR 4 ─────────
   C('ocr-recognize', 'ocr', 'R01', '文字识别', 'Recognize text', 'images-pdf', true, {
     d: '使用本机系统识别把图片/扫描 PDF 转成 TXT、Word 或可搜索 PDF；运行后可在结果区对 TXT/Word 做校对（可搜索 PDF 暂不支持文字回写）。', ed: 'Use system OCR to convert images/scanned PDFs to TXT, Word or searchable PDF; after the run, TXT/Word results can be proofread in the result area (searchable PDF text is not rewritten yet).',
     options: [
@@ -494,12 +520,21 @@ export const TOOLS = [
     d: '把图片/扫描件 PDF 里的表格识别为 Excel（启发式：合并单元格/多表头尽力而为，结果请核对；每页一个工作表）。', ed: 'Recognize tables from images/scanned PDFs into Excel (heuristic: merged cells and multi-row headers are best effort — verify the output; one sheet per page).',
     options: [txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''), txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'), pw()],
   }),
+  C('ocr-extract', 'ocr', 'R04', '字段抽取（订单/发票）', 'Extract fields (orders/invoices)', 'images-pdf', true, {
+    d: '从图片/扫描件 PDF 里识别文字并按规则抽取订单号、运单号、金额、发票号码、开票日期、销售方、购买方，汇总成 Excel（启发式，请核对；需要系统文字识别组件）。英文/中文标签均可识别，标签后无内容则留空。', ed: 'OCR images/scanned PDFs and extract order no., tracking no., amount, invoice no., date and seller/buyer into an Excel summary (heuristic — verify; uses the system OCR component). Chinese/English labels are recognized; missing values stay empty.',
+    options: [
+      txt('types', '抽取字段（逗号分隔：订单号,运单号,金额,发票号码,开票日期,销售方,购买方）', 'Fields (comma separated: 订单号,运单号,金额,发票号码,开票日期,销售方,购买方)', '订单号,运单号,金额', '', ''),
+      txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''),
+      txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank all)', '', '1-3,5', '1-3,5'),
+      pw(),
+    ],
+  }),
   // ───────── Web 1 ─────────
   C('html-edit', 'web', 'W01', '编辑网页', 'Edit webpage', 'html', false, {
     d: '可视化编辑本地网页、文件夹或压缩包：改文字、换图、调样式后另存新文件；原文件不动。', ed: 'Visually edit a local page, folder or archive: change text, images and styles, then save a new copy. Your original stays untouched.',
     editor: 'html',
   }),
-  // ───────── File 3 ─────────
+  // ───────── File 7 ─────────
   C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
     d: '按查找替换/命名规则/前缀后缀/序号批量重命名，先预览；默认不覆盖。命名规则可用 {name} {index} {date} {parent} {ext}；原地重命名可在结果区撤销上一次；开启「去掉文件名里的空格」可一步清掉名字中的空格。', ed: 'Batch rename by find/replace, naming pattern, prefix/suffix and numbering with preview; never overwrites. Patterns support {name} {index} {date} {parent} {ext}; an in-place rename can be undone once from the result area; "Remove spaces" strips spaces from the final name in the same step.',
     options: [
@@ -548,24 +583,30 @@ export const TOOLS = [
     ],
   }),
   C('file-duplicates', 'file', 'F05', '重复文件查找', 'Find duplicate files', 'any', true, {
-    d: '先按文件大小分组，再对同大小文件流式计算 SHA-256 找重复；只报告或把多余副本移到指定文件夹，不删除。', ed: 'Group files by size, then stream SHA-256 over equal-size files to find duplicates; report only or move extra copies to a chosen folder, never delete.',
+    d: '找重复文件：默认按文件大小分组后再流式计算 SHA-256（完全相同）；可选「近似图片（dHash）」按汉明距离分组，并可同时标出低清晰度图片。只报告或把多余副本移到指定文件夹，不删除；「每组保留哪一份」可选 输入顺序第一个 / 最新修改 / 最早修改。', ed: 'Find duplicate files: by default group by size then stream SHA-256 (exact copies); optionally group similar images by dHash Hamming distance and flag blurry images. Report only or move extra copies to a folder, never delete; choose which copy to keep: first in input order / newest / oldest.',
     options: [
       sel('action', '操作', 'Action', [['report', '只生成报告', 'Report only'], ['move', '把多余副本移到文件夹', 'Move extra copies']], 'report'),
       txt('moveDir', '移动目标文件夹（移动时必填）', 'Destination folder (required when moving)', '', '', ''),
+      sel('match', '查重方式', 'Match mode', [['exact', '完全相同（SHA-256）', 'Exact (SHA-256)'], ['similar', '近似图片（dHash）', 'Similar images (dHash)']], 'exact'),
+      num('threshold', '近似阈值（汉明距离 0–32，越大越宽松）', 'Similarity threshold (Hamming 0–32, larger = looser)', 8, '', 0, 32),
+      sw('blurDetect', '同时标出低清晰度图片', 'Also flag blurry images', false),
+      sel('keepBy', '每组保留哪一份', 'Which copy to keep', [['first', '输入顺序第一个', 'First in input order'], ['newest', '最新修改的', 'Newest'], ['oldest', '最早修改的', 'Oldest']], 'first'),
     ],
   }),
   C('qr-code', 'file', 'F06', '二维码', 'QR code', 'any', true, {
-    d: '生成二维码 PNG（内容必填），或从图片识别二维码并输出文本。只识别单码、正对、清晰的图片，不识别条形码。', ed: 'Generate a QR code PNG from text, or decode a QR code from images into text. Decoding supports a single, sharp, straight-on code; 1D barcodes are not supported.',
+    d: '生成二维码 PNG（内容必填；把 CSV/Excel 一起选入则按表批量生成，每行一张并输出二维码汇总.txt），或从图片识别二维码并输出文本与识别汇总.txt。只识别单码、正对、清晰的图片，不识别条形码。', ed: 'Generate a QR code PNG from text (or select a CSV/Excel to batch-generate one PNG per row plus a QR summary.txt), or decode QR codes from images into text with a recognition summary.txt. Decoding supports a single, sharp, straight-on code; 1D barcodes are not supported.',
     min: 0,
     options: [
       sel('action', '操作', 'Action', [['generate', '生成二维码', 'Generate'], ['decode', '识别二维码', 'Decode']], 'generate'),
       area('text', '二维码内容（生成时必填）', 'QR content (required to generate)', '', '要写进二维码的文字或网址', 'Text or URL to encode'),
       num('size', '图片边长（像素）', 'Image size (px)', 256, 'px', 64, 2048),
       sel('level', '容错级别', 'Error correction', [['L', 'L（低，约 7%）', 'L (low, ~7%)'], ['M', 'M（中，约 15%，推荐）', 'M (medium, ~15%, recommended)'], ['Q', 'Q（较高，约 25%）', 'Q (quartile, ~25%)'], ['H', 'H（高，约 30%）', 'H (high, ~30%)']], 'M'),
+      txt('contentColumn', '批量生成：内容列（留空自动找 内容/链接/url 列，否则第一列）', 'Batch generate: content column (blank = auto 内容/链接/url, else first column)', '', '', ''),
+      txt('nameColumn', '批量生成：文件名列（留空自动找 文件名/name/编号 列，否则 qr-001…）', 'Batch generate: file name column (blank = auto 文件名/name/编号, else qr-001…)', '', '', ''),
     ],
   }),
   C('file-organize', 'file', 'F07', '按规则归类', 'Organize into folders', 'any', true, {
-    d: '按规则把文件归到子文件夹：按扩展名、按修改时间的年/月，或自定义规则；先预览（默认只预览），开启移动后才移动，不删除。自定义规则每行「目标文件夹: 关键词, *.扩展名」，按文件名（含扩展名）从上到下第一条命中，未命中归入「未分类」。', ed: 'File files into subfolders by extension, by modified date (year/month), or with custom rules. Preview by default; files move only when preview is off, and nothing is deleted. Custom rules: one per line, "Folder: keyword, *.ext"; the first match against the file name (with extension) wins, unmatched files go to "未分类".',
+    d: '按规则把文件归到子文件夹：按扩展名、按修改时间的年/月，或自定义规则；先预览（默认只预览），开启移动后才移动，不删除。自定义规则每行「目标文件夹: 关键词, *.扩展名」，按文件名（含扩展名）从上到下第一条命中，未命中归入「未分类」；目标文件夹可用 `/` 建多级目录（如 财务/2026-11/发票）。', ed: 'File files into subfolders by extension, by modified date (year/month), or with custom rules. Preview by default; files move only when preview is off, and nothing is deleted. Custom rules: one per line, "Folder: keyword, *.ext"; the first match against the file name (with extension) wins, unmatched files go to "未分类". Target folders may be nested with / (e.g. Finance/2026-11/Invoices).',
     options: [
       sel('layout', '归类方式', 'Group by', [['ext', '按扩展名', 'Extension'], ['date', '按修改时间（年/月）', 'Modified date (year/month)'], ['custom', '自定义规则', 'Custom rules']], 'ext'),
       area('rules', '自定义规则（每行：目标文件夹: 关键词1, 关键词2, *.扩展名）', 'Custom rules (one per line: Folder: keyword1, keyword2, *.ext)', '', '01_问卷: 问卷, *.docx\n02_访谈: 访谈, *.txt', '01_Survey: survey, *.docx\n02_Interview: interview, *.txt'),

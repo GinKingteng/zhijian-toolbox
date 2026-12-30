@@ -46,13 +46,16 @@ test('2026-12-30 新增工具都在目录里且选项 key 符合契约', () => {
     'zip-tool': ['action', 'filename'],
     'pdf-fill-batch': ['nameColumn', 'flatten', 'matchLoose', 'password'],
     'pdf-visual-organize': ['plan', 'password'],
-    'file-duplicates': ['action', 'moveDir'],
-    'qr-code': ['action', 'text', 'size', 'level'],
+    'file-duplicates': ['action', 'moveDir', 'match', 'threshold', 'blurDetect', 'keepBy'],
+    'qr-code': ['action', 'text', 'size', 'level', 'contentColumn', 'nameColumn'],
     'image-ico': ['sizes', 'square'],
     'image-effects': ['radius', 'shadow', 'shadowBlur', 'shadowOpacity', 'shadowOffsetY', 'borderWidth', 'borderColor', 'format'],
     'office-to-image': ['format', 'dpi'],
     'office-to-text': ['tabular'],
     'file-organize': ['layout', 'rules', 'dryRun'],
+    'pdf-stamp-batch': ['action', 'layout', 'nameColumn', 'password'],
+    'table-merge': ['action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName'],
+    'ocr-extract': ['types', 'languages', 'pages', 'password'],
   };
   for (const [id, keys] of Object.entries(expectNew)) {
     const tl = TOOLS.find((t) => t.id === id);
@@ -65,7 +68,7 @@ test('2026-12-30 新增工具都在目录里且选项 key 符合契约', () => {
       if (o.type === 'select') assert.ok(Array.isArray(o.choices) && o.choices.length >= 2, `${id}.${o.key} 选项集不完整`);
     }
   }
-  assert.equal(TOOL_COUNT, 57);
+  assert.equal(TOOL_COUNT, 60);
 });
 
 test('每个 PDF 输入工具都有统一的 password 选项（加密 PDF 全链路）', () => {

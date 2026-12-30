@@ -387,7 +387,7 @@ async function callCore(toolId, files, o, ctx) {
       const preset = ['small', 'balanced', 'clear', 'max'].includes(o.preset) ? o.preset : 'balanced';
       if (qualityMode) {
         // 画质模式：按 preset 编码，不设目标、不缩尺寸，因此不校验 targetValue。
-        return compressImages(files, { ...base, isCancelled: ctx.isCancelled, qualityMode: true, preset, outFormat, protectReadability: o.protectReadability !== false });
+        return compressImages(files, { ...base, isCancelled: ctx.isCancelled, qualityMode: true, preset, outFormat, protectReadability: o.protectReadability !== false, platform: o.platform || 'none' });
       }
       let targetBytes = Number(o.targetBytes);
       if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
@@ -397,7 +397,7 @@ async function callCore(toolId, files, o, ctx) {
       if (!Number.isFinite(targetBytes) || targetBytes < 1024) throw new UserError('BAD_TARGET', '请填写目标大小（至少 1 KB）');
       return compressImages(files, {
         ...base, isCancelled: ctx.isCancelled, targetBytes, outFormat,
-        allowResize: o.allowResize !== false, preset, qualityMode: false, protectReadability: o.protectReadability !== false,
+        allowResize: o.allowResize !== false, preset, qualityMode: false, protectReadability: o.protectReadability !== false, platform: o.platform || 'none',
       });
     }
     case 'image-convert': {
@@ -600,7 +600,7 @@ async function callCore(toolId, files, o, ctx) {
       });
     case 'image-idphoto':
       return need(photoId, 'makeIdPhotos', '证件照排版')(files, {
-        ...base, ...pick('spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet'),
+        ...base, ...pick('spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet', 'roster', 'dedupe', 'mirror', 'autoOrient', 'cropAnchor'),
       });
     case 'text-tidy':
       return need(fileTools, 'tidyTexts', '文本整理')(files, {
@@ -644,6 +644,24 @@ async function callCore(toolId, files, o, ctx) {
       return need(await import('../src/core/image-extras.mjs'), 'officeToTexts', 'Office 转文本')(files, { ...o, ...base });
     case 'file-organize':
       return need(await import('../src/core/file-more.mjs'), 'organizeFiles', '按规则归类')(files, { ...o, ...base });
+    case 'pdf-stamp-batch': {
+      const mod = await import('../src/core/pdf-stamp.mjs');
+      const pdfFile = files.find((f) => /\.pdf$/i.test(f));
+      if (!pdfFile) throw new UserError('NO_PDF_TEMPLATE', '请把要套打的 PDF 模板一起选入');
+      const action = o.action === 'grid' ? 'grid' : 'stamp';
+      if (action === 'grid') return need(mod, 'stampGrid', '生成坐标网格')(pdfFile, { ...o, ...base });
+      const dataFile = files.find((f) => /\.(csv|xlsx|xls)$/i.test(f));
+      if (!dataFile) throw new UserError('NO_DATA_TABLE', '请把 CSV 或 Excel 数据表一起选入');
+      return need(mod, 'stampPdfBatch', '无框表单套打')(pdfFile, dataFile, { ...o, ...base });
+    }
+    case 'table-merge':
+      return need(await import('../src/core/table-merge.mjs'), 'mergeTables', '跨表合并/对账/脱敏')(files, {
+        ...base, ...pick('action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName'),
+      });
+    case 'ocr-extract':
+      return need(await import('../src/core/ocr-extract.mjs'), 'extractFields', '字段抽取')(files, {
+        ...base, ...pick('types', 'languages', 'pages', 'password'),
+      });
     default:
       throw new UserError('BAD_TOOL', '未知的工具');
   }

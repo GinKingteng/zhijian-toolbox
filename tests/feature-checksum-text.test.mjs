@@ -25,12 +25,12 @@ const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
 const md5 = (buf) => crypto.createHash('md5').update(buf).digest('hex');
 
 // ===========================================================================
-// tool-catalog 契约：57 个工具（1.2.0 的 45 个 + 2026-12-30 核心迭代新增 12 个）
+// tool-catalog 契约：60 个工具（1.2.0 的 45 个 + 核心迭代三轮新增 15 个）
 // ===========================================================================
-test('tool-catalog：57 个工具；新工具 id/编号/分类/kind/选项默认值与中英标签；image-stitch 网格选项', () => {
-  assert.equal(TOOLS.length, 57);
+test('tool-catalog：60 个工具；新工具 id/编号/分类/kind/选项默认值与中英标签；image-stitch 网格选项', () => {
+  assert.equal(TOOLS.length, 60);
   const idx = (id) => TOOLS.findIndex((t) => t.id === id);
-  // 新工具都在各自分类末尾，且保持分类计数：图片 13 / PDF 18 / Office 7 / 文件 3
+  // 新工具都在各自分类末尾，且保持分类计数：图片 15 / PDF 23 / Office 10 / OCR 4 / 网页 1 / 文件 7
   assert.equal(idx('image-idphoto'), idx('image-pipeline') + 1);
   assert.equal(idx('pdf-inspect'), idx('pdf-annotate') + 1);
   assert.equal(idx('table-convert'), idx('pptx-organize') + 1);
@@ -39,7 +39,7 @@ test('tool-catalog：57 个工具；新工具 id/编号/分类/kind/选项默认
   // 每类工具数量
   const counts = {};
   for (const t of TOOLS) counts[t.cat] = (counts[t.cat] || 0) + 1;
-  assert.deepEqual(counts, { image: 15, pdf: 22, office: 9, ocr: 3, web: 1, file: 7 });
+  assert.deepEqual(counts, { image: 15, pdf: 23, office: 10, ocr: 4, web: 1, file: 7 });
 
   const check = (id, exp) => {
     const t = getTool(id);
@@ -65,7 +65,7 @@ test('tool-catalog：57 个工具；新工具 id/编号/分类/kind/选项默认
   check('text-tidy', { cat: 'file', num: 'F03', kind: 'texts', multiple: true, keys: ['trim', 'dropEmpty', 'dedupe', 'sort', 'case', 'eol', 'mdTable', 'bom', 'stats'], defaults: { trim: true, dropEmpty: true, dedupe: false, sort: 'none', case: 'none', eol: 'keep', mdTable: false, bom: false, stats: true } });
   check('table-convert', { cat: 'office', num: 'O07', kind: 'tables', multiple: true, keys: ['to', 'sheet', 'sep', 'bom', 'safe', 'skipRows', 'textColumns'], defaults: { to: 'csv', sheet: 'all', sep: 'comma', bom: true, safe: true, skipRows: 0, textColumns: '' } });
   check('pdf-inspect', { cat: 'pdf', num: 'P18', kind: 'pdfs', multiple: true, keys: ['report', 'password'], defaults: { report: 'md', password: '' } });
-  check('image-idphoto', { cat: 'image', num: 'I13', kind: 'images', multiple: false, keys: ['spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet'], defaults: { spec: '1inch', dpi: 300, custom: '', fit: 'cover', pad: 'white', layout: 'single', layoutMode: 'per-file', perSheet: 0 } });
+  check('image-idphoto', { cat: 'image', num: 'I13', kind: 'images', multiple: false, keys: ['spec', 'dpi', 'custom', 'fit', 'pad', 'layout', 'layoutMode', 'perSheet', 'roster', 'dedupe', 'mirror', 'autoOrient', 'cropAnchor'], defaults: { spec: '1inch', dpi: 300, custom: '', fit: 'cover', pad: 'white', layout: 'single', layoutMode: 'per-file', perSheet: 0, roster: '', dedupe: false, mirror: false, autoOrient: false, cropAnchor: 'center' } });
   // idphoto 选项范围锁定
   const idPhoto = getTool('image-idphoto');
   const dpiOpt = idPhoto.options.find((o) => o.key === 'dpi');
