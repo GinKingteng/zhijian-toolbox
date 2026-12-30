@@ -2,7 +2,7 @@
 
 **本地文档与图片工具箱 / Local PDF, image, Office, OCR and web toolbox for macOS and Windows.** Everything runs on your computer; file names and contents are never uploaded.
 
-[官网下载（macOS / Windows）](https://www.jianqingteng.com/qingtengfang/app/zhijian?c=gh) · [全部 45 个工具与截图](https://www.jianqingteng.com/qingtengfang/app/zhijian?c=gh) · [使用指南](https://www.jianqingteng.com/qingtengfang/guides/zhijian-40-tools?c=gh)
+[官网下载（macOS / Windows）](https://www.jianqingteng.com/qingtengfang/app/zhijian?c=gh) · [全部 60 个工具与截图](https://www.jianqingteng.com/qingtengfang/app/zhijian?c=gh) · [使用指南](https://www.jianqingteng.com/qingtengfang/guides/zhijian-40-tools?c=gh)
 
 [简体中文](#简体中文) · [English](#english)
 
