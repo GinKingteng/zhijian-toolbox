@@ -1,0 +1,269 @@
+// 指间轻转 · 证件照排版 I13（makeIdPhotos）
+// 规则（写进 tool-catalog 描述）：
+//   - 规格：1inch 一寸 25×35mm；big1inch 大一寸 33×48mm；2inch 二寸 35×49mm；small2inch 小二寸 35×45mm；custom 自定义像素（宽x高）
+//   - 单张像素 = round(物理 mm / 25.4 × DPI)；dpi 150–600，默认 300（custom 规格下 DPI 只写入元数据）
+//   - fit=cover（默认）：先按 EXIF 摆正，再居中裁剪填满（不保证人脸合规）；fit=contain：完整保留、空白补齐
+//   - pad=white（默认，仅 contain 生效）→ 白底 JPEG；pad=transparent（仅 contain 生效）→ 输出 PNG（带透明通道）
+//   - layout=single（默认）只出单张；photo6 → 6 寸相纸 4×6in（1200×1800 @300dpi）；photo5 → 5 寸 3.5×5in（1050×1500 @300dpi）
+//     相纸四周留边与照片间隔各 3mm（300dpi 下 35px），证件照按所选 DPI 的像素尺寸等比放入，行列自动铺满，居中排布
+//   - 不做换底、抠图、美颜
+// 输出：单张 <原名>-证件照.jpg（透明留白时为 .png）；排版 <原名>-排版.jpg（重名追加 -2 / -3；不覆盖输入）
+import fsp from 'node:fs/promises';
+import fs from 'node:fs';
+import path from 'node:path';
+import sharp from 'sharp';
+import { UserError, errorCodeOf } from './errors.mjs';
+import { assertFiles, baseOf, ensureDir, isImage, uniquePath } from './files.mjs';
+
+export const ID_PHOTO_SPECS = {
+  '1inch': { mmW: 25, mmH: 35, label: '一寸 25×35mm' },
+  big1inch: { mmW: 33, mmH: 48, label: '大一寸 33×48mm' },
+  '2inch': { mmW: 35, mmH: 49, label: '二寸 35×49mm' },
+  small2inch: { mmW: 35, mmH: 45, label: '小二寸 35×45mm' },
+};
+
+export const ID_PHOTO_PAPERS = {
+  photo6: { width: 1200, height: 1800, label: '6 寸相纸（4×6 英寸）' },
+  photo5: { width: 1050, height: 1500, label: '5 寸相纸（3.5×5 英寸）' },
+};
+
+/** 相纸排版固定 300 DPI；留边与间隔 3mm。 */
+export const PAPER_DPI = 300;
+export const PAPER_MARGIN_MM = 3;
+export const PAPER_GAP_MM = 3;
+const JPEG_QUALITY = 95;
+const MAX_CUSTOM_PX = 10000;
+
+function pickEnum(value, allowed, def, code, label) {
+  if (value === undefined || value === null || String(value).trim() === '') return def;
+  const v = String(value).trim().toLowerCase();
+  if (allowed.includes(v)) return v;
+  throw new UserError(code, `${label}不支持：${value}（可选：${allowed.join(' / ')}）`);
+}
+
+function requireOutDir(opts) {
+  const dir = typeof opts.outDir === 'string' ? opts.outDir.trim() : '';
+  if (!dir) throw new UserError('OUT_DIR_REQUIRED', '请先选择输出目录');
+  try {
+    ensureDir(dir);
+  } catch (err) {
+    throw new UserError('OUT_DIR_ERROR', `无法创建输出目录：${dir}（${(err && err.code) || (err && err.message)}）`);
+  }
+  return dir;
+}
+
+function availablePath(dir, base, ext, blocked = new Set()) {
+  const candidate = uniquePath(dir, base, ext);
+  if (blocked.has(path.resolve(candidate))) {
+    // 极端情况：输出名撞上输入文件 → 追加 -2/-3
+    const cleanExt = ext.startsWith('.') ? ext : '.' + ext;
+    const cleanBase = String(base).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 150) || 'output';
+    let i = 2;
+    let c = candidate;
+    do {
+      c = path.join(dir, `${cleanBase}-${i}${cleanExt}`);
+      i += 1;
+      if (i > 100000) throw new UserError('NAME_CONFLICT', '找不到可用的输出文件名');
+    } while (fs.existsSync(c) || blocked.has(path.resolve(c)));
+    return c;
+  }
+  return candidate;
+}
+
+function checkCancelled(opts) {
+  let cancelled = false;
+  if (opts && opts.signal && opts.signal.aborted) cancelled = true;
+  else if (opts && typeof opts.isCancelled === 'function') {
+    try {
+      cancelled = Boolean(opts.isCancelled());
+    } catch {
+      cancelled = false;
+    }
+  }
+  if (cancelled) throw new UserError('CANCELLED', '已取消');
+}
+
+function parseCustomSize(raw) {
+  const s = String(raw === undefined || raw === null ? '' : raw).trim();
+  const m = /^(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)$/.exec(s);
+  if (!m) {
+    throw new UserError('INVALID_CUSTOM_SIZE', `自定义尺寸格式不对：${s || '（空）'}（请填写「宽x高」，如 600x800）`);
+  }
+  const width = Math.round(Number(m[1]));
+  const height = Math.round(Number(m[2]));
+  if (!(width >= 1 && height >= 1)) throw new UserError('INVALID_CUSTOM_SIZE', '自定义尺寸的宽和高都必须大于 0');
+  if (width > MAX_CUSTOM_PX || height > MAX_CUSTOM_PX) {
+    throw new UserError('INVALID_SIZE', `自定义像素尺寸不能超过 ${MAX_CUSTOM_PX}×${MAX_CUSTOM_PX}`);
+  }
+  return { width, height };
+}
+
+/** 把一张图按规格渲染成证件照 buffer（EXIF 摆正 → cover 居中裁剪 / contain 留白 → 写 DPI 元数据）。 */
+async function renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi }) {
+  let p = sharp(input, { failOn: 'none' }).rotate();
+  if (fit === 'cover') {
+    p = p.resize(targetW, targetH, { fit: 'cover', position: 'centre' })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: JPEG_QUALITY, mozjpeg: true });
+  } else if (transparent) {
+    p = p.resize(targetW, targetH, { fit: 'contain', position: 'centre', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png({ compressionLevel: 9 });
+  } else {
+    p = p.resize(targetW, targetH, { fit: 'contain', position: 'centre', background: '#ffffff' })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: JPEG_QUALITY, mozjpeg: true });
+  }
+  // 写入输出 DPI 元数据的 density（JPEG JFIF / PNG pHYs）
+  p = p.withMetadata({ density: dpi });
+  const { data, info } = await p.toBuffer({ resolveWithObject: true });
+  return { data, info };
+}
+
+/** 在固定 300DPI 相纸上把证件照按行列铺满（居中、留边与间隔各 3mm、白底）；返回排版图 buffer 与行列/张数。 */
+async function composeLayout(photoBuf, targetW, targetH, layoutKey) {
+  const paper = ID_PHOTO_PAPERS[layoutKey];
+  const margin = Math.round((PAPER_MARGIN_MM * PAPER_DPI) / 25.4);
+  const gap = Math.round((PAPER_GAP_MM * PAPER_DPI) / 25.4);
+  const usableW = paper.width - 2 * margin;
+  const usableH = paper.height - 2 * margin;
+  if (targetW > usableW || targetH > usableH) {
+    throw new UserError('PHOTO_TOO_LARGE', `证件照 ${targetW}×${targetH} 像素放不下 ${paper.label} 的版心（${usableW}×${usableH} 像素，四周留边 ${PAPER_MARGIN_MM}mm）；请降低 DPI 或换用较小的规格`);
+  }
+  const cols = Math.floor((usableW + gap) / (targetW + gap));
+  const rows = Math.floor((usableH + gap) / (targetH + gap));
+  if (cols < 1 || rows < 1) {
+    throw new UserError('PHOTO_TOO_LARGE', `证件照 ${targetW}×${targetH} 像素放不下 ${paper.label} 的版心（${usableW}×${usableH} 像素）；请降低 DPI 或换用较小的规格`);
+  }
+  const count = cols * rows;
+  const totalW = cols * targetW + (cols - 1) * gap;
+  const totalH = rows * targetH + (rows - 1) * gap;
+  const startX = Math.round((paper.width - totalW) / 2);
+  const startY = Math.round((paper.height - totalH) / 2);
+  const layers = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      layers.push({ input: photoBuf, left: startX + c * (targetW + gap), top: startY + r * (targetH + gap) });
+    }
+  }
+  const { data, info } = await sharp({ create: { width: paper.width, height: paper.height, channels: 3, background: '#ffffff' } })
+    .composite(layers)
+    .jpeg({ quality: JPEG_QUALITY, mozjpeg: true })
+    .withMetadata({ density: PAPER_DPI })
+    .toBuffer({ resolveWithObject: true });
+  return {
+    data, info, cols, rows, count, margin, gap,
+    paperWidth: paper.width, paperHeight: paper.height, paper: layoutKey, paperLabel: paper.label, paperDpi: PAPER_DPI,
+  };
+}
+
+/**
+ * I13 证件照排版。
+ * 返回 { ok, items:[{ input, ok, output, width, height, dpi, spec, fit, pad, format, layout?:{ output, width, height, cols, rows, count, ... } }], outputs, failed, notes? }
+ */
+export async function makeIdPhotos(files, opts = {}) {
+  if (!Array.isArray(files) || files.length === 0) throw new UserError('NO_FILES', '请先选择文件');
+  const outDir = requireOutDir(opts);
+  await assertFiles(files, isImage, '证件照排版只支持常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF）');
+
+  const spec = pickEnum(opts.spec, ['1inch', 'big1inch', '2inch', 'small2inch', 'custom'], '1inch', 'INVALID_SPEC', '证件照规格');
+  const fit = pickEnum(opts.fit, ['cover', 'contain'], 'cover', 'INVALID_FIT', '适配方式');
+  const padMode = pickEnum(opts.pad, ['white', 'transparent'], 'white', 'INVALID_PAD', '留白颜色');
+  const layoutKey = pickEnum(opts.layout, ['single', 'photo6', 'photo5'], 'single', 'INVALID_LAYOUT', '排版');
+
+  let dpi = 300;
+  if (opts.dpi !== undefined && opts.dpi !== null && opts.dpi !== '') {
+    const n = Number(opts.dpi);
+    if (!Number.isFinite(n) || n < 150 || n > 600) throw new UserError('INVALID_DPI', `DPI 必须在 150 到 600 之间：${opts.dpi}`);
+    dpi = Math.round(n);
+  }
+
+  let targetW;
+  let targetH;
+  let specLabel;
+  if (spec === 'custom') {
+    ({ width: targetW, height: targetH } = parseCustomSize(opts.custom));
+    specLabel = `自定义 ${targetW}×${targetH}px`;
+  } else {
+    const s = ID_PHOTO_SPECS[spec];
+    targetW = Math.max(1, Math.round((s.mmW / 25.4) * dpi));
+    targetH = Math.max(1, Math.round((s.mmH / 25.4) * dpi));
+    specLabel = s.label;
+  }
+  // 透明留白只在 contain 时有效，且只能输出 PNG；其余情况输出 JPEG
+  const transparent = fit === 'contain' && padMode === 'transparent';
+  const outExt = transparent ? '.png' : '.jpg';
+  const outFormat = transparent ? 'png' : 'jpeg';
+
+  const blocked = new Set(files.map((f) => path.resolve(f)));
+  const items = [];
+  const warnings = [];
+  const total = files.length;
+  for (let i = 0; i < total; i += 1) {
+    checkCancelled(opts);
+    const input = files[i];
+    const name = path.basename(input);
+    if (typeof opts.onProgress === 'function') {
+      try {
+        opts.onProgress({ current: i + 1, total, file: input, stage: 'image-idphoto' });
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      const photo = await renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi });
+      const singleOut = availablePath(outDir, `${baseOf(input)}-证件照`, outExt, blocked);
+      await fsp.writeFile(singleOut, photo.data);
+      blocked.add(path.resolve(singleOut));
+      const item = {
+        input, ok: true, output: singleOut, width: targetW, height: targetH, dpi, spec, fit,
+        pad: padMode, format: outFormat, outputBytes: photo.data.length,
+      };
+      if (layoutKey !== 'single') {
+        const lay = await composeLayout(photo.data, targetW, targetH, layoutKey);
+        const layOut = availablePath(outDir, `${baseOf(input)}-排版`, '.jpg', blocked);
+        await fsp.writeFile(layOut, lay.data);
+        blocked.add(path.resolve(layOut));
+        item.layout = {
+          output: layOut, width: lay.paperWidth, height: lay.paperHeight, cols: lay.cols, rows: lay.rows,
+          count: lay.count, photos: lay.count, margin: lay.margin, gap: lay.gap,
+          paper: lay.paper, paperLabel: lay.paperLabel, dpi: lay.paperDpi, outputBytes: lay.data.length,
+        };
+      }
+      items.push(item);
+    } catch (err) {
+      if (err instanceof UserError && err.code === 'CANCELLED') throw err;
+      let e = err;
+      if (!(e instanceof UserError) && e && e.code && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY'].includes(e.code)) {
+        e = new UserError('FILE_ACCESS', `无法读取文件：${name}（${e.code}）`);
+      }
+      items.push({ input, ok: false, code: errorCodeOf(e, 'UNKNOWN'), error: (e && e.message) || String(e) });
+    }
+  }
+
+  const okItems = items.filter((it) => it.ok);
+  if (okItems.length === 0) {
+    const first = items[0] || {};
+    throw new UserError(first.code || 'UNKNOWN', first.error || '证件照排版失败');
+  }
+  const failedItems = items.filter((it) => !it.ok);
+  if (failedItems.length > 0) {
+    warnings.push(`有 ${failedItems.length} 个文件失败：${failedItems.map((f) => `${path.basename(f.input)}（${f.error}）`).join('；')}`);
+  }
+  const outputs = [];
+  for (const it of okItems) {
+    outputs.push(it.output);
+    if (it.layout && it.layout.output) outputs.push(it.layout.output);
+  }
+  const notes = [`证件照：${specLabel}，${dpi} DPI，单张 ${targetW}×${targetH} 像素（${fit === 'cover' ? '居中裁剪填满' : (transparent ? '留白透明' : '留白白底')}）`];
+  const withLayout = okItems.filter((it) => it.layout);
+  if (withLayout.length) {
+    const ly = withLayout[0].layout;
+    notes.push(`已排版：${ly.paperLabel} ${ly.width}×${ly.height} 像素（300 DPI），每行 ${ly.cols} 张 × ${ly.rows} 行 = ${ly.count} 张；相纸留边/间隔 ${PAPER_MARGIN_MM}mm`);
+  }
+  if (fit === 'cover') notes.push('裁剪按居中覆盖进行，不保证人脸合规；本工具不换背景、不抠图、不美颜，请对照办理要求核对');
+  if (transparent) notes.push('透明留白已输出 PNG（JPEG 不支持透明）');
+
+  const result = { ok: true, items, outputs, failed: failedItems.length, notes };
+  if (warnings.length) result.warnings = warnings;
+  return result;
+}

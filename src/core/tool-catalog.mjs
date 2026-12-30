@@ -1,4 +1,4 @@
-// 指间轻转 · 40 工具统一目录（主进程与渲染层共用）
+// 指间轻转 · 45 工具统一目录（主进程与渲染层共用）
 // 字段：id, cat, num, name/desc (zh/en), kind, multiple, min, options[], component?
 
 const sel = (key, zhLabel, enLabel, choices, def) => ({
@@ -50,7 +50,7 @@ export const CATEGORIES = [
 ];
 
 export const TOOLS = [
-  // ───────── 图片 12 ─────────
+  // ───────── 图片 13 ─────────
   C('image-compress', 'image', 'I01', '压缩图片', 'Compress images', 'images', true, {
     d: '在尽量保持清晰的前提下，把每张图压到目标大小以内；原图不动。',
     ed: 'Compress each image to a target size without touching the original.',
@@ -120,11 +120,16 @@ export const TOOLS = [
     ],
   }),
   C('image-stitch', 'image', 'I07', '拼接图片', 'Stitch images', 'images', true, {
-    d: '把多张图片按顺序拼成一张长图。', ed: 'Combine images in order into one long image.',
+    d: '把多张图片按顺序拼成一张长图（自动），或按网格/九宫格拼图（每格等比缩放居中、不足填底色；九宫格固定 3×3，空位保留底色）。支持 PNG / JPEG / WebP 输出。',
+    ed: 'Combine images in order into one long image (classic), or into a grid / 3×3 grid collage (each image scaled to fit and centred in its cell, with background fill; 3×3 keeps empty cells in the background colour). PNG / JPEG / WebP output.',
     options: [
       sel('direction', '方向', 'Direction', [['vertical', '纵向长图', 'Vertical'], ['horizontal', '横向长图', 'Horizontal']], 'vertical'),
+      sel('mode', '拼接方式', 'Mode', [['auto', '自动长图（原逻辑）', 'Long image (classic)'], ['grid', '网格拼图', 'Grid'], ['nine', '九宫格（3×3）', '3×3 grid']], 'auto'),
+      num('cols', '网格列数', 'Grid columns', 3, '', 1, 12),
+      num('rows', '网格行数（0 = 自动）', 'Grid rows (0 = auto)', 0, '', 0, 50),
       num('gap', '间距（像素）', 'Gap (px)', 0, 'px', 0, 200),
-      txt('background', '背景色', 'Background', '#ffffff', '#ffffff', '#ffffff'),
+      txt('background', '长图背景色（自动模式）', 'Background (classic)', '#ffffff', '#ffffff', '#ffffff'),
+      txt('bg', '网格底色', 'Grid background', '#ffffff', '#ffffff', '#ffffff'),
       txt('filename', '输出文件名', 'Output name', '拼接图', '拼接图', 'stitched'),
       sel('format', '输出格式', 'Output format', [['png', 'PNG', 'PNG'], ['jpeg', 'JPEG', 'JPEG'], ['webp', 'WebP', 'WebP']], 'png'),
     ],
@@ -168,7 +173,19 @@ export const TOOLS = [
       area('steps', '步骤（每行一个，如 resize 800 fit / watermark 文字 / convert webp）', 'Steps (one per line)', 'resize,1024,fit\nconvert,webp,80', '', ''),
     ],
   }),
-  // ───────── PDF 17 ─────────
+  C('image-idphoto', 'image', 'I13', '证件照排版', 'ID photo layout', 'images', false, {
+    d: '按一寸/二寸等规格裁剪证件照，可选相纸排版（6 寸 4×6in=1200×1800、5 寸 3.5×5in=1050×1500 画布）。像素 = 物理尺寸(mm)/25.4×DPI 四舍五入（自定义像素时 DPI 只写入元数据）；居中裁剪填满，或留白完整保留（透明底仅 PNG，此时输出 PNG）；排版按相纸 300DPI、证件照按所选 DPI 铺满，留边与间隔各 3mm。不做换底、抠图、美颜，裁剪不保证人脸合规，请自行对照办理要求核对。',
+    ed: 'Crop ID photos to 1-inch / 2-inch specs and optionally lay them out on 6-inch (4×6in = 1200×1800) or 5-inch (3.5×5in = 1050×1500) paper. Pixels = mm / 25.4 × DPI, rounded (with custom pixels DPI is metadata only). Cover does a centre crop; contain keeps the whole image with padding (transparent padding is PNG only and writes PNG). Layout fills the 300-DPI paper with photos at the chosen DPI, with 3mm margins and gaps. No background replacement, cut-out or retouching; cropping does not guarantee ID compliance — check official requirements yourself.',
+    options: [
+      sel('spec', '规格', 'Spec', [['1inch', '一寸 25×35mm', '1 inch 25×35mm'], ['big1inch', '大一寸 33×48mm', 'Big 1 inch 33×48mm'], ['2inch', '二寸 35×49mm', '2 inch 35×49mm'], ['small2inch', '小二寸 35×45mm', 'Small 2 inch 35×45mm'], ['custom', '自定义像素', 'Custom pixels']], '1inch'),
+      num('dpi', '清晰度（DPI）', 'Resolution (DPI)', 300, 'DPI', 150, 600),
+      txt('custom', '自定义尺寸（宽x高，像素）', 'Custom size (width x height, px)', '', '宽x高，如 600x800', 'width x height, e.g. 600x800'),
+      sel('fit', '适配方式', 'Fit', [['cover', '裁剪填满（居中裁剪）', 'Cover (centre crop)'], ['contain', '留白完整保留', 'Contain (keep full image)']], 'cover'),
+      sel('pad', '留白颜色（仅留白方式）', 'Padding colour (contain only)', [['white', '白色', 'White'], ['transparent', '透明（仅 PNG）', 'Transparent (PNG only)']], 'white'),
+      sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
+    ],
+  }),
+  // ───────── PDF 18 ─────────
   C('pdf-to-word', 'pdf', 'P01', 'PDF 转 Word', 'PDF to Word', 'pdfs', false, {
     d: '保留原版式（整页图片）或提取文字重建可编辑段落。', ed: 'Keep original layout as page images, or rebuild editable paragraphs.',
     options: [
@@ -291,7 +308,15 @@ export const TOOLS = [
       txt('signatureImage', '签名图片路径（PNG，可选）', 'Signature image path (PNG, optional)', '', '', ''),
     ],
   }),
-  // ───────── Office 6 ─────────
+  C('pdf-inspect', 'pdf', 'P18', 'PDF 体检', 'Inspect PDF', 'pdfs', true, {
+    d: '只读体检、不修改原文件：页数与页面尺寸（pt/mm、尺寸分布、混合尺寸标记）、是否加密与能否打开、元数据、书签数量与层级、表单字段、图片数量、字体嵌入、链接注释与空白页（保守规则）。报告写 <原名>.report.md|txt|json，判定口径写在报告里；加密 PDF 无密码时只报加密与无法打开，不猜测内容。',
+    ed: 'Read-only inspection that never modifies the original: pages and page sizes (pt/mm, size distribution, mixed-size flag), encryption and whether it opens, metadata, bookmark count and depth, form fields, image count, font embedding, link annotations and blank pages (conservative rules). Writes <name>.report.md|txt|json with the rules documented in the report; an encrypted PDF without a password is reported as encrypted and unreadable, without guessing.',
+    options: [
+      sel('report', '报告格式', 'Report format', [['md', 'Markdown', 'Markdown'], ['txt', 'TXT 文本', 'TXT'], ['json', 'JSON', 'JSON']], 'md'),
+      txt('password', '打开密码（可选）', 'Open password (optional)', '', '仅用于打开加密 PDF，不会写入报告', 'Only used to open encrypted PDFs; never written to the report'),
+    ],
+  }),
+  // ───────── Office 7 ─────────
   C('docx-compress', 'office', 'O01', 'Word 压缩', 'Compress Word', 'docx', true, {
     d: '重新打包 Word 文件，或连同内嵌图片一起压缩；原文件不动。', ed: 'Repack a Word document, or also compress embedded images; your original stays untouched.',
     options: [
@@ -326,6 +351,17 @@ export const TOOLS = [
       txt('order', '顺序（如 2,1,3 或 3-5）', 'Order (e.g. 2,1,3 or 3-5)', '', '', ''),
     ],
   }),
+  C('table-convert', 'office', 'O07', '表格转换', 'Convert tables', 'tables', true, {
+    d: 'Excel（.xlsx）↔ CSV / TSV 互转；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。默认把 Excel 导出为 CSV；CSV/TSV 选 xlsx 则转成 Excel（全部按文本写入，不产生公式）。CSV 只保留纯数据，不保留颜色、合并单元格与公式；Excel 公式单元格取其计算结果（无缓存结果时留空并提示）。CSV 用「CSV 分隔符」选项、行尾 CRLF 并可按开关写 BOM；TSV 固定制表符、行尾 LF、不带 BOM。导出 CSV/TSV 时开启「公式注入防护」会给以 = + - @ 或制表符/回车开头的文本前加单引号（纯数字如 -5 除外）；写入 Excel 时不做改写。空工作簿/空文件会明确提示。',
+    ed: 'Convert Excel (.xlsx) ↔ CSV / TSV. Input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030); output is UTF-8. Default exports Excel to CSV; choose xlsx for CSV/TSV input (all cells stored as text, no formulas). CSV keeps plain data only (no styles, merged cells or formulas); Excel formulas use the cached result (empty with a warning when none). CSV uses the CSV separator option, CRLF line endings and an optional BOM; TSV always uses tabs, LF endings and no BOM. With formula-injection protection on, exported CSV/TSV text starting with = + - @ or tab/CR gets a leading apostrophe (plain numbers like -5 stay); cells written to Excel are never rewritten. Empty workbooks/files are reported clearly.',
+    options: [
+      sel('to', '目标格式', 'Target format', [['csv', 'CSV（Excel → CSV）', 'CSV (Excel → CSV)'], ['tsv', 'TSV（制表符分隔）', 'TSV (tab separated)'], ['xlsx', 'Excel（.xlsx）', 'Excel (.xlsx)']], 'csv'),
+      sel('sheet', '工作表（仅 Excel 转出时生效）', 'Worksheet (Excel → CSV/TSV only)', [['all', '全部工作表（每表一个文件）', 'All sheets (one file each)'], ['first', '只导出第一个工作表', 'First sheet only']], 'all'),
+      sel('sep', 'CSV 分隔符', 'CSV separator', [['comma', '逗号 ,', 'Comma ,'], ['tab', '制表符', 'Tab'], ['semicolon', '分号 ;', 'Semicolon ;']], 'comma'),
+      sw('bom', 'CSV 带 BOM（Excel 打开更友好）', 'Add BOM to CSV (friendlier in Excel)', true),
+      sw('safe', '公式注入防护（导出 CSV/TSV 时）', 'Formula-injection protection (CSV/TSV export)', true),
+    ],
+  }),
   // ───────── OCR 3 ─────────
   C('ocr-recognize', 'ocr', 'R01', '文字识别', 'Recognize text', 'images-pdf', true, {
     d: '使用本机系统识别把图片/扫描 PDF 转成 TXT 或 Word。', ed: 'Use system OCR to convert images/scanned PDFs to text.',
@@ -355,7 +391,7 @@ export const TOOLS = [
     d: '可视化编辑本地网页、文件夹或压缩包：改文字、换图、调样式后另存新文件；原文件不动。', ed: 'Visually edit a local page, folder or archive: change text, images and styles, then save a new copy. Your original stays untouched.',
     editor: 'html',
   }),
-  // ───────── File 1 ─────────
+  // ───────── File 3 ─────────
   C('batch-rename', 'file', 'F01', '批量重命名', 'Batch rename', 'any', true, {
     d: '按查找替换/前缀后缀/序号批量重命名，先预览；默认不覆盖。', ed: 'Batch rename by find/replace, prefix/suffix and numbering with preview.',
     options: [
@@ -368,6 +404,30 @@ export const TOOLS = [
       sw('useIndex', '加入序号', 'Add numbering', false),
       sw('dryRun', '仅预览（不改名）', 'Preview only', true),
       sw('inPlace', '原地重命名（不复制）', 'Rename in place', false),
+    ],
+  }),
+  C('file-checksum', 'file', 'F02', '文件校验', 'File checksum', 'any', true, {
+    d: '计算文件的 SHA-256 / SHA-1 / MD5 校验值（分块流式计算，只读、不改原文件），可与期望值比对并输出「校验报告.txt」。期望值每行一个：单文件可只填一个哈希；多文件请写「哈希 文件名」（空格分隔，按文件名匹配、不区分大小写、忽略目录），只写哈希的行在多文件时不参与比对（标记 unchecked 并提示）。期望值里的哈希长度必须与所选算法一致（SHA-256=64 位、SHA-1=40 位、MD5=32 位），长度不符的行会被忽略并提示。不填期望值只计算不比对。状态：matched（一致）/ mismatched（不一致）/ unchecked（未比对或未匹配）。',
+    ed: 'Compute SHA-256 / SHA-1 / MD5 checksums (streamed in chunks, read-only, originals untouched), optionally compare with expected values, and write 校验报告.txt. One value per line: a single file may use a bare hash; for several files write "hash filename" (space separated, matched by file name, case-insensitive, directory ignored). Bare-hash lines are not used for multiple files (marked unchecked with a notice). Expected hashes must match the selected algorithm length (SHA-256=64, SHA-1=40, MD5=32) or the line is ignored with a notice. Empty expected values only compute. Status: matched / mismatched / unchecked.',
+    options: [
+      sel('algo', '校验算法', 'Algorithm', [['sha256', 'SHA-256（推荐）', 'SHA-256 (recommended)'], ['sha1', 'SHA-1（旧版校验）', 'SHA-1 (legacy)'], ['md5', 'MD5（仅兼容旧值，不安全）', 'MD5 (legacy, not secure)']], 'sha256'),
+      area('expected', '期望值（可选，每行一个哈希，或「哈希 文件名」）', 'Expected values (optional: hash, or hash + filename per line)', '', '只填哈希（单文件）\n哈希 文件名（多文件）', 'hash only (single file)\nhash  filename (multiple files)'),
+      sw('report', '输出校验报告 TXT', 'Write a summary TXT report', true),
+    ],
+  }),
+  C('text-tidy', 'file', 'F03', '文本整理', 'Tidy text', 'texts', true, {
+    d: '整理文本并另存 <原名>.tidy.txt（不覆盖原文件）：去行首尾空白、删空行、去重（保留首次）、排序、大小写、换行风格与统计；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。固定顺序：去空白 → 删空行 → 去重 → 排序（数字排序按行首数值升序，非数字行排在最后）→ 大小写（title 按空白分词、每词首字母大写）→ 换行（keep 保留原换行风格）。开启「Markdown 表格转 Excel」时：识别连续的 | 行且第二行为 --- 分隔行的表格块，每张表一个工作表写入 <原名>.xlsx（识别到表格时文本整理选项不生效）；没有表格则照常输出文本并说明。单文件上限 50 MB。',
+    ed: 'Clean text and save a new <name>.tidy.txt (originals untouched): trim, remove blank lines, de-duplicate (keep first), sort, change case, line endings and stats; input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030), output is UTF-8. Order: trim → drop empty → dedupe → sort (numeric uses the leading number, ascending, non-numeric lines last) → case (title capitalises each whitespace-separated word) → line endings (keep preserves the original style). With Markdown tables to Excel on: consecutive | rows whose second row is a --- separator become worksheets in <name>.xlsx (text options do not apply when tables are found); without tables it writes text as usual and says so. 50 MB per-file limit.',
+    options: [
+      sw('trim', '去行首尾空白', 'Trim each line', true),
+      sw('dropEmpty', '删空行', 'Remove empty lines', true),
+      sw('dedupe', '去重（保留首次）', 'Remove duplicates (keep first)', false),
+      sel('sort', '排序', 'Sort', [['none', '不排序', 'None'], ['asc', '升序', 'Ascending'], ['desc', '降序', 'Descending'], ['num', '按数值升序', 'Numeric ascending']], 'none'),
+      sel('case', '大小写', 'Case', [['none', '不变', 'Keep'], ['lower', '全小写', 'lowercase'], ['upper', '全大写', 'UPPERCASE'], ['title', '首字母大写', 'Title Case']], 'none'),
+      sel('eol', '换行符', 'Line endings', [['keep', '保持原样', 'Keep original'], ['lf', 'LF（Unix）', 'LF (Unix)'], ['crlf', 'CRLF（Windows）', 'CRLF (Windows)']], 'keep'),
+      sw('mdTable', 'Markdown 表格转 Excel（.xlsx）', 'Markdown tables to Excel (.xlsx)', false),
+      sw('bom', '文本输出带 BOM', 'Add BOM to text output', false),
+      sw('stats', '结果里给出行数 / 字符数 / 去重统计', 'Report line / character / dedupe stats', true),
     ],
   }),
 ];

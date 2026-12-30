@@ -1,0 +1,508 @@
+// 指间轻转 · 表格转换 O07（convertTables）：Excel（.xlsx）↔ CSV / TSV
+//
+// 统一约定（与 media-extra.mjs 一致）：
+//   - convertTables(files, opts) → { ok: true, items, outputs, summary, ... }；opts.outDir 必填
+//   - 单项失败记入 items[].ok=false（带 code / error），全部失败时抛 UserError
+//   - 不覆盖原文件：输出走 uniquePath 并避开输入路径（-2 / -3 后缀）
+//   - opts.onProgress({ current, total, file, stage })、opts.signal / opts.isCancelled() 取消
+//
+// 规则（也写进 tool-catalog 的 zh/en 描述）：
+//   - to=csv（默认）/ tsv / xlsx。xlsx → csv/tsv；csv/tsv → xlsx；csv ↔ tsv 只换分隔符
+//   - 输入编码自动识别：BOM（UTF-8 / UTF-16LE / UTF-16BE）→ 严格 UTF-8 → 无 BOM UTF-16LE 启发式 → GB18030
+//   - 输出统一 UTF-8；CSV 行尾 CRLF、TSV 行尾 LF；CSV 可带 BOM（bom 开关），TSV 不带 BOM
+//   - 分隔符：TSV 输出固定制表符；CSV 输出用 sep（comma / tab / semicolon）；输入 CSV/TSV 的分隔符自动探测
+//   - Excel 读取用 exceljs：公式单元格取结果值（无缓存结果时留空并在 warnings 说明）；日期转 YYYY-MM-DD[ HH:mm:ss]
+//   - 空工作簿 / 空文件给出明确提示；多工作表 → 每表一个文件 <原名>-<表名>.csv|tsv
+//   - 公式注入防护（safe 默认 true，仅作用于导出到 CSV/TSV 的文本单元格）：
+//       文本以 = + - @ 或制表符/回车开头时前置单引号 '（纯数字如 -5、+3 除外，保持原样）
+//     xlsx 输出不做破坏性改写：所有值按文本写入（numFmt '@'），字符串 '=SUM(A1)' 不会成为公式
+import fsp from 'node:fs/promises';
+import fs from 'node:fs';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { UserError, errorCodeOf } from './errors.mjs';
+import { assertFiles, baseOf, ensureDir, extOf, safeName, uniquePath } from './files.mjs';
+
+export const MAX_TABLE_FILE_BYTES = 50 * 1024 * 1024;
+
+const TABLE_EXTS = new Set(['.xlsx', '.csv', '.tsv']);
+const SEPARATORS = { comma: ',', tab: '\t', semicolon: ';' };
+
+// ---------------------------------------------------------------------------
+// 基础小工具
+// ---------------------------------------------------------------------------
+
+function toBool(value, def) {
+  if (value === undefined || value === null || value === '') return def;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const s = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(s)) return true;
+  if (['false', '0', 'no', 'off'].includes(s)) return false;
+  return Boolean(value);
+}
+
+function requireOutDir(opts) {
+  const dir = typeof opts.outDir === 'string' ? opts.outDir.trim() : '';
+  if (!dir) throw new UserError('OUT_DIR_REQUIRED', '请先选择输出目录');
+  try {
+    ensureDir(dir);
+  } catch (err) {
+    throw new UserError('OUT_DIR_ERROR', `无法创建输出目录：${dir}（${(err && err.code) || (err && err.message)}）`);
+  }
+  return dir;
+}
+
+function availablePath(dir, base, ext, blocked = new Set()) {
+  let candidate = uniquePath(dir, base, ext);
+  if (!blocked.has(path.resolve(candidate))) return candidate;
+  const cleanBase = safeName(base, 'output');
+  const cleanExt = ext.startsWith('.') ? ext : '.' + ext;
+  let i = 2;
+  do {
+    candidate = path.join(dir, `${cleanBase}-${i}${cleanExt}`);
+    i += 1;
+    if (i > 100000) throw new UserError('NAME_CONFLICT', '找不到可用的输出文件名');
+  } while (fs.existsSync(candidate) || blocked.has(path.resolve(candidate)));
+  return candidate;
+}
+
+function makeProgress(opts) {
+  return (info) => {
+    if (opts && typeof opts.onProgress === 'function') {
+      try {
+        opts.onProgress(info);
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+function checkCancelled(opts) {
+  if (!opts) return;
+  let cancelled = false;
+  if (opts.signal && opts.signal.aborted) cancelled = true;
+  else if (typeof opts.isCancelled === 'function') {
+    try {
+      cancelled = Boolean(opts.isCancelled());
+    } catch {
+      cancelled = false;
+    }
+  }
+  if (cancelled) throw new UserError('CANCELLED', '已取消');
+}
+
+function pickEnum(value, allowed, def, code, label) {
+  if (value === undefined || value === null || String(value).trim() === '') return def;
+  const v = String(value).trim().toLowerCase();
+  if (allowed.includes(v)) return v;
+  throw new UserError(code, `${label}不支持：${value}（可选：${allowed.join(' / ')}）`);
+}
+
+/** 文本编码探测（与 file-tools 各自一份实现，规则一致）。 */
+function decodeTextBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8', bom: 'utf-8' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le', bom: 'utf-16le' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be', bom: 'utf-16be' };
+  }
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8', bom: null };
+  } catch {
+    /* 继续探测 */
+  }
+  const sample = Math.min(buf.length, 4096);
+  if (buf.length % 2 === 0 && sample >= 8) {
+    let zeroEven = 0;
+    let zeroOdd = 0;
+    for (let i = 0; i < sample; i += 1) {
+      if (buf[i] === 0) {
+        if (i % 2 === 0) zeroEven += 1;
+        else zeroOdd += 1;
+      }
+    }
+    if (zeroOdd > sample * 0.1 && zeroEven < sample * 0.05) {
+      return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le', bom: null };
+    }
+  }
+  try {
+    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030', bom: null };
+  } catch {
+    /* 最后兜底 */
+  }
+  return { text: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030', bom: null };
+}
+
+// ---------------------------------------------------------------------------
+// 分隔文本解析 / 写出
+// ---------------------------------------------------------------------------
+
+/** 探测输入分隔符：.tsv 固定制表符；.csv 看第一个非空行（去掉引号内内容）中 , ; \t 出现次数，取最大，全 0 用逗号。 */
+function detectInputDelimiter(text, ext) {
+  if (ext === '.tsv') return '\t';
+  let inQuotes = false;
+  let line = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (!inQuotes && (ch === '\r' || ch === '\n')) {
+      if (line.trim() !== '') break;
+      line = '';
+      continue;
+    }
+    if (!inQuotes) line += ch;
+  }
+  let comma = 0;
+  let semi = 0;
+  let tab = 0;
+  for (const ch of line) {
+    if (ch === ',') comma += 1;
+    else if (ch === ';') semi += 1;
+    else if (ch === '\t') tab += 1;
+  }
+  const best = Math.max(comma, semi, tab);
+  if (best === 0) return ',';
+  if (tab === best && tab > comma && tab > semi) return '\t';
+  if (semi === best && semi > comma) return ';';
+  return ',';
+}
+
+/**
+ * CSV/TSV 状态机解析：
+ *   - 字段开头的双引号进入引号模式；引号内 "" 转义为一个双引号；引号内允许分隔符与换行
+ *   - 换行支持 CRLF / LF / CR；末尾空行（全部字段为空）裁掉
+ *   - 返回 string[][]（每行长度不强制一致）
+ */
+function parseDelimited(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  let i = 0;
+  const pushRow = () => {
+    row.push(field);
+    field = '';
+    rows.push(row);
+    row = [];
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 2;
+          continue;
+        }
+        inQuotes = false;
+        i += 1;
+        continue;
+      }
+      field += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && field === '') {
+      inQuotes = true;
+      i += 1;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(field);
+      field = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      pushRow();
+      i += 1;
+      continue;
+    }
+    field += ch;
+    i += 1;
+  }
+  if (field !== '' || row.length > 0) pushRow();
+  while (rows.length > 0 && rows[rows.length - 1].every((c) => c === '')) rows.pop();
+  return rows;
+}
+
+/** 纯数字文本（如 -5、+3、1.5e3）：公式注入防护下保持原样，不加单引号。 */
+function isPlainNumberText(s) {
+  return /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(String(s).trim());
+}
+
+/**
+ * 公式注入防护：文本以 = + - @ 或制表符/回车开头、且不是纯数字时前置单引号。
+ * 只用于导出到 CSV/TSV 的文本单元格。
+ */
+function protectFormula(text, safe) {
+  let s = String(text === undefined || text === null ? '' : text);
+  if (!safe || s === '') return s;
+  if (/^[=+\-@\t\r]/.test(s) && !isPlainNumberText(s)) s = "'" + s;
+  return s;
+}
+
+/** 单行写 CSV/TSV：按需加引号（含分隔符、双引号、换行时），双引号内部的 " 双写。 */
+function joinDelimitedRow(cells, delimiter, safe) {
+  return cells.map((raw) => {
+    const s = protectFormula(raw, safe);
+    if (s.includes('"') || s.includes(delimiter) || s.includes('\n') || s.includes('\r')) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  }).join(delimiter);
+}
+
+// ---------------------------------------------------------------------------
+// Excel 值转文本
+// ---------------------------------------------------------------------------
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatDateValue(d) {
+  const date = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const s = d.getSeconds();
+  if (h === 0 && m === 0 && s === 0) return date;
+  return `${date} ${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+}
+
+/**
+ * exceljs 单元格值 → 文本。stats.noResultFormulas 记录「公式没有缓存结果、已留空」的单元格数。
+ *   - 字符串 / 数字 / 布尔原样转文本；Date 转本地时间 YYYY-MM-DD[ HH:mm:ss]
+ *   - richText 连接各段 text；hyperlink 取显示文本；error 取错误文本
+ *   - formula / sharedFormula 取 result（结果可能是任意类型，递归）；无 result → 留空并计数
+ */
+function cellValueToText(value, stats) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : formatDateValue(value);
+  if (typeof value === 'object') {
+    if (Array.isArray(value.richText)) return value.richText.map((t) => (t && t.text !== undefined ? String(t.text) : '')).join('');
+    if ('formula' in value || 'sharedFormula' in value) {
+      const r = value.result;
+      if (r === null || r === undefined) {
+        if (stats) stats.noResultFormulas = (stats.noResultFormulas || 0) + 1;
+        return '';
+      }
+      return cellValueToText(r, stats);
+    }
+    if ('error' in value) return String(value.error);
+    if ('hyperlink' in value) return value.text !== undefined && value.text !== null ? cellValueToText(value.text, stats) : String(value.hyperlink || '');
+    if ('text' in value) return cellValueToText(value.text, stats);
+  }
+  return '';
+}
+
+/** Excel 工作表名：去掉 Excel 不允许的字符、首尾单引号，最长 31 字符；为空用 fallback。 */
+function sheetNameOf(name, fallback = 'Sheet1') {
+  let s = String(name || '')
+    .replace(/[\[\]:*?/\\]/g, '_')
+    .replace(/[\u0000-\u001f]/g, '')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  if (!s) s = fallback;
+  if (s.length > 31) s = s.slice(0, 31).replace(/^'+|'+$/g, '');
+  return s || fallback;
+}
+
+// ---------------------------------------------------------------------------
+// 主函数：convertTables
+// ---------------------------------------------------------------------------
+
+/**
+ * O07 表格转换。
+ * 返回 { ok, items:[{ input, ok, outputs?:[..], encoding?, rows?, cols?, sheets?, note? }], summary:[{ output, sheet, rows, cols }], outputs:[...], failed, warnings?, notes? }
+ */
+export async function convertTables(files, opts = {}) {
+  if (!Array.isArray(files) || files.length === 0) throw new UserError('NO_FILES', '请先选择文件');
+  const outDir = requireOutDir(opts);
+  await assertFiles(files);
+
+  const to = pickEnum(opts.to, ['csv', 'tsv', 'xlsx'], 'csv', 'INVALID_TARGET', '目标格式');
+  const sheetMode = pickEnum(opts.sheet, ['all', 'first'], 'all', 'INVALID_SHEET', '工作表范围');
+  const sepKey = pickEnum(opts.sep, ['comma', 'tab', 'semicolon'], 'comma', 'INVALID_SEP', '分隔符');
+  const bom = toBool(opts.bom, true);
+  const safe = toBool(opts.safe, true);
+  // 输出分隔符：TSV 固定制表符；CSV 用 sep 选项
+  const outDelimiter = to === 'tsv' ? '\t' : SEPARATORS[sepKey];
+
+  const report = makeProgress(opts);
+  const items = [];
+  const summary = [];
+  const warnings = [];
+  const blocked = new Set(files.map((f) => path.resolve(f)));
+
+  const emitDelimited = async (rows, outBase, outExt, encoding) => {
+    const lines = rows.map((r) => joinDelimitedRow(r, outDelimiter, safe));
+    const eol = outExt === '.csv' ? '\r\n' : '\n';
+    let text = lines.join(eol);
+    if (lines.length > 0) text += eol;
+    if (outExt === '.csv' && bom) text = '\uFEFF' + text;
+    const out = availablePath(outDir, outBase, outExt, blocked);
+    await fsp.writeFile(out, Buffer.from(text, 'utf8'));
+    blocked.add(path.resolve(out));
+    return out;
+  };
+
+  for (let i = 0; i < files.length; i += 1) {
+    checkCancelled(opts);
+    const input = files[i];
+    const name = path.basename(input);
+    const ext = extOf(input);
+    report({ current: i + 1, total: files.length, file: input, stage: 'table-convert' });
+    try {
+      if (!TABLE_EXTS.has(ext)) {
+        throw new UserError('UNSUPPORTED_FILE', `表格转换只支持 .xlsx / .csv / .tsv 文件：${name}`);
+      }
+      const st = await fsp.stat(input);
+      if (!st.isFile()) throw new UserError('NOT_A_FILE', `不是文件：${name}`);
+      if (st.size > MAX_TABLE_FILE_BYTES) {
+        throw new UserError('FILE_TOO_LARGE', `${name} 超过 50 MB，超出表格转换的单文件上限（50 MB）`);
+      }
+
+      // —— 方向一：xlsx → csv / tsv ——
+      if (ext === '.xlsx') {
+        if (to === 'xlsx') {
+          throw new UserError('SAME_FORMAT', `输入已是 Excel 工作簿（.xlsx）；请把目标格式选为 csv 或 tsv：${name}`);
+        }
+        const wb = new ExcelJS.Workbook();
+        try {
+          await wb.xlsx.readFile(input);
+        } catch (err) {
+          throw new UserError('TABLE_READ_FAILED', `无法读取 Excel 工作簿：${name}（${(err && err.message) || err}）`);
+        }
+        checkCancelled(opts);
+        const sheets = wb.worksheets || [];
+        const readSheet = (ws) => {
+          const stats = { noResultFormulas: 0 };
+          const colCount = Math.max(1, Number(ws.columnCount) || 0);
+          const rows = [];
+          const rowCount = Number(ws.rowCount) || 0;
+          for (let r = 1; r <= rowCount; r += 1) {
+            const row = ws.getRow(r);
+            // 整行空（值都是 null / undefined / ''）才裁掉；有公式（哪怕没有缓存结果）的行保留
+            const raws = [];
+            for (let c = 1; c <= colCount; c += 1) raws.push(row.getCell(c).value);
+            if (raws.every((v) => v === null || v === undefined || v === '')) continue;
+            rows.push(raws.map((v) => cellValueToText(v, stats)));
+          }
+          return { rows, stats };
+        };
+        if (sheets.length === 0) throw new UserError('EMPTY_WORKBOOK', `这个工作簿里没有工作表：${name}`);
+        const chosen = sheetMode === 'first' ? [sheets[0]] : sheets;
+        const converted = [];
+        let totalNoResult = 0;
+        for (const ws of chosen) {
+          const { rows, stats } = readSheet(ws);
+          if (rows.length === 0) continue;
+          totalNoResult += stats.noResultFormulas || 0;
+          converted.push({ ws, rows });
+        }
+        if (converted.length === 0) {
+          throw new UserError('EMPTY_WORKBOOK', sheetMode === 'first'
+            ? `第一个工作表里没有可转换的数据：${name}`
+            : `这个工作簿里没有可转换的数据（空工作表）：${name}`);
+        }
+        const multi = converted.length > 1;
+        const outExt = to === 'tsv' ? '.tsv' : '.csv';
+        const outputs = [];
+        const sheetsInfo = [];
+        for (const { ws, rows } of converted) {
+          checkCancelled(opts);
+          const base = multi ? `${baseOf(input)}-${safeName(ws.name || `Sheet${sheetsInfo.length + 1}`, `Sheet${sheetsInfo.length + 1}`)}` : baseOf(input);
+          const cols = Math.max(1, ...rows.map((r) => r.length));
+          const padded = rows.map((r) => (r.length < cols ? [...r, ...Array(cols - r.length).fill('')] : r));
+          const out = await emitDelimited(padded, base, outExt, 'utf-8');
+          outputs.push(out);
+          summary.push({ output: out, sheet: ws.name || '', rows: rows.length, cols });
+          sheetsInfo.push({ sheet: ws.name || '', rows: rows.length, cols, output: out });
+        }
+        if (chosen.length - converted.length > 0) warnings.push(`${name} 有 ${chosen.length - converted.length} 个空工作表已跳过`);
+        if (totalNoResult > 0) warnings.push(`${name} 有 ${totalNoResult} 个公式单元格没有缓存结果，已留空（请在 Excel 中重算后另存再转换）`);
+        items.push({ input, ok: true, outputs, encoding: 'utf-8', rows: sheetsInfo.reduce((n, s) => n + s.rows, 0), cols: Math.max(...sheetsInfo.map((s) => s.cols)), sheets: sheetsInfo });
+        continue;
+      }
+
+      // —— 方向二：csv / tsv → xlsx 或 csv ↔ tsv ——
+      const buf = await fsp.readFile(input);
+      checkCancelled(opts);
+      const decoded = decodeTextBuffer(buf);
+      const inDelimiter = detectInputDelimiter(decoded.text, ext);
+      const rows = parseDelimited(decoded.text, inDelimiter);
+      if (rows.length === 0) throw new UserError('EMPTY_FILE', `${name} 是空文件，没有可转换的内容`);
+      const cols = Math.max(1, ...rows.map((r) => r.length));
+
+      if (to === 'xlsx') {
+        const wb = new ExcelJS.Workbook();
+        wb.creator = '指间轻转';
+        const ws = wb.addWorksheet(sheetNameOf(baseOf(input), 'Sheet1'));
+        for (let ri = 0; ri < rows.length; ri += 1) {
+          checkCancelled(opts);
+          const row = ws.getRow(ri + 1);
+          for (let ci = 0; ci < cols; ci += 1) {
+            const cell = row.getCell(ci + 1);
+            // 全部按文本写入（numFmt '@'）：'=1+1' 等字符串不会成为公式，前导 0 不丢
+            cell.value = ci < rows[ri].length ? String(rows[ri][ci]) : '';
+            cell.numFmt = '@';
+          }
+          row.commit();
+        }
+        const out = availablePath(outDir, baseOf(input), '.xlsx', blocked);
+        try {
+          await wb.xlsx.writeFile(out);
+        } catch (err) {
+          throw new UserError('TABLE_WRITE_FAILED', `写入 Excel 失败：${name}（${(err && err.message) || err}）`);
+        }
+        blocked.add(path.resolve(out));
+        summary.push({ output: out, sheet: sheetNameOf(baseOf(input), 'Sheet1'), rows: rows.length, cols });
+        items.push({ input, ok: true, outputs: [out], encoding: decoded.encoding, rows: rows.length, cols, sheets: [{ sheet: sheetNameOf(baseOf(input), 'Sheet1'), rows: rows.length, cols, output: out }] });
+        continue;
+      }
+
+      // csv ↔ tsv（或同格式重编码）
+      const outExt = to === 'tsv' ? '.tsv' : '.csv';
+      const padded = rows.map((r) => (r.length < cols ? [...r, ...Array(cols - r.length).fill('')] : r));
+      const out = await emitDelimited(padded, baseOf(input), outExt, 'utf-8');
+      summary.push({ output: out, sheet: '', rows: rows.length, cols });
+      items.push({ input, ok: true, outputs: [out], encoding: decoded.encoding, rows: rows.length, cols });
+    } catch (err) {
+      if (err instanceof UserError && err.code === 'CANCELLED') throw err;
+      let e = err;
+      if (!(e instanceof UserError) && e && e.code && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY'].includes(e.code)) {
+        e = new UserError('FILE_ACCESS', `无法读取文件：${name}（${e.code}）`);
+      }
+      items.push({ input, ok: false, code: errorCodeOf(e, 'UNKNOWN'), error: (e && e.message) || String(e) });
+    }
+  }
+
+  const okItems = items.filter((it) => it.ok);
+  if (okItems.length === 0) {
+    const first = items[0] || {};
+    throw new UserError(first.code || 'UNKNOWN', first.error || '没有可转换的表格');
+  }
+  const failedItems = items.filter((it) => !it.ok);
+  if (failedItems.length > 0) {
+    warnings.push(`有 ${failedItems.length} 个文件失败：${failedItems.map((f) => `${path.basename(f.input)}（${f.error}）`).join('；')}`);
+  }
+  const outputs = summary.map((s) => s.output);
+  const notes = [`已转换 ${okItems.length} 个文件，输出 ${outputs.length} 个：`
+    + summary.map((s) => `${path.basename(s.output)}（${s.rows} 行 × ${s.cols} 列${s.sheet ? `，工作表 ${s.sheet}` : ''}）`).join('；')];
+  if (safe && to !== 'xlsx') notes.push('已开启公式注入防护：导出 CSV/TSV 时，以 = + - @ 或制表符/回车开头的文本前已加单引号（纯数字除外）。');
+  if (to === 'xlsx') notes.push('写入 Excel 的单元格全部按文本保存（numFmt @），不写入公式。');
+
+  const result = { ok: true, items, outputs, summary, failed: failedItems.length, notes };
+  if (warnings.length) result.warnings = warnings;
+  return result;
+}

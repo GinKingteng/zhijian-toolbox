@@ -906,10 +906,17 @@ export async function stitchImages(files, opts = {}) {
   await assertFiles(files, isImage, '拼接只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF）');
   if (files.length < 2) throw new UserError('NEED_MORE_FILES', '拼接图片至少需要 2 张图片');
   const outDir = requireOutDir(opts);
+  // 拼接方式：auto（自动长图，原逻辑）/ grid（网格）/ nine（九宫格，固定 3×3）
+  const mode = opts.mode === undefined || opts.mode === null || String(opts.mode).trim() === ''
+    ? 'auto'
+    : String(opts.mode).trim().toLowerCase();
+  if (mode !== 'auto' && mode !== 'grid' && mode !== 'nine') {
+    throw new UserError('INVALID_MODE', `拼接方式只支持 auto（自动长图）/ grid（网格）/ nine（九宫格）：${opts.mode}`);
+  }
   const direction = opts.direction === undefined || opts.direction === null || String(opts.direction).trim() === ''
     ? 'horizontal'
     : String(opts.direction).trim().toLowerCase();
-  if (direction !== 'horizontal' && direction !== 'vertical') {
+  if (mode === 'auto' && direction !== 'horizontal' && direction !== 'vertical') {
     throw new UserError('INVALID_DIRECTION', `拼接方向只支持 horizontal（横向）或 vertical（纵向）：${opts.direction}`);
   }
   let gap = 0;
@@ -920,12 +927,39 @@ export async function stitchImages(files, opts = {}) {
     gap = Math.round(gapNum);
   }
   const background = normalizeColor(opts.background, '#ffffff');
-  const format = parseFormat(opts.format, { def: 'png', allowKeep: false, allowed: ['png', 'jpeg'], label: '拼接输出格式' });
+  // grid/nine 的底色（bg）；未提供时沿用 background
+  const gridBg = normalizeColor(opts.bg, background);
+  // 输出格式支持 PNG / JPEG / WebP（修复此前选 WebP 报 INVALID_FORMAT 的问题）
+  const format = parseFormat(opts.format, { def: 'png', allowKeep: false, allowed: ['png', 'jpeg', 'webp'], label: '拼接输出格式' });
   const quality = parseQuality(opts.quality, 92);
   const baseName = safeName(
-    typeof opts.filename === 'string' ? opts.filename.trim().replace(/\.(png|jpe?g)$/i, '') : '',
+    typeof opts.filename === 'string' ? opts.filename.trim().replace(/\.(png|jpe?g|webp)$/i, '') : '',
     '拼接图',
   );
+  // 网格参数：cols 1–12（默认 3）；rows 0=按图片数自动，nine 固定 3×3
+  let cols = 3;
+  let rows = 0;
+  if (mode !== 'auto') {
+    if (mode === 'nine') {
+      cols = 3;
+      rows = 3;
+    } else {
+      const cNum = numOf(opts.cols);
+      if (cNum !== undefined) {
+        if (!Number.isFinite(cNum) || !Number.isInteger(cNum) || cNum < 1 || cNum > 12) {
+          throw new UserError('INVALID_COLS', '网格列数必须是 1 到 12 的整数');
+        }
+        cols = cNum;
+      }
+      const rNum = numOf(opts.rows);
+      if (rNum !== undefined) {
+        if (!Number.isFinite(rNum) || !Number.isInteger(rNum) || rNum < 0 || rNum > 100) {
+          throw new UserError('INVALID_ROWS', '网格行数必须是 0（自动）到 100 的整数');
+        }
+        rows = rNum;
+      }
+    }
+  }
   const report = makeProgress(opts.onProgress);
   const items = [];
   const warnings = [];
@@ -958,48 +992,77 @@ export async function stitchImages(files, opts = {}) {
   const maxW = Math.max(...valid.map((it) => it.width));
   const maxH = Math.max(...valid.map((it) => it.height));
   const layers = [];
-  let cursor = 0;
   let canvasW;
   let canvasH;
-  if (direction === 'horizontal') {
-    // 横向：统一按最大高度对齐，不足的按比例放大（或缩小）到同高，居中横向排列
-    canvasH = maxH;
-    for (const it of valid) {
-      let { width: w, height: h, _png: png } = it;
-      if (h !== maxH) {
-        const resized = await sharp(png).resize({ height: maxH }).png().toBuffer({ resolveWithObject: true });
-        png = resized.data;
-        w = resized.info.width;
-        h = resized.info.height;
+  let grid = null;
+  if (mode === 'auto') {
+    let cursor = 0;
+    if (direction === 'horizontal') {
+      // 横向：统一按最大高度对齐，不足的按比例放大（或缩小）到同高，居中横向排列
+      canvasH = maxH;
+      for (const it of valid) {
+        let { width: w, height: h, _png: png } = it;
+        if (h !== maxH) {
+          const resized = await sharp(png).resize({ height: maxH }).png().toBuffer({ resolveWithObject: true });
+          png = resized.data;
+          w = resized.info.width;
+          h = resized.info.height;
+        }
+        layers.push({ input: png, left: cursor, top: 0 });
+        cursor += w + gap;
       }
-      layers.push({ input: png, left: cursor, top: 0 });
-      cursor += w + gap;
+      canvasW = cursor - gap;
+    } else {
+      // 纵向：统一按最大宽度对齐，不足的按比例放大（或缩小）到同宽，居中纵向排列
+      canvasW = maxW;
+      for (const it of valid) {
+        let { width: w, height: h, _png: png } = it;
+        if (w !== maxW) {
+          const resized = await sharp(png).resize({ width: maxW }).png().toBuffer({ resolveWithObject: true });
+          png = resized.data;
+          w = resized.info.width;
+          h = resized.info.height;
+        }
+        layers.push({ input: png, left: 0, top: cursor });
+        cursor += h + gap;
+      }
+      canvasH = cursor - gap;
     }
-    canvasW = cursor - gap;
   } else {
-    // 纵向：统一按最大宽度对齐，不足的按比例放大（或缩小）到同宽，居中纵向排列
-    canvasW = maxW;
-    for (const it of valid) {
-      let { width: w, height: h, _png: png } = it;
-      if (w !== maxW) {
-        const resized = await sharp(png).resize({ width: maxW }).png().toBuffer({ resolveWithObject: true });
-        png = resized.data;
-        w = resized.info.width;
-        h = resized.info.height;
-      }
-      layers.push({ input: png, left: 0, top: cursor });
-      cursor += h + gap;
+    // 网格：每格统一为全部图片的最大宽 × 最大高；每张图等比缩放居中（contain）、不足填底色；空格子保留底色。
+    const cellW = maxW;
+    const cellH = maxH;
+    if (rows === 0) rows = Math.ceil(valid.length / cols);
+    if (cols * rows < valid.length) {
+      throw new UserError('INVALID_ROWS', `按 ${cols} 列 × ${rows} 行放不下 ${valid.length} 张图片：请增大行数/列数，或把行数设为 0（自动）`);
     }
-    canvasH = cursor - gap;
+    canvasW = cols * cellW + (cols - 1) * gap;
+    canvasH = rows * cellH + (rows - 1) * gap;
+    for (let i = 0; i < valid.length; i += 1) {
+      const it = valid[i];
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const cell = await sharp(it._png)
+        .resize(cellW, cellH, { fit: 'contain', position: 'centre', background: gridBg })
+        .flatten({ background: gridBg })
+        .png()
+        .toBuffer();
+      layers.push({ input: cell, left: c * (cellW + gap), top: r * (cellH + gap) });
+    }
+    grid = { cols, rows, cellW, cellH };
   }
   if (canvasW > MAX_DIMENSION || canvasH > MAX_DIMENSION) {
-    throw new UserError('TOO_LARGE', `拼接后的图片尺寸 ${canvasW}×${canvasH} 超过单边 ${MAX_DIMENSION} 像素上限，请减少图片数量或改用其他方式`);
+    throw new UserError('TOO_LARGE', `拼接后的图片尺寸 ${canvasW}×${canvasH} 超过单边 ${MAX_DIMENSION} 像素上限，请减少图片数量${mode === 'auto' ? '或改用其他方式' : '、减小列数/行数或格子尺寸'}`);
   }
   if (canvasW * canvasH > MAX_STITCH_PIXELS) {
-    throw new UserError('TOO_LARGE', `拼接后的图片共 ${canvasW}×${canvasH} 像素，超过 ${MAX_STITCH_PIXELS} 像素上限，请减少图片数量`);
+    throw new UserError('TOO_LARGE', `拼接后的图片共 ${canvasW}×${canvasH} 像素，超过 ${MAX_STITCH_PIXELS} 像素上限，请减少图片数量${mode === 'auto' ? '' : '或减小列数/行数'}`);
   }
-  let pipeline = sharp({ create: { width: canvasW, height: canvasH, channels: 3, background } }).composite(layers);
-  pipeline = format === 'jpeg' ? pipeline.jpeg({ quality, mozjpeg: true }) : pipeline.png({ compressionLevel: 9 });
+  let pipeline = sharp({
+    create: { width: canvasW, height: canvasH, channels: 3, background: mode === 'auto' ? background : gridBg },
+  }).composite(layers);
+  if (format === 'jpeg') pipeline = pipeline.jpeg({ quality, mozjpeg: true });
+  else if (format === 'webp') pipeline = pipeline.webp({ quality, effort: 4 });
+  else pipeline = pipeline.png({ compressionLevel: 9 });
   const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
   const out = availablePath(outDir, baseName, '.' + FORMAT_EXT[format], new Set(files.map((f) => path.resolve(f))));
   await fsp.writeFile(out, data);
@@ -1007,8 +1070,16 @@ export async function stitchImages(files, opts = {}) {
   const result = {
     ok: true, items: publicItems, failed: failed.length, output: out, format,
     width: info.width, height: info.height, outputBytes: data.length,
-    direction, gap, count: valid.length,
+    mode, gap, count: valid.length,
   };
+  if (mode === 'auto') {
+    result.direction = direction;
+  } else {
+    result.cols = grid.cols;
+    result.rows = grid.rows;
+    result.cellWidth = grid.cellW;
+    result.cellHeight = grid.cellH;
+  }
   if (warnings.length) result.warnings = warnings;
   return result;
 }

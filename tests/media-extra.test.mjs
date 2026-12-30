@@ -473,7 +473,10 @@ test('stitchImages：参数校验、数量不足与超大尺寸', async () => {
   await rejectsCode(M.stitchImages([P('s1.png')], { outDir: dir }), 'NEED_MORE_FILES');
   await rejectsCode(M.stitchImages([P('s1.png'), P('s2.png')], { outDir: dir, direction: 'diagonal' }), 'INVALID_DIRECTION');
   await rejectsCode(M.stitchImages([P('s1.png'), P('s2.png')], { outDir: dir, gap: -1 }), 'INVALID_GAP');
-  await rejectsCode(M.stitchImages([P('s1.png'), P('s2.png')], { outDir: dir, format: 'webp' }), 'INVALID_FORMAT');
+  // 1.2.0 起拼接支持 WebP 输出（此前选 WebP 会报 INVALID_FORMAT）
+  const webp = await M.stitchImages([P('s1.png'), P('s2.png')], { outDir: dir, format: 'webp' });
+  assert.equal(webp.format, 'webp');
+  assert.equal((await sharp(webp.output).metadata()).format, 'webp');
   await rejectsCode(M.stitchImages([P('s1.png'), P('s2.png')], { outDir: dir, background: 'bogus-color' }), 'INVALID_COLOR');
   await rejectsCode(M.stitchImages([P('s1.png'), P('s2.png')], { direction: 'vertical' }), 'OUT_DIR_REQUIRED');
   await rejectsCode(M.stitchImages([P('s1.png'), P('nope.png')], { outDir: dir }), 'FILE_NOT_FOUND');
