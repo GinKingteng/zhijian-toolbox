@@ -34,6 +34,8 @@ const {
   PDFOptionList,
   PDFButton,
   PDFSignature,
+  PDFName,
+  PDFNull,
 } = pdfLib;
 
 const PDFJS_DIR = path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json')));
@@ -850,7 +852,11 @@ export async function extractPdfText(file, opts = {}) {
   try {
     const total = pdf.numPages;
     const pages = pageNumbers(opts.pages, total);
-    const withMarks = opts.pageBreaks !== false;
+    // 目录选项是 merge（「连起来读更顺」，默认 true）；旧调用/测试用 pageBreaks。
+    // pageBreaks 显式给出时以其为准；否则 merge:true → 不加页分隔，merge:false/缺省 → 保留页分隔。
+    const withMarks = opts.pageBreaks !== undefined
+      ? opts.pageBreaks !== false
+      : opts.merge !== true;
     const parts = [];
     const warnings = [];
     let chars = 0;
@@ -981,6 +987,21 @@ function imageObjToPng(obj) {
   return { png: canvas.toBuffer('image/png'), width: w, height: h };
 }
 
+/** 整页渲染为 PNG（按 dpi，长边上限 9000px）。 */
+async function renderPdfPageToPng(page, dpi) {
+  const vp1 = page.getViewport({ scale: 1 });
+  let scale = dpi / 72;
+  const maxDim = 9000;
+  if (Math.max(vp1.width, vp1.height) * scale > maxDim) scale = maxDim / Math.max(vp1.width, vp1.height);
+  const vp = page.getViewport({ scale });
+  const canvas = createCanvas(Math.max(1, Math.ceil(vp.width)), Math.max(1, Math.ceil(vp.height)));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
+  return { png: canvas.toBuffer('image/png'), width: canvas.width, height: canvas.height };
+}
+
 export async function extractPdfImages(file, opts = {}) {
   await assertFiles([file], isPdf, '提取 PDF 图片只能处理 .pdf 文件');
   const outDir = outDirOf(opts);
@@ -993,6 +1014,8 @@ export async function extractPdfImages(file, opts = {}) {
   }
   const { pdf, task } = opened;
   const renderDpi = clampDpi(opts.dpi, 150);
+  // 目录开关 pageRenders（整页截图，不提取内嵌图）；兼容旧命名 forcePageRender。
+  const pageRenders = opts.pageRenders === true || opts.forcePageRender === true;
   const warnings = [];
   const items = [];
   let embeddedCount = 0;
@@ -1007,70 +1030,76 @@ export async function extractPdfImages(file, opts = {}) {
       const pn = pages[pi];
       opts.onProgress?.({ current: pi + 1, total: pages.length, label: `提取第 ${pn} 页图片` });
       const page = await pdf.getPage(pn);
-      const ops = await page.getOperatorList();
-      const fn = ops.fnArray || [];
-      const args = ops.argsArray || [];
-      const OPS = pdfjsLib.OPS;
-      const imageJobs = [];
-      const seenIds = new Set();
-      for (let i = 0; i < fn.length; i++) {
-        const op = fn[i];
-        const a = args[i] || [];
-        if (op === OPS.paintImageXObject || op === OPS.paintImageXObjectRepeat) {
-          const id = a[0];
-          if (typeof id !== 'string' || seenIds.has(id)) continue;
-          seenIds.add(id);
-          imageJobs.push({ source: 'xobject', id });
-        } else if (op === OPS.paintInlineImageXObject) {
-          imageJobs.push({ source: 'inline', obj: a[0] });
+      try {
+        if (pageRenders) {
+          // 整页截图模式：跳过内嵌图收集，每页固定渲染一张整页图（page-N-img-1.png）。
+          try {
+            const r = await renderPdfPageToPng(page, renderDpi);
+            const outPath = path.join(folder, `page-${pn}-img-1.png`);
+            await fsp.writeFile(outPath, r.png);
+            renderedCount += 1;
+            items.push({ ok: true, page: pn, index: 1, output: outPath, width: r.width, height: r.height, size: r.png.length, source: 'page-render' });
+          } catch (err) {
+            warnings.push({ code: 'PAGE_RENDER_FAILED', page: pn, message: `第 ${pn} 页整页渲染失败：${msgOf(err)}` });
+          }
+          continue;
         }
-      }
-      let saved = 0;
-      let index = 0;
-      for (const job of imageJobs) {
-        index += 1;
-        try {
-          let obj = job.obj;
-          if (job.source === 'xobject') obj = await waitForPdfObject(page, job.id, 5000);
-          if (!obj) throw new Error('无法读取内嵌图片对象（可能尚未解析完成）');
-          const { png, width, height } = imageObjToPng(obj);
-          const outPath = path.join(folder, `page-${pn}-img-${index}.png`);
-          await fsp.writeFile(outPath, png);
-          saved += 1;
-          embeddedCount += 1;
-          items.push({ ok: true, page: pn, index, output: outPath, width, height, size: png.length, source: 'embedded' });
-        } catch (err) {
-          warnings.push({ code: 'EMBEDDED_IMAGE_FAILED', page: pn, index, message: `第 ${pn} 页第 ${index} 张内嵌图片提取失败：${msgOf(err)}` });
+        const ops = await page.getOperatorList();
+        const fn = ops.fnArray || [];
+        const args = ops.argsArray || [];
+        const OPS = pdfjsLib.OPS;
+        const imageJobs = [];
+        const seenIds = new Set();
+        for (let i = 0; i < fn.length; i++) {
+          const op = fn[i];
+          const a = args[i] || [];
+          if (op === OPS.paintImageXObject || op === OPS.paintImageXObjectRepeat) {
+            const id = a[0];
+            if (typeof id !== 'string' || seenIds.has(id)) continue;
+            seenIds.add(id);
+            imageJobs.push({ source: 'xobject', id });
+          } else if (op === OPS.paintInlineImageXObject) {
+            imageJobs.push({ source: 'inline', obj: a[0] });
+          }
         }
-      }
-      if (saved === 0) {
-        // 兜底：按页渲染整页图片（不是内嵌原图，必须在 warnings 里说明）
-        try {
-          const vp1 = page.getViewport({ scale: 1 });
-          let scale = renderDpi / 72;
-          const maxDim = 9000;
-          if (Math.max(vp1.width, vp1.height) * scale > maxDim) scale = maxDim / Math.max(vp1.width, vp1.height);
-          const vp = page.getViewport({ scale });
-          const canvas = createCanvas(Math.max(1, Math.ceil(vp.width)), Math.max(1, Math.ceil(vp.height)));
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
-          const png = canvas.toBuffer('image/png');
-          const outPath = path.join(folder, `page-${pn}-img-1.png`);
-          await fsp.writeFile(outPath, png);
-          renderedCount += 1;
-          items.push({ ok: true, page: pn, index: 1, output: outPath, width: canvas.width, height: canvas.height, size: png.length, source: 'page-render' });
-          warnings.push({
-            code: 'PAGE_RENDERED_NOT_EMBEDDED',
-            page: pn,
-            message: `第 ${pn} 页未能提取到内嵌原图，已按整页渲染为图片（page-render，不是内嵌原图）`,
-          });
-        } catch (err) {
-          warnings.push({ code: 'PAGE_RENDER_FAILED', page: pn, message: `第 ${pn} 页整页渲染也失败：${msgOf(err)}` });
+        let saved = 0;
+        let index = 0;
+        for (const job of imageJobs) {
+          index += 1;
+          try {
+            let obj = job.obj;
+            if (job.source === 'xobject') obj = await waitForPdfObject(page, job.id, 5000);
+            if (!obj) throw new Error('无法读取内嵌图片对象（可能尚未解析完成）');
+            const { png, width, height } = imageObjToPng(obj);
+            const outPath = path.join(folder, `page-${pn}-img-${index}.png`);
+            await fsp.writeFile(outPath, png);
+            saved += 1;
+            embeddedCount += 1;
+            items.push({ ok: true, page: pn, index, output: outPath, width, height, size: png.length, source: 'embedded' });
+          } catch (err) {
+            warnings.push({ code: 'EMBEDDED_IMAGE_FAILED', page: pn, index, message: `第 ${pn} 页第 ${index} 张内嵌图片提取失败：${msgOf(err)}` });
+          }
         }
+        if (saved === 0) {
+          // 兜底：按页渲染整页图片（不是内嵌原图，必须在 warnings 里说明）
+          try {
+            const r = await renderPdfPageToPng(page, renderDpi);
+            const outPath = path.join(folder, `page-${pn}-img-1.png`);
+            await fsp.writeFile(outPath, r.png);
+            renderedCount += 1;
+            items.push({ ok: true, page: pn, index: 1, output: outPath, width: r.width, height: r.height, size: r.png.length, source: 'page-render' });
+            warnings.push({
+              code: 'PAGE_RENDERED_NOT_EMBEDDED',
+              page: pn,
+              message: `第 ${pn} 页未能提取到内嵌原图，已按整页渲染为图片（page-render，不是内嵌原图）`,
+            });
+          } catch (err) {
+            warnings.push({ code: 'PAGE_RENDER_FAILED', page: pn, message: `第 ${pn} 页整页渲染也失败：${msgOf(err)}` });
+          }
+        }
+      } finally {
+        try { page.cleanup(); } catch { /* ignore */ }
       }
-      page.cleanup();
     }
     if (!items.length) {
       throw new UserError('NO_IMAGES', '没有从 PDF 中提取到任何图片，整页渲染也失败了');
@@ -1120,9 +1149,16 @@ function parseSequence(spec, total) {
   return out;
 }
 
-function normalizeRotations(rotate) {
+function normalizeRotations(rotate, total) {
   const list = [];
-  if (!rotate) return list;
+  if (rotate === undefined || rotate === null || rotate === '') return list;
+  // 目录的 rotate 是 number（0/90/180/270）：数字视为旋转全部页面；数组/对象照旧。
+  if (typeof rotate === 'number' || (typeof rotate === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(rotate))) {
+    const deg = Number(rotate);
+    if (!Number.isFinite(deg) || deg === 0) return list;
+    for (let page = 1; page <= total; page++) list.push({ page, deg });
+    return list;
+  }
   if (Array.isArray(rotate)) {
     for (const r of rotate) {
       if (!r || typeof r !== 'object') continue;
@@ -1161,7 +1197,7 @@ export async function organizePdf(file, opts = {}) {
   }
 
   const rotMap = new Map();
-  for (const r of normalizeRotations(opts.rotate)) {
+  for (const r of normalizeRotations(opts.rotate, total)) {
     const pn = Number(r.page);
     const deg = Number(r.deg);
     if (!Number.isInteger(pn) || pn < 1 || pn > total) throw new UserError('INVALID_RANGE', `旋转页码超出范围：${r.page}（共 ${total} 页）`);
@@ -1458,6 +1494,9 @@ function formatPageLabel(format, n, total) {
   const f = String(format || 'n');
   if (f === 'n') return String(n);
   if (f === 'n/N') return `${n}/${total}`;
+  // 目录（tool-catalog.mjs）的样式值：zh → 「第 N 页」，en → 「Page N of M」。
+  if (f === 'zh') return `第 ${n} 页`;
+  if (f === 'en') return `Page ${n} of ${total}`;
   if (f === '第n页') return `第${n}页`;
   if (f.toLowerCase() === 'page n') return `Page ${n}`;
   return f
@@ -1483,7 +1522,8 @@ export async function addPageNumbers(file, opts = {}) {
   const color = parseColor(opts.color, '#333333');
   const { v: vAlign, h: hAlign } = gridPosition(position, 'bottom-center');
 
-  const probe = format.replace(/n/g, '1').replace(/N/g, '1');
+  // 用实际文案探测是否需要 Unicode 字体（zh 样式含中文，旧 probe 只替换 n/N 会误用 Helvetica）。
+  const probe = formatPageLabel(format, 1, 1);
   let font;
   let fontName;
   if (needsUnicodeFont(probe)) {
@@ -1680,9 +1720,26 @@ function safeCall(fn, fallback) {
   }
 }
 
+function hasXfaForm(doc) {
+  try {
+    const acro = doc.catalog.lookup(PDFName.of('AcroForm'));
+    if (!acro || typeof acro.get !== 'function') return false;
+    const xfa = acro.get(PDFName.of('XFA'));
+    if (!xfa) return false;
+    // @cantoo/pdf-lib 导出的 PDFNull 是单例对象而不是类，不能直接 instanceof（会抛错被误吞）。
+    if (xfa === PDFNull || (xfa.constructor && xfa.constructor.name === 'PDFNull')) return false;
+    return String(xfa) !== 'null';
+  } catch {
+    return false;
+  }
+}
+
 export async function listPdfFormFields(file, opts = {}) {
   await assertFiles([file], isPdf, '读取 PDF 表单只能处理 .pdf 文件');
   const { doc } = await loadPdfLib(file, opts.password);
+  if (hasXfaForm(doc)) {
+    return { ok: false, error: { code: 'XFA_FORM', message: '该 PDF 使用 XFA 动态表单，暂不支持读取字段' } };
+  }
   let form;
   try {
     form = doc.getForm();
@@ -1725,6 +1782,51 @@ export async function listPdfFormFields(file, opts = {}) {
     fields.push(item);
   }
   return { ok: true, fields, count: fields.length };
+}
+
+/** 把 listPdfFormFields 的结果裁剪为综合方案 §3.3 锁定的 form-fields 形状（仅约定字段）。 */
+export function toFormFieldsPayload(result) {
+  const r = result && typeof result === 'object' ? result : {};
+  if (r.ok === false) {
+    const e = r.error && typeof r.error === 'object' ? r.error : {};
+    return {
+      ok: false,
+      error: {
+        code: String(e.code || 'FORM_FIELDS_FAILED'),
+        message: String(e.message || '读取表单字段失败'),
+      },
+    };
+  }
+  const fields = [];
+  for (const f of Array.isArray(r.fields) ? r.fields : []) {
+    if (!f || typeof f !== 'object') continue;
+    const item = {
+      name: String(f.name ?? ''),
+      type: String(f.type || 'unknown'),
+      value: f.value === undefined ? '' : f.value,
+      readOnly: Boolean(f.readOnly),
+    };
+    if (Array.isArray(f.options)) item.options = f.options.map((o) => String(o));
+    if (f.checked !== undefined) item.checked = Boolean(f.checked);
+    fields.push(item);
+  }
+  return { ok: true, fields, count: fields.length };
+}
+
+/**
+ * P0-4 form-fields IPC 的只读入口：读字段并归一为锁定形状。
+ * 无表单返回 { ok:true, fields:[], count:0 }；加密打不开 / XFA / 读取失败返回
+ * { ok:false, error:{ code, message } }，不向 IPC 外层抛错。
+ */
+export async function readPdfFormFields(file, opts = {}) {
+  try {
+    const r = await listPdfFormFields(file, { password: opts.password });
+    return toFormFieldsPayload(r);
+  } catch (err) {
+    const code = err instanceof UserError ? err.code : 'FORM_FIELDS_FAILED';
+    const message = err && err.message ? String(err.message) : '读取表单字段失败';
+    return { ok: false, error: { code: code || 'FORM_FIELDS_FAILED', message } };
+  }
 }
 
 /* ------------------------------------------------------------------ */

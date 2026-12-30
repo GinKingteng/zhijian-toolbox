@@ -285,16 +285,22 @@ export const TOOLS = [
   }),
   // ───────── Office 6 ─────────
   C('docx-compress', 'office', 'O01', 'Word 压缩', 'Compress Word', 'docx', true, {
-    d: '无损重新打包 Word 文件，不改变内容与版式。', ed: 'Losslessly repack a Word document.',
-    options: [sw('repack', '只重新打包（默认）', 'Repack only (default)', true)],
+    d: '重新打包 Word 文件，或连同内嵌图片一起压缩；原文件不动。', ed: 'Repack a Word document, or also compress embedded images; your original stays untouched.',
+    options: [
+      sel('mode', '压缩方式', 'Mode', [['repack', '仅重新打包（无损）', 'Repack only (lossless)'], ['images', '同时压缩内嵌图片', 'Also compress embedded images']], 'repack'),
+    ],
   }),
   C('pptx-compress', 'office', 'O02', 'PPT 压缩', 'Compress PowerPoint', 'pptx', true, {
-    d: '无损重新打包 PPT 文件，保留备注、动画与母版。', ed: 'Losslessly repack a PowerPoint file.',
-    options: [],
+    d: '重新打包 PPT 文件（保留备注、动画与母版），或连同内嵌图片一起压缩。', ed: 'Repack a PowerPoint file (keeps notes, animations and masters), or also compress embedded images.',
+    options: [
+      sel('mode', '压缩方式', 'Mode', [['repack', '仅重新打包（无损）', 'Repack only (lossless)'], ['images', '同时压缩内嵌图片', 'Also compress embedded images']], 'repack'),
+    ],
   }),
   C('xlsx-compress', 'office', 'O03', 'Excel 压缩', 'Compress Excel', 'xlsx', true, {
-    d: '无损重新打包 Excel 工作簿，不改里面的数据。', ed: 'Losslessly repack an Excel workbook without touching your data.',
-    options: [],
+    d: '重新打包 Excel 工作簿（不改里面的数据），或连同内嵌图片一起压缩。', ed: 'Repack an Excel workbook without touching your data, or also compress embedded images.',
+    options: [
+      sel('mode', '压缩方式', 'Mode', [['repack', '仅重新打包（无损）', 'Repack only (lossless)'], ['images', '同时压缩内嵌图片', 'Also compress embedded images']], 'repack'),
+    ],
   }),
   C('office-to-pdf', 'office', 'O04', 'Office 转 PDF', 'Office to PDF', 'office', true, {
     d: '把 Word/Excel/PPT 转成 PDF。', ed: 'Convert Office files to PDF.',
@@ -303,7 +309,7 @@ export const TOOLS = [
   C('office-legacy-convert', 'office', 'O05', '旧版 Office 转换', 'Convert legacy Office', 'office-legacy', true, {
     d: '把 .doc/.xls/.ppt 转成新格式或 PDF。', ed: 'Convert legacy Office formats to new formats or PDF.',
     component: 'C2',
-    options: [sel('target', '目标格式', 'Target', [['docx', '新版格式（推荐）', 'New format'], ['pdf', 'PDF', 'PDF']], 'docx')],
+    options: [sel('target', '目标格式', 'Target', [['same', '同类型新版格式（推荐）', 'Same-type modern format'], ['pdf', 'PDF', 'PDF']], 'same')],
   }),
   C('pptx-organize', 'office', 'O06', '演示文稿整理', 'Organize slides', 'pptx', false, {
     d: '重排、提取、拆分演示文稿幻灯片，另存副本。', ed: 'Reorder, extract and split PowerPoint slides.',
@@ -317,14 +323,18 @@ export const TOOLS = [
     d: '使用本机系统识别把图片/扫描 PDF 转成 TXT 或 Word。', ed: 'Use system OCR to convert images/scanned PDFs to text.',
     options: [
       sel('format', '输出', 'Output', [['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word'], ['pdf', '可搜索 PDF', 'Searchable PDF']], 'txt'),
-      txt('languages', '语言（逗号分隔）', 'Languages (comma separated)', 'zh-Hans,en-US', '', ''),
+      txt('languages', '语言（逗号分隔，可多选）', 'Languages (comma separated, multiple allowed)', 'zh-Hans,en-US', '', ''),
+      txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'),
+      sw('skipTextPages', '跳过已有文字层的页面', 'Skip pages that already have a text layer', true),
     ],
   }),
   C('ocr-scan', 'ocr', 'R02', '扫描件工作流', 'Scan workflow', 'images-pdf', true, {
     d: '整理、识别并输出可搜索 PDF 或文本。', ed: 'Enhance, recognize and produce a searchable PDF/text.',
     options: [
       sel('format', '输出', 'Output', [['pdf', '可搜索 PDF', 'Searchable PDF'], ['txt', 'TXT 文本', 'TXT'], ['docx', 'Word 文档', 'Word']], 'pdf'),
-      txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''),
+      txt('languages', '语言（逗号分隔，可多选）', 'Languages (comma separated, multiple allowed)', 'zh-Hans,en-US', '', ''),
+      txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'),
+      sw('skipTextPages', '跳过已有文字层的页面', 'Skip pages that already have a text layer', true),
       sw('enhance', '整理（转正/增强对比）', 'Enhance (rotate/contrast)', true),
     ],
   }),

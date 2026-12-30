@@ -479,12 +479,13 @@ async function callCore(toolId, files, o, ctx) {
     case 'pptx-compress':
     case 'xlsx-compress': {
       const kind = toolId.split('-')[0];
-      return compressOffice(files, { ...base, kind, repack: o.repack });
+      const mode = o.mode === 'images' ? 'images' : 'repack';
+      return need(officeExtra, 'compressOfficeWithMode', 'Office 压缩')(files, { ...base, kind, mode });
     }
     case 'office-to-pdf':
       return need(officeExtra, 'officeToPdf', 'Office 转 PDF')(files, { ...base, ...pick('timeoutMs', 'password') });
     case 'office-legacy-convert':
-      return need(officeExtra, 'legacyOfficeConvert', '旧版 Office 转换')(files, { ...base, target: o.target, ...pick('timeoutMs', 'password') });
+      return need(officeExtra, 'legacyOfficeConvert', '旧版 Office 转换')(files, { ...base, target: o.target || 'same', ...pick('timeoutMs', 'password') });
     case 'pptx-organize': {
       const mode = ['split', 'extract', 'reorder'].includes(o.mode) ? o.mode : 'extract';
       const opt = { ...base, ...pick('pages'), mode };
@@ -496,11 +497,11 @@ async function callCore(toolId, files, o, ctx) {
 
     // ── OCR ──
     case 'ocr-recognize':
-      return need(ocrTools, 'recognizeFiles', '文字识别')(files, { ...base, ...pick('format', 'languages', 'dpi') });
+      return need(ocrTools, 'recognizeFiles', '文字识别')(files, { ...base, ...pick('format', 'languages', 'dpi', 'pages', 'skipTextPages') });
     case 'ocr-scan': {
       const map = { pdf: 'searchable-pdf', 'searchable-pdf': 'searchable-pdf', txt: 'txt', text: 'txt', docx: 'docx' };
       const output = map[String(o.format || 'pdf').toLowerCase()] || 'searchable-pdf';
-      return need(ocrTools, 'scanWorkflow', '扫描件工作流')(files, { ...base, ...pick('languages', 'enhance', 'dpi'), output });
+      return need(ocrTools, 'scanWorkflow', '扫描件工作流')(files, { ...base, ...pick('languages', 'enhance', 'dpi', 'pages', 'skipTextPages'), output });
     }
     case 'ocr-table': {
       const recognizeTable = need(ocrTools, 'recognizeTable', '表格识别');
@@ -1210,6 +1211,15 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       }
       if (usage) usage.action('save_result', { tool: 'html-edit', ok: true });
       return { ok: true, data: { ...data, historyItem: hist } };
+    }
+
+    // P0-4：只读读取 PDF 表单字段（返回锁定形状 { ok, fields, count } 或 { ok:false, error:{code,message} }，不抛到外层）。
+    if (action === 'form-fields') {
+      const file = typeof p.path === 'string' ? p.path.trim() : '';
+      if (!file) return { ok: false, error: { code: 'BAD_PATH', message: '缺少 PDF 文件路径' } };
+      return need(pdfExtra, 'readPdfFormFields', '读取表单字段')(file, {
+        password: typeof p.password === 'string' ? p.password : undefined,
+      });
     }
 
     if (action === 'run') {
