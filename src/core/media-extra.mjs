@@ -565,13 +565,34 @@ function normalizeWatermarkOpts(source) {
     if (!Number.isFinite(n) || n < 6 || n > 5000) throw new UserError('INVALID_FONT_SIZE', '水印字号必须在 6 到 5000 之间');
     fontSize = Math.round(n);
   }
+  // 水印边距占短边百分比（默认 3）与图片水印宽度占短边百分比（默认 20）
+  let marginPct = 3;
+  if (source.marginPct !== undefined && source.marginPct !== null && String(source.marginPct).trim() !== '') {
+    const n = numOf(source.marginPct);
+    if (!Number.isFinite(n) || n < 0 || n > 30) {
+      throw new UserError('INVALID_OPTION', '水印边距百分比必须在 0 到 30 之间');
+    }
+    marginPct = n;
+  }
+  let imageWidthPct = 20;
+  if (source.imageWidthPct !== undefined && source.imageWidthPct !== null && String(source.imageWidthPct).trim() !== '') {
+    const n = numOf(source.imageWidthPct);
+    if (!Number.isFinite(n) || n < 5 || n > 100) {
+      throw new UserError('INVALID_OPTION', '图片水印宽度百分比必须在 5 到 100 之间');
+    }
+    imageWidthPct = n;
+  }
   const color = text.trim() ? normalizeColor(source.color, '#ffffff') : '#ffffff';
-  return { text, imagePath, position: posRaw, opacity, fontSize, color };
+  return { text, imagePath, position: posRaw, opacity, fontSize, color, marginPct, imageWidthPct };
 }
 
 /** 把水印放在底图上的左上角坐标（保证完整落在图内）。 */
-function placeOverlay(position, baseW, baseH, ovW, ovH) {
-  const margin = Math.max(6, Math.round(Math.min(baseW, baseH) * 0.03));
+function placeOverlay(position, baseW, baseH, ovW, ovH, marginPct = 3) {
+  const shortSide = Math.min(baseW, baseH);
+  // 默认 3% 沿用旧算法（含 6px 最小边距，保证默认输出与旧版一致）；自定义值按短边百分比精确计算（0 即贴边）。
+  const margin = marginPct === 3
+    ? Math.max(6, Math.round(shortSide * 0.03))
+    : Math.max(0, Math.round(shortSide * (marginPct / 100)));
   let left;
   let top;
   if (position === 'top-left') {
@@ -632,12 +653,16 @@ async function fitOverlay(overlay, maxW, maxH) {
   return { ...overlay, buffer: data, width: info.width, height: info.height };
 }
 
-/** 图片水印：缩放到最多占底图 20% 宽，透明度作用到 alpha 通道。返回 PNG overlay 与位置。 */
-async function renderImageOverlay(imagePath, wmMeta, opacity, position, dims) {
+/** 图片水印：缩放到占短边 imageWidthPct%（默认 20%，按旧版以底图宽度计算），透明度作用到 alpha 通道。返回 PNG overlay 与位置。 */
+async function renderImageOverlay(imagePath, wmMeta, opacity, position, dims, marginPct = 3, imageWidthPct = 20) {
   const baseW = dims.width;
   const baseH = dims.height;
+  const shortSide = Math.min(baseW, baseH);
   const aspect = (Number(wmMeta.width) || 1) / (Number(wmMeta.height) || 1);
-  let targetW = Math.max(1, Math.round(baseW * 0.2));
+  // 默认 20% 沿用旧版按底图宽度计算，保证默认输出与旧版一致；自定义值按短边百分比计算。
+  let targetW = imageWidthPct === 20
+    ? Math.max(1, Math.round(baseW * 0.2))
+    : Math.max(1, Math.round(shortSide * (imageWidthPct / 100)));
   let targetH = Math.max(1, Math.round(targetW / aspect));
   if (targetH > baseH) {
     targetH = baseH;
@@ -660,19 +685,19 @@ async function renderImageOverlay(imagePath, wmMeta, opacity, position, dims) {
   }
   const buffer = await sharp(pixels, { raw: { width: info.width, height: info.height, channels: info.channels } })
     .png().toBuffer();
-  const { left, top } = placeOverlay(position, baseW, baseH, info.width, info.height);
+  const { left, top } = placeOverlay(position, baseW, baseH, info.width, info.height, marginPct);
   return { buffer, width: info.width, height: info.height, left, top };
 }
 
 /** 组装水印 overlay（图片优先；否则渲染文字）。 */
 async function buildWatermarkOverlay(wm, dims, wmImageMeta) {
   if (wm.imagePath && wmImageMeta) {
-    return renderImageOverlay(wm.imagePath, wmImageMeta, wm.opacity, wm.position, dims);
+    return renderImageOverlay(wm.imagePath, wmImageMeta, wm.opacity, wm.position, dims, wm.marginPct, wm.imageWidthPct);
   }
   const fontSize = wm.fontSize || Math.max(12, Math.round(Math.min(dims.width, dims.height) * 0.05));
   const raw = renderTextOverlay(wm.text, { fontSize, color: wm.color, opacity: wm.opacity });
   const sized = await fitOverlay(raw, dims.width, dims.height);
-  const { left, top } = placeOverlay(wm.position, dims.width, dims.height, sized.width, sized.height);
+  const { left, top } = placeOverlay(wm.position, dims.width, dims.height, sized.width, sized.height, wm.marginPct);
   return { buffer: sized.buffer, left, top, width: sized.width, height: sized.height };
 }
 
@@ -1575,12 +1600,21 @@ function normalizeSteps(rawSteps) {
 
 /**
  * 压缩到目标体积：先在当前尺寸下二分质量；仍达不到就按 0.85 逐级缩小尺寸再试。
- * 返回 { buffer, quality, scale }；达不到目标抛 UserError('TARGET_TOO_SMALL')。
+ * protectReadability（默认 true）时短边不得低于 min(480, 当前图短边)，到达下限仍未达标则
+ * 返回 { buffer, quality, scale, unreachable:true, minBytes, message }；关闭时沿用 24px 下限，
+ * 达不到目标抛 UserError('TARGET_TOO_SMALL')。
  */
-async function encodeToTarget(pngBuf, dims, format, targetBytes, { quality, allowResize }) {
+async function encodeToTarget(pngBuf, dims, format, targetBytes, { quality, allowResize, protectReadability = true }) {
   let scale = 1;
   const baseQuality = quality || 90;
-  for (let round = 0; round < 14; round += 1) {
+  const shortSide = Math.min(dims.width, dims.height);
+  const minShortSide = protectReadability ? Math.min(480, shortSide) : 24;
+  let smallest = null;
+  let stoppedByReadability = false;
+  const recordSmallest = (buffer, q, sc) => {
+    if (!smallest || buffer.length < smallest.buffer.length) smallest = { buffer, quality: q, scale: sc };
+  };
+  for (let round = 0; round < 64; round += 1) {
     const w = Math.max(1, Math.round(dims.width * scale));
     const h = Math.max(1, Math.round(dims.height * scale));
     const tryEncode = (q) => {
@@ -1590,9 +1624,11 @@ async function encodeToTarget(pngBuf, dims, format, targetBytes, { quality, allo
     };
     if (format === 'png') {
       const buf = await tryEncode(100);
+      recordSmallest(buf, null, scale);
       if (buf.length <= targetBytes) return { buffer: buf, quality: null, scale };
     } else {
       const lowBuf = await tryEncode(20);
+      recordSmallest(lowBuf, 20, scale);
       if (lowBuf.length <= targetBytes) {
         let lo = 21;
         let hi = 100;
@@ -1611,8 +1647,21 @@ async function encodeToTarget(pngBuf, dims, format, targetBytes, { quality, allo
       }
     }
     if (!allowResize) break;
-    if (Math.min(dims.width, dims.height) * scale * 0.85 < 24) break;
-    scale *= 0.85;
+    const nextScale = scale * 0.85;
+    if (shortSide * nextScale < minShortSide) {
+      if (protectReadability) stoppedByReadability = true;
+      break;
+    }
+    scale = nextScale;
+  }
+  if (protectReadability && allowResize && smallest && stoppedByReadability) {
+    const minBytes = smallest.buffer.length;
+    return {
+      ...smallest,
+      unreachable: true,
+      minBytes,
+      message: `无法压到目标；最小约 ${(minBytes / 1024).toFixed(1)} KB；为避免看不清已停止缩小（短边不低于 ${minShortSide}px）`,
+    };
   }
   throw new UserError('TARGET_TOO_SMALL', `无法压缩到目标大小（${Math.round(targetBytes / 1024)} KB）以内，请放宽目标或允许缩小尺寸`);
 }
@@ -1621,6 +1670,7 @@ export async function multiStepImages(files, opts = {}) {
   await assertFiles(files, isImage, '只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF）');
   const outDir = requireOutDir(opts);
   const steps = normalizeSteps(opts.steps);
+  const protectReadability = toBool(opts.protectReadability, true);
   // 顶层 format/quality 是可选的最终输出覆盖；默认沿用最后一步 convert / compress 的结果
   const finalFormatOpt = parseFormat(opts.format, { def: 'keep' });
   const finalQualityOpt = opts.quality === undefined || opts.quality === null || opts.quality === '' ? null : parseQuality(opts.quality);
@@ -1631,7 +1681,7 @@ export async function multiStepImages(files, opts = {}) {
       wmImageMeta.set(step.wm.imagePath, await loadWatermarkImageMeta(step.wm.imagePath));
     }
   }
-  return runFiles(files, opts, 'image-multistep', '多步处理失败', async (input, { blocked }) => {
+  const result = await runFiles(files, opts, 'image-multistep', '多步处理失败', async (input, { blocked }) => {
     const meta = await sharp(input, { failOn: 'none' }).metadata();
     if (!meta.width || !meta.height) throw new UserError('UNSUPPORTED_FILE', `无法读取图片：${path.basename(input)}`);
     const dims0 = orientedSize(meta);
@@ -1702,13 +1752,19 @@ export async function multiStepImages(files, opts = {}) {
     if (finalFormatOpt !== 'keep') state.format = finalFormatOpt;
     let finalQuality = finalQualityOpt ?? state.quality;
     let finalBuf;
+    let unreachableInfo = {};
     try {
       if (state.targetBytes) {
         const enc = await encodeToTarget(cur, { width: state.width, height: state.height }, state.format, state.targetBytes, {
-          quality: finalQuality, allowResize: state.allowResize,
+          quality: finalQuality, allowResize: state.allowResize, protectReadability,
         });
         finalBuf = enc.buffer;
         if (enc.quality !== null) finalQuality = enc.quality;
+        if (enc.unreachable) {
+          unreachableInfo = {
+            unreachable: true, minBytes: enc.minBytes, message: enc.message,
+          };
+        }
       } else {
         finalBuf = await encodeWith(sharp(cur, { failOn: 'none' }), state.format, finalQuality).toBuffer();
       }
@@ -1725,8 +1781,18 @@ export async function multiStepImages(files, opts = {}) {
       originalWidth: dims0.width, originalHeight: dims0.height,
       originalBytes: inputBytes, outputBytes: finalBuf.length,
       quality: finalQuality, steps: steps.map((x) => STEP_LABELS[x.op] || x.op),
+      ...unreachableInfo,
     };
   });
+  const unreachable = result.items.filter((it) => it.ok && it.minBytes !== undefined);
+  if (unreachable.length) {
+    result.summary = unreachable.map((it) => `${path.basename(it.input)}：${it.message}`).join('；');
+    result.warnings = [
+      ...(result.warnings || []),
+      ...unreachable.map((it) => `${path.basename(it.input)}：${it.message}`),
+    ];
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1757,6 +1823,7 @@ export async function batchRenameFiles(files, opts = {}) {
   await assertFiles(files, null);
   const dryRun = toBool(opts.dryRun);
   const inPlace = opts.inPlace === true;
+  const cleanSpaces = toBool(opts.cleanSpaces);
   const conflictPolicy = opts.conflictPolicy === undefined || opts.conflictPolicy === null || String(opts.conflictPolicy).trim() === ''
     ? 'skip'
     : String(opts.conflictPolicy).trim().toLowerCase();
@@ -1840,7 +1907,10 @@ export async function batchRenameFiles(files, opts = {}) {
     }
     // 规则里已经显式带了与源文件相同的扩展名时不重复追加
     if (ext && newBase.toLowerCase().endsWith(ext.toLowerCase())) newBase = newBase.slice(0, newBase.length - ext.length);
-    newBase = safeName(newBase, base || 'file');
+    // cleanSpaces：最终 base 去掉所有空白字符（空格/全角空格/制表符等）后再 safeName
+    if (cleanSpaces) newBase = newBase.replace(/\s+/g, '');
+    const fallbackBase = cleanSpaces ? (String(base).replace(/\s+/g, '') || 'file') : (base || 'file');
+    newBase = safeName(newBase, fallbackBase);
     const name = newBase + ext;
     const targetDir = mode === 'in-place' ? path.dirname(input) : (outDirRaw || path.dirname(input));
     let target = path.join(targetDir, name);

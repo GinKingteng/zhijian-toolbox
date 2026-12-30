@@ -6,8 +6,9 @@
 // 判定口径（报告里也会写明，避免给出虚假安心）：
 //   - 加密：文件带 /Encrypt（pdf-lib 无密码能打开也只说明不需要打开密码）；能否打开 = 能否用未给密码读到页面结构。
 //     没有密码打不开时不猜测页数等数据：相应字段为 null，只给文件信息与「加密、需要打开密码」。
-//   - 空白页（保守）：该页去空白后文字字符数 = 0，且没有任何图片绘制指令，且没有任何路径/填充/描边/着色类绘制指令。
-//     只靠文本层与绘制指令判断，不做像素渲染；有背景色块等绘制内容的页不算空白。
+//   - 空白页（保守）：该页去空白后文字字符数 = 0，且没有任何图片绘制指令，且没有任何路径/填充/描边/着色类绘制指令；
+//     图像型空白页：只有图片（无文字/矢量/注释）、低分辨率渲染缩略图近乎全白（非白像素占比 < 0.5%）也计入空白页。
+//     只对候选页做低分辨率像素渲染；有背景色块等绘制内容/有内容图片页不算空白。
 //   - 字体：遍历各页 /Resources /Font（每页直接引用的字体；Form XObject 内嵌的字体可能未统计）。
 //     Type0 沿 /DescendantFonts 查子字体的 /FontDescriptor；看 /FontFile、/FontFile2、/FontFile3 是否存在。
 //     Type3 视为「已内嵌（字形过程在文件内）」。未嵌入且属于标准 14 字体（Helvetica/Times/Courier/Symbol/ZapfDingbats）
@@ -22,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createCanvas } from '@napi-rs/canvas';
 import { UserError, errorCodeOf } from './errors.mjs';
 import { assertFiles, baseOf, ensureDir, formatBytes, isPdf, uniquePath } from './files.mjs';
 
@@ -45,6 +47,13 @@ const DRAW_OP_NAMES = [
 const DRAW_OPS = new Set(DRAW_OP_NAMES.map((n) => OPS[n]).filter((v) => typeof v === 'number'));
 const IMAGE_OPS = new Set(['paintImageXObject', 'paintImageXObjectRepeat', 'paintInlineImageXObject', 'paintInlineImageXObjectGroup']
   .map((n) => OPS[n]).filter((v) => typeof v === 'number'));
+// 图像遮罩绘制指令：也是“图片”类绘制，不算矢量内容
+const IMAGE_MASK_OPS = new Set(['paintImageMaskXObject', 'paintImageMaskXObjectGroup', 'paintImageMaskXObjectRepeat', 'paintSolidColorImageMask']
+  .map((n) => OPS[n]).filter((v) => typeof v === 'number'));
+
+// 图像型空白页：只对“无文字/无矢量/无注释、只有图片”的候选页做低分辨率渲染，非白像素占比低于阈值即判空白
+const BLANK_RENDER_MAX_DIM = 200;
+const BLANK_RENDER_NONWHITE_RATIO = 0.005;
 
 const STANDARD_14 = new Set([
   'Courier', 'Courier-Bold', 'Courier-Oblique', 'Courier-BoldOblique',
@@ -67,7 +76,7 @@ const PAPER_SIZES = [
 
 const RULES_TEXT = [
   '加密：文件带加密字典即视为加密；无密码能打开只说明不需要打开密码。没有密码打不开时不猜测页数等内容。',
-  '空白页（保守判定）：去空白后文字字符数为 0，且没有图片绘制指令，且没有路径/填充/描边/着色类绘制指令，且没有注释/表单控件（阅读器会画出控件，但不在页面内容流里）；不靠像素渲染，有背景色块等绘制内容的页不算空白。',
+  '空白页（保守判定）：去空白后文字字符数为 0、没有注释/表单控件（阅读器会画出控件，但不在页面内容流里），且满足任一情况：没有任何图片绘制指令、也没有路径/填充/描边/着色类绘制指令；或页面只有图片（无可提取文字/矢量），低分辨率渲染缩略图近乎全白（非白像素占比 < 0.5%，图像型空白页，如扫描空白页）。只对候选页做像素渲染；有内容图片页、有背景色块等绘制内容的页不算空白。',
   '字体：遍历各页「资源 /Font」直接引用的字体；Type0 沿 DescendantFonts 查子字体；看 FontDescriptor 的 FontFile / FontFile2 / FontFile3。Type3 视为已内嵌（字形过程在文件内）。未嵌入的标准 14 字体单独计为「通用基础字体」，不计入需关注的 notEmbedded；拿不到信息时记为「无法判定」。Form XObject 内嵌字体可能未统计。',
   '图片：按每页图片绘制指令次数统计（同一图片多次绘制会多次计数；遮罩、Form XObject 内的图片可能未统计），只作近似参考。',
   '文字量：按文本层 item 的 str 去空白后的字符数统计；扫描件没有文字层，文字量为 0。',
@@ -471,6 +480,34 @@ function countOutline(items) {
   return { count, depth };
 }
 
+/** 低分辨率渲染页面并判断是否近乎全白：非白像素占比 < BLANK_RENDER_NONWHITE_RATIO。渲染失败返回 false（保守）。 */
+async function renderIsNearlyWhite(page) {
+  try {
+    const base = page.getViewport({ scale: 1 });
+    const maxDim = Math.max(base.width || 1, base.height || 1);
+    const scale = Math.min(1, BLANK_RENDER_MAX_DIM / maxDim);
+    const viewport = page.getViewport({ scale });
+    const width = Math.max(1, Math.ceil(viewport.width));
+    const height = Math.max(1, Math.ceil(viewport.height));
+    const canvas = createCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    await page.render({ canvasContext: ctx, viewport, background: '#ffffff' }).promise;
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const total = width * height;
+    if (total <= 0) return false;
+    let nonWhite = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      // 低分辨率抗锯齿/轻微噪声按白处理；明显偏色/变暗的像素算非白
+      if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) nonWhite += 1;
+    }
+    return nonWhite / total < BLANK_RENDER_NONWHITE_RATIO;
+  } catch {
+    return false;
+  }
+}
+
 async function analyzeWithPdfjs(pdf, opts) {
   const pageDetails = [];
   let totalImages = 0;
@@ -502,11 +539,16 @@ async function analyzeWithPdfjs(pdf, opts) {
     }
     let images = 0;
     let hasDrawing = false;
+    let hasVector = false;
     try {
       const ops = await page.getOperatorList();
       for (const fn of ops.fnArray || []) {
         if (IMAGE_OPS.has(fn)) images += 1;
-        if (DRAW_OPS.has(fn)) hasDrawing = true;
+        if (DRAW_OPS.has(fn)) {
+          hasDrawing = true;
+          // 路径/填充/描边/着色等矢量内容（图像绘制与图像遮罩不算矢量）
+          if (!IMAGE_OPS.has(fn) && !IMAGE_MASK_OPS.has(fn)) hasVector = true;
+        }
       }
     } catch {
       /* 绘制指令读取失败：保持默认 */
@@ -521,7 +563,11 @@ async function analyzeWithPdfjs(pdf, opts) {
       /* ignore */
     }
     // 有注释/表单控件的页（阅读器会画出控件，但不在页面内容流里）不算空白页
-    const blank = textChars === 0 && images === 0 && !hasDrawing && annCount === 0;
+    let blank = textChars === 0 && images === 0 && !hasDrawing && annCount === 0;
+    if (!blank && textChars === 0 && images > 0 && !hasVector && annCount === 0) {
+      // 图像型空白页：只有图片（无文字/矢量/注释），低分辨率渲染近白才算（只对候选页渲染）
+      blank = await renderIsNearlyWhite(page);
+    }
     pageDetails.push({ page: i, textChars, textRaw, images, hasDrawing, links, blank });
     totalImages += images;
     totalLinks += links;

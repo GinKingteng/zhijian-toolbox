@@ -15,7 +15,7 @@ import { readOutlineCompat, writeOutlinesCompat } from './pdf-enhance.mjs';
 const require = createRequire(import.meta.url);
 // 必须用 @cantoo/pdf-lib 的 CJS 构建：支持 PDFDocument.load(..., {password}) 解密；ESM 构建的 PNG 解码在 Electron 下有问题。
 const pdfLib = require('@cantoo/pdf-lib');
-const { PDFDocument, PDFName, PDFNumber, PDFDict, PDFRawStream } = pdfLib;
+const { PDFDocument, PDFName, PDFNumber, PDFDict, PDFRawStream, decodePDFRawStream } = pdfLib;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
 
@@ -34,6 +34,38 @@ function isFalse(v) {
 function checkCancelled(opts = {}) {
   if (opts.signal && opts.signal.aborted) throw new UserError('CANCELLED', '已取消');
   if (typeof opts.isCancelled === 'function' && opts.isCancelled()) throw new UserError('CANCELLED', '已取消');
+}
+
+/** 书签标题去掉导出/OCR 流程追加的 `-searchable` / `-ocr` 后缀（只用于书签标题，不改文件名）。 */
+function stripBookmarkSuffix(title) {
+  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  const cleaned = raw.replace(/(?:-searchable|-ocr)+$/i, '').trim();
+  return cleaned || raw;
+}
+
+/**
+ * 把源文档的平铺书签裁剪到 pageMap 覆盖的页，并重映射到新页码。
+ * - pageMap: Map<源页码, 目标页码>；不在其中的书签（页面被删除/不在分片内）丢弃。
+ * - 层级按「最近保留祖先」重建：祖先书签不在范围内时，子书签升为当前最高层，保证 level 从 1 起且不跳跃。
+ */
+function remapOutlineEntries(entries, pageMap) {
+  const list = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && pageMap.has(Number(e.page)))
+    .map((e) => ({
+      title: String(e.title || '').replace(/\s+/g, ' ').trim(),
+      page: pageMap.get(Number(e.page)),
+      level: Math.max(1, Math.floor(Number(e.level) || 1)),
+    }))
+    .filter((e) => e.title !== '');
+  const out = [];
+  const stack = [];
+  for (const e of list) {
+    while (stack.length && stack[stack.length - 1].srcLevel >= e.level) stack.pop();
+    const level = stack.length ? stack[stack.length - 1].level + 1 : 1;
+    stack.push({ srcLevel: e.level, level });
+    out.push({ title: e.title, page: e.page, level });
+  }
+  return out;
 }
 
 /**
@@ -126,6 +158,7 @@ export async function mergePdfs(files, opts = {}) {
   const outDir = ensureDir(String(opts.outDir || ''));
   const base = safeName((String(opts.filename || '').replace(/\.pdf$/i, '')) || '合并文档', '合并文档');
   const addBookmarks = !isFalse(opts.addBookmarks);
+  const keepSourceBookmarks = !isFalse(opts.keepSourceBookmarks);
   const merged = await PDFDocument.create();
   merged.setProducer('Zhijian Qingzhuan (指间轻转)');
   merged.setCreator('Zhijian Qingzhuan (指间轻转)');
@@ -143,12 +176,32 @@ export async function mergePdfs(files, opts = {}) {
     const pages = await merged.copyPages(doc, doc.getPageIndices());
     pages.forEach((p) => merged.addPage(p));
     const count = doc.getPageCount();
-    // 每个源文件一条顶级书签：标题=源文件名（去扩展名），指向该源文件第一页
-    const title = safeName(baseOf(file), `文档${i + 1}`);
-    if (addBookmarks) outline.push({ title, page: startPage, level: 1 });
+    // 每个源文件一条顶级书签：标题=源文件名（去扩展名、去 -searchable/-ocr 后缀），指向该源文件第一页
+    const title = stripBookmarkSuffix(safeName(baseOf(file), `文档${i + 1}`));
+    let sourceBookmarks = 0;
+    if (addBookmarks) {
+      outline.push({ title, page: startPage, level: 1 });
+      if (keepSourceBookmarks) {
+        // 把该源文件原有书签作为子书签（层级 +1、页码 + 起始偏移），挂在文件书签下
+        let srcOutline = [];
+        try {
+          srcOutline = await readOutlineCompat(file, { password: opts.password });
+        } catch {
+          srcOutline = [];
+        }
+        for (const e of srcOutline) {
+          const pg = Number(e.page);
+          if (!Number.isFinite(pg) || pg < 1 || pg > count) continue;
+          const t = String(e.title || '').replace(/\s+/g, ' ').trim();
+          if (!t) continue;
+          outline.push({ title: t, page: startPage + pg - 1, level: Math.max(1, Math.floor(Number(e.level) || 1)) + 1 });
+          sourceBookmarks += 1;
+        }
+      }
+    }
     items.push({
       input: file, pages: count, ok: true, startPage,
-      ...(addBookmarks ? { bookmarkTitle: title } : {}),
+      ...(addBookmarks ? { bookmarkTitle: title, sourceBookmarks } : {}),
     });
     startPage += count;
   }
@@ -161,7 +214,7 @@ export async function mergePdfs(files, opts = {}) {
   return {
     ok: true, output: out, pageCount: merged.getPageCount(), size: bytes.length,
     originalBytes: totalOriginal, items,
-    addBookmarks, bookmarks: addBookmarks ? outline.length : 0,
+    addBookmarks, keepSourceBookmarks, bookmarks: addBookmarks ? outline.length : 0,
   };
 }
 
@@ -193,6 +246,15 @@ export async function splitPdf(file, opts = {}) {
   const mode = ['each', 'every', 'ranges', 'bookmarks'].includes(opts.mode) ? opts.mode : 'each';
   const base = safeName(baseOf(file), 'document');
   const rangeSpec = opts.ranges || '';
+  // 源书签只读一次：分片保留页范围内的书签需要它；bookmarks 模式也复用同一份
+  let sourceOutline = [];
+  try {
+    sourceOutline = await readOutlineCompat(file, { password: opts.password });
+  } catch (err) {
+    // bookmarks 模式保持旧语义：读大纲失败（加密/损坏等）直接抛出；其它模式只是没有书签可保留
+    if (mode === 'bookmarks') throw err;
+    sourceOutline = [];
+  }
   let groups;
   let titles = null;
   if (mode === 'each') {
@@ -202,8 +264,7 @@ export async function splitPdf(file, opts = {}) {
     groups = [];
     for (let a = 1; a <= pageCount; a += n) groups.push([a, Math.min(pageCount, a + n - 1)]);
   } else if (mode === 'bookmarks') {
-    const outline = await readOutlineCompat(file, { password: opts.password });
-    const top = topLevelBookmarks(outline, pageCount);
+    const top = topLevelBookmarks(sourceOutline, pageCount);
     if (!top.length) throw new UserError('NO_BOOKMARKS', '这个 PDF 没有书签，无法按书签拆分');
     groups = [];
     titles = [];
@@ -230,6 +291,11 @@ export async function splitPdf(file, opts = {}) {
     for (let p = a; p <= b; p += 1) idx.push(p - 1);
     const copied = await outDoc.copyPages(doc, idx);
     copied.forEach((p) => outDoc.addPage(p));
+    // 每个分片保留落在其页范围内的原书签：重映射到分片内页码（1 起）与层级
+    const pageMap = new Map();
+    for (let p = a; p <= b; p += 1) pageMap.set(p, p - a + 1);
+    const keptBookmarks = remapOutlineEntries(sourceOutline, pageMap);
+    if (keptBookmarks.length > 0) await writeOutlinesCompat(outDoc, keptBookmarks);
     const title = titles ? titles[i] : '';
     let name;
     if (mode === 'bookmarks') {
@@ -242,6 +308,7 @@ export async function splitPdf(file, opts = {}) {
     await fsp.writeFile(out, bytes);
     results.push({
       output: out, from: a, to: b, pages: b - a + 1, size: bytes.length,
+      bookmarks: keptBookmarks.length,
       ...(mode === 'bookmarks' ? { title } : {}),
     });
   }
@@ -308,8 +375,54 @@ const COMPRESS_PRESETS = {
   strong: { dpi: 96, quality: 56 },
 };
 
-/** 文档里是否含可重编码的 JPEG 图片 XObject（DCTDecode，无透明蒙版、非 CMYK）。 */
-function hasRecompressibleJpeg(doc) {
+/** 取字典里的数值（pdf-lib PDFNumber 或普通 number）。 */
+function numOf(v) {
+  if (v === undefined || v === null) return NaN;
+  return typeof v.asNumber === 'function' ? v.asNumber() : Number(v);
+}
+
+/**
+ * 可重编码的 Flate 图像判定：
+ * 仅 FlateDecode、8-bit、DeviceRGB / DeviceGray、无 SMask/Mask/Decode/DecodeParms（即无透明、无预测器、非 Indexed/CMYK/ICCBased）。
+ * 返回 {channels, width, height} 或 null。
+ */
+function flateImageCandidate(obj) {
+  const dict = obj.dict;
+  const filter = String(dict.get(PDFName.of('Filter')) ?? '');
+  if (!(filter === '/FlateDecode' || /^\[\s*\/FlateDecode\s*\]$/.test(filter))) return null;
+  if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) return null;
+  if (dict.get(PDFName.of('DecodeParms')) || dict.get(PDFName.of('Decode'))) return null;
+  const cs = dict.get(PDFName.of('ColorSpace'));
+  const csName = cs && typeof cs.decodeText === 'function' ? cs.decodeText() : '';
+  const channels = csName === 'DeviceRGB' ? 3 : csName === 'DeviceGray' ? 1 : 0;
+  if (!channels) return null;
+  if (numOf(dict.get(PDFName.of('BitsPerComponent'))) !== 8) return null;
+  const width = numOf(dict.get(PDFName.of('Width')));
+  const height = numOf(dict.get(PDFName.of('Height')));
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) return null;
+  return { channels, width, height };
+}
+
+/** 被其它图像当作 SMask / Mask 引用的流对象：不参与重编码（透明蒙版不能被 JPEG 化）。 */
+function collectImageMaskRefs(doc) {
+  const refs = new Set();
+  try {
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream)) continue;
+      const dict = obj.dict;
+      const st = dict.get(PDFName.of('Subtype'));
+      if (!st || typeof st.decodeText !== 'function' || st.decodeText() !== 'Image') continue;
+      for (const key of ['SMask', 'Mask']) {
+        const v = dict.get(PDFName.of(key));
+        if (v && typeof v === 'object' && typeof v.objectNumber === 'number') refs.add(String(v));
+      }
+    }
+  } catch { /* ignore */ }
+  return refs;
+}
+
+/** 文档里是否含可重编码的图像 XObject：DCTDecode JPEG（无透明蒙版、非 CMYK）或可重编码的 Flate 图。 */
+function hasRecompressibleImages(doc) {
   try {
     for (const [, obj] of doc.context.enumerateIndirectObjects()) {
       if (!(obj instanceof PDFRawStream)) continue;
@@ -317,18 +430,23 @@ function hasRecompressibleJpeg(doc) {
       const st = dict.get(PDFName.of('Subtype'));
       if (!st || typeof st.decodeText !== 'function' || st.decodeText() !== 'Image') continue;
       const filter = String(dict.get(PDFName.of('Filter')) || '');
-      if (!/\/DCTDecode/.test(filter)) continue;
-      if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) continue;
-      const cs = dict.get(PDFName.of('ColorSpace'));
-      if (cs && /DeviceCMYK/.test(String(cs))) continue;
-      return true;
+      if (/\/DCTDecode/.test(filter)) {
+        if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) continue;
+        const cs = dict.get(PDFName.of('ColorSpace'));
+        if (cs && /DeviceCMYK/.test(String(cs))) continue;
+        return true;
+      }
+      if (flateImageCandidate(obj)) return true;
     }
   } catch { /* ignore */ }
   return false;
 }
 
 /**
- * 只重编码内嵌 JPEG 图片（保持对象结构：内容流/字体/文字层/页面都不动）。
+ * 只重编码内嵌图片（保持对象结构：内容流/字体/文字层/页面都不动）：
+ * - DCTDecode(JPEG)：重编码为更小的 JPEG；
+ * - FlateDecode 的 8-bit DeviceRGB/DeviceGray（无 SMask/Mask/Indexed/DecodeParms）：解码像素 → JPEG（DCTDecode），
+ *   替换流/Filter/宽高/颜色空间保持不变；不支持的图片保持原样；绝不栅格化整页。
  * 返回新的 PDF 字节（Buffer）；没有可改图片或保存失败时返回 null。
  */
 async function recompressPdfImages(bytes, { password, quality, scale }) {
@@ -341,32 +459,68 @@ async function recompressPdfImages(bytes, { password, quality, scale }) {
     return null;
   }
   let changed = 0;
+  const maskRefs = collectImageMaskRefs(doc);
   const entries = doc.context.enumerateIndirectObjects();
   for (const [ref, obj] of entries) {
     if (!(obj instanceof PDFRawStream)) continue;
     const dict = obj.dict;
     const st = dict.get(PDFName.of('Subtype'));
     if (!st || typeof st.decodeText !== 'function' || st.decodeText() !== 'Image') continue;
+    // 被别的图当 SMask/Mask 引用的流不碰
+    if (maskRefs.has(String(ref))) continue;
     const filter = String(dict.get(PDFName.of('Filter')) || '');
-    if (!/\/DCTDecode/.test(filter)) continue;
-    if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) continue;
-    const cs = dict.get(PDFName.of('ColorSpace'));
-    if (cs && /DeviceCMYK/.test(String(cs))) continue;
+    if (/\/DCTDecode/.test(filter)) {
+      if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) continue;
+      const cs = dict.get(PDFName.of('ColorSpace'));
+      if (cs && /DeviceCMYK/.test(String(cs))) continue;
+      try {
+        const src = Buffer.from(obj.contents);
+        const meta = await sharp(src, { failOn: 'none' }).metadata();
+        if (meta.format !== 'jpeg') continue;
+        let pipeline = sharp(src, { failOn: 'none' });
+        if (scale && scale < 1) pipeline = pipeline.resize(Math.max(1, Math.round((meta.width || 1) * scale)));
+        const buf = await pipeline.jpeg({ quality, mozjpeg: true }).toBuffer();
+        if (buf.length >= src.length) continue;
+        const outMeta = await sharp(buf).metadata();
+        const newDict = PDFDict.withContext(doc.context);
+        for (const [k, v] of dict.entries()) newDict.set(k, v);
+        newDict.set(PDFName.of('Width'), PDFNumber.of(outMeta.width));
+        newDict.set(PDFName.of('Height'), PDFNumber.of(outMeta.height));
+        newDict.set(PDFName.of('Length'), PDFNumber.of(buf.length));
+        newDict.delete(PDFName.of('DecodeParms'));
+        doc.context.assign(ref, PDFRawStream.of(newDict, new Uint8Array(buf)));
+        changed += 1;
+      } catch { /* 单张图片失败跳过（其它图片仍可处理） */ }
+      continue;
+    }
+    // FlateDecode 的 8-bit DeviceRGB / DeviceGray（无透明蒙版等）→ 解码像素重编码为 JPEG
+    const cand = flateImageCandidate(obj);
+    if (!cand) continue;
     try {
-      const src = Buffer.from(obj.contents);
-      const meta = await sharp(src, { failOn: 'none' }).metadata();
-      if (meta.format !== 'jpeg') continue;
-      let pipeline = sharp(src, { failOn: 'none' });
-      if (scale && scale < 1) pipeline = pipeline.resize(Math.max(1, Math.round((meta.width || 1) * scale)));
+      const raw = decodePDFRawStream(obj).getBytes();
+      if (raw.length !== cand.width * cand.height * cand.channels) continue;
+      let pipeline = sharp(Buffer.from(raw), {
+        raw: { width: cand.width, height: cand.height, channels: cand.channels },
+      });
+      let outW = cand.width;
+      let outH = cand.height;
+      if (scale && scale < 1) {
+        outW = Math.max(1, Math.round(cand.width * scale));
+        outH = Math.max(1, Math.round(cand.height * scale));
+        pipeline = pipeline.resize(outW, outH);
+      }
       const buf = await pipeline.jpeg({ quality, mozjpeg: true }).toBuffer();
-      if (buf.length >= src.length) continue;
+      if (buf.length >= obj.contents.length) continue;
       const outMeta = await sharp(buf).metadata();
       const newDict = PDFDict.withContext(doc.context);
       for (const [k, v] of dict.entries()) newDict.set(k, v);
-      newDict.set(PDFName.of('Width'), PDFNumber.of(outMeta.width));
-      newDict.set(PDFName.of('Height'), PDFNumber.of(outMeta.height));
+      newDict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+      newDict.set(PDFName.of('Width'), PDFNumber.of(outMeta.width || outW));
+      newDict.set(PDFName.of('Height'), PDFNumber.of(outMeta.height || outH));
+      newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
       newDict.set(PDFName.of('Length'), PDFNumber.of(buf.length));
       newDict.delete(PDFName.of('DecodeParms'));
+      newDict.delete(PDFName.of('Decode'));
       doc.context.assign(ref, PDFRawStream.of(newDict, new Uint8Array(buf)));
       changed += 1;
     } catch { /* 单张图片失败跳过（其它图片仍可处理） */ }
@@ -500,8 +654,8 @@ export async function compressPdf(file, opts = {}) {
       }
     }
   } else {
-    // 保留文字层：只重编码内嵌 JPEG 图片；对象结构/内容流/字体/文字层保持
-    if (hasRecompressibleJpeg(loadedDoc)) {
+    // 保留文字层：重编码内嵌图片（DCT JPEG + Flate 8-bit DeviceRGB/DeviceGray）；对象结构/内容流/字体/文字层保持
+    if (hasRecompressibleImages(loadedDoc)) {
       const attempts = buildRecompressAttempts(quality, targetBytes);
       for (const att of attempts) {
         checkCancelled(opts);

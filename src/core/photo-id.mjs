@@ -119,8 +119,8 @@ async function renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi })
   return { data, info };
 }
 
-/** 在固定 300DPI 相纸上把证件照按行列铺满（居中、留边与间隔各 3mm、白底）；返回排版图 buffer 与行列/张数。 */
-async function composeLayout(photoBuf, targetW, targetH, layoutKey) {
+/** 计算相纸上证照网格（居中、留边与间隔各 3mm）；放不下时抛 PHOTO_TOO_LARGE。 */
+function paperGrid(targetW, targetH, layoutKey) {
   const paper = ID_PHOTO_PAPERS[layoutKey];
   const margin = Math.round((PAPER_MARGIN_MM * PAPER_DPI) / 25.4);
   const gap = Math.round((PAPER_GAP_MM * PAPER_DPI) / 25.4);
@@ -134,26 +134,47 @@ async function composeLayout(photoBuf, targetW, targetH, layoutKey) {
   if (cols < 1 || rows < 1) {
     throw new UserError('PHOTO_TOO_LARGE', `证件照 ${targetW}×${targetH} 像素放不下 ${paper.label} 的版心（${usableW}×${usableH} 像素）；请降低 DPI 或换用较小的规格`);
   }
-  const count = cols * rows;
+  const capacity = cols * rows;
   const totalW = cols * targetW + (cols - 1) * gap;
   const totalH = rows * targetH + (rows - 1) * gap;
   const startX = Math.round((paper.width - totalW) / 2);
   const startY = Math.round((paper.height - totalH) / 2);
-  const layers = [];
-  for (let r = 0; r < rows; r += 1) {
-    for (let c = 0; c < cols; c += 1) {
-      layers.push({ input: photoBuf, left: startX + c * (targetW + gap), top: startY + r * (targetH + gap) });
-    }
-  }
-  const { data, info } = await sharp({ create: { width: paper.width, height: paper.height, channels: 3, background: '#ffffff' } })
+  return { paper, margin, gap, cols, rows, capacity, startX, startY };
+}
+
+/**
+ * 把一组（可能不同的）证件照按行列顺序合成一张相纸；超出 maxPhotos 的位置留空（白底）。
+ * maxPhotos 缺省 = 网格容量（整版排满）。
+ */
+async function composeSheet(photoBufs, targetW, targetH, layoutKey, maxPhotos) {
+  const grid = paperGrid(targetW, targetH, layoutKey);
+  const limit = Math.max(1, Math.min(grid.capacity, Number.isFinite(maxPhotos) && maxPhotos > 0 ? Math.floor(maxPhotos) : grid.capacity));
+  const used = photoBufs.slice(0, limit);
+  const layers = used.map((buf, i) => {
+    const r = Math.floor(i / grid.cols);
+    const c = i % grid.cols;
+    return {
+      input: buf,
+      left: grid.startX + c * (targetW + grid.gap),
+      top: grid.startY + r * (targetH + grid.gap),
+    };
+  });
+  const { data, info } = await sharp({ create: { width: grid.paper.width, height: grid.paper.height, channels: 3, background: '#ffffff' } })
     .composite(layers)
     .jpeg({ quality: JPEG_QUALITY, mozjpeg: true })
     .withMetadata({ density: PAPER_DPI })
     .toBuffer({ resolveWithObject: true });
   return {
-    data, info, cols, rows, count, margin, gap,
-    paperWidth: paper.width, paperHeight: paper.height, paper: layoutKey, paperLabel: paper.label, paperDpi: PAPER_DPI,
+    data, info, cols: grid.cols, rows: grid.rows, count: used.length, capacity: grid.capacity,
+    margin: grid.margin, gap: grid.gap,
+    paperWidth: grid.paper.width, paperHeight: grid.paper.height, paper: layoutKey, paperLabel: grid.paper.label, paperDpi: PAPER_DPI,
   };
+}
+
+/** 旧行为（per-file）：把同一张证件照按行列铺满相纸；返回排版图 buffer 与行列/张数。 */
+async function composeLayout(photoBuf, targetW, targetH, layoutKey) {
+  const grid = paperGrid(targetW, targetH, layoutKey);
+  return composeSheet(Array.from({ length: grid.capacity }, () => photoBuf), targetW, targetH, layoutKey);
 }
 
 /**
@@ -169,6 +190,15 @@ export async function makeIdPhotos(files, opts = {}) {
   const fit = pickEnum(opts.fit, ['cover', 'contain'], 'cover', 'INVALID_FIT', '适配方式');
   const padMode = pickEnum(opts.pad, ['white', 'transparent'], 'white', 'INVALID_PAD', '留白颜色');
   const layoutKey = pickEnum(opts.layout, ['single', 'photo6', 'photo5'], 'single', 'INVALID_LAYOUT', '排版');
+  const layoutMode = pickEnum(opts.layoutMode, ['per-file', 'group'], 'per-file', 'INVALID_LAYOUT', '排版模式');
+  let perSheet = 0;
+  if (opts.perSheet !== undefined && opts.perSheet !== null && String(opts.perSheet).trim() !== '') {
+    const n = Number(opts.perSheet);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 50) {
+      throw new UserError('INVALID_OPTION', `每版张数必须是 0 到 50 的整数（0 表示自动排满）：${opts.perSheet}`);
+    }
+    perSheet = n;
+  }
 
   let dpi = 300;
   if (opts.dpi !== undefined && opts.dpi !== null && opts.dpi !== '') {
@@ -193,10 +223,16 @@ export async function makeIdPhotos(files, opts = {}) {
   const transparent = fit === 'contain' && padMode === 'transparent';
   const outExt = transparent ? '.png' : '.jpg';
   const outFormat = transparent ? 'png' : 'jpeg';
+  // group 仅对相纸排版（photo6 / photo5）有意义；single 时忽略 group，仍只出单张
+  const groupMode = layoutMode === 'group' && layoutKey !== 'single';
+  const grid = groupMode ? paperGrid(targetW, targetH, layoutKey) : null;
+  const sheetLimit = grid ? (perSheet > 0 ? Math.min(perSheet, grid.capacity) : grid.capacity) : 0;
 
   const blocked = new Set(files.map((f) => path.resolve(f)));
   const items = [];
   const warnings = [];
+  const rendered = [];
+  const sheets = [];
   const total = files.length;
   for (let i = 0; i < total; i += 1) {
     checkCancelled(opts);
@@ -218,7 +254,10 @@ export async function makeIdPhotos(files, opts = {}) {
         input, ok: true, output: singleOut, width: targetW, height: targetH, dpi, spec, fit,
         pad: padMode, format: outFormat, outputBytes: photo.data.length,
       };
-      if (layoutKey !== 'single') {
+      if (groupMode) {
+        rendered.push({ item, input, data: photo.data });
+        items.push(item);
+      } else if (layoutKey !== 'single') {
         const lay = await composeLayout(photo.data, targetW, targetH, layoutKey);
         const layOut = availablePath(outDir, `${baseOf(input)}-排版`, '.jpg', blocked);
         await fsp.writeFile(layOut, lay.data);
@@ -228,8 +267,10 @@ export async function makeIdPhotos(files, opts = {}) {
           count: lay.count, photos: lay.count, margin: lay.margin, gap: lay.gap,
           paper: lay.paper, paperLabel: lay.paperLabel, dpi: lay.paperDpi, outputBytes: lay.data.length,
         };
+        items.push(item);
+      } else {
+        items.push(item);
       }
-      items.push(item);
     } catch (err) {
       if (err instanceof UserError && err.code === 'CANCELLED') throw err;
       let e = err;
@@ -249,14 +290,44 @@ export async function makeIdPhotos(files, opts = {}) {
   if (failedItems.length > 0) {
     warnings.push(`有 ${failedItems.length} 个文件失败：${failedItems.map((f) => `${path.basename(f.input)}（${f.error}）`).join('；')}`);
   }
+  // group 模式：按输入顺序把成功渲染的证件照分批合版（每版最多 perSheet / 网格容量张），
+  // 输出名为 <首图基名>-排版-01.jpg（uniquePath 防覆盖）。
+  if (groupMode && rendered.length) {
+    const firstBase = baseOf(rendered[0].input);
+    for (let start = 0; start < rendered.length; start += sheetLimit) {
+      checkCancelled(opts);
+      const chunk = rendered.slice(start, start + sheetLimit);
+      const sheetNo = sheets.length + 1;
+      const lay = await composeSheet(chunk.map((x) => x.data), targetW, targetH, layoutKey, sheetLimit);
+      const layOut = availablePath(outDir, `${firstBase}-排版-${String(sheetNo).padStart(2, '0')}`, '.jpg', blocked);
+      await fsp.writeFile(layOut, lay.data);
+      blocked.add(path.resolve(layOut));
+      const sheet = {
+        sheet: sheetNo, output: layOut, width: lay.paperWidth, height: lay.paperHeight,
+        cols: lay.cols, rows: lay.rows, count: lay.count, capacity: lay.capacity,
+        photos: chunk.map((x) => x.input),
+        margin: lay.margin, gap: lay.gap, paper: lay.paper, paperLabel: lay.paperLabel,
+        dpi: lay.paperDpi, outputBytes: lay.data.length,
+      };
+      sheets.push(sheet);
+      chunk.forEach((x) => {
+        x.item.sheet = sheetNo;
+        x.item.layout = { ...sheet };
+      });
+    }
+  }
   const outputs = [];
   for (const it of okItems) {
     outputs.push(it.output);
-    if (it.layout && it.layout.output) outputs.push(it.layout.output);
+    if (!groupMode && it.layout && it.layout.output) outputs.push(it.layout.output);
   }
+  if (groupMode) for (const s of sheets) outputs.push(s.output);
   const notes = [`证件照：${specLabel}，${dpi} DPI，单张 ${targetW}×${targetH} 像素（${fit === 'cover' ? '居中裁剪填满' : (transparent ? '留白透明' : '留白白底')}）`];
   const withLayout = okItems.filter((it) => it.layout);
-  if (withLayout.length) {
+  if (groupMode && sheets.length) {
+    const s0 = sheets[0];
+    notes.push(`已排版：${s0.paperLabel} ${s0.width}×${s0.height} 像素（300 DPI），共 ${sheets.length} 版，每版最多 ${sheetLimit} 张（网格 ${s0.cols} 列 × ${s0.rows} 行，各版 ${sheets.map((s) => s.count).join('/')} 张）；相纸留边/间隔 ${PAPER_MARGIN_MM}mm`);
+  } else if (withLayout.length) {
     const ly = withLayout[0].layout;
     notes.push(`已排版：${ly.paperLabel} ${ly.width}×${ly.height} 像素（300 DPI），每行 ${ly.cols} 张 × ${ly.rows} 行 = ${ly.count} 张；相纸留边/间隔 ${PAPER_MARGIN_MM}mm`);
   }
@@ -264,6 +335,11 @@ export async function makeIdPhotos(files, opts = {}) {
   if (transparent) notes.push('透明留白已输出 PNG（JPEG 不支持透明）');
 
   const result = { ok: true, items, outputs, failed: failedItems.length, notes };
+  if (groupMode) {
+    result.layoutMode = layoutMode;
+    result.perSheet = sheetLimit;
+    result.sheets = sheets;
+  }
   if (warnings.length) result.warnings = warnings;
   return result;
 }

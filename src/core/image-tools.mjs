@@ -21,6 +21,17 @@ const QUALITY_PRESETS = {
   max: { quality: 100, effort: 6, pngEffort: 10 },
 };
 
+/** 读取布尔选项（接受 boolean 与 'true'/'false'/'1'/'0'/'yes'/'no'/'on'/'off'）；缺省取 def。 */
+function optionBool(value, def) {
+  if (value === undefined || value === null || value === '') return def;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const s = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(s)) return true;
+  if (['false', '0', 'no', 'off'].includes(s)) return false;
+  return def;
+}
+
 function effectiveFormat(meta, keep) {
   if (keep === 'jpeg' || keep === 'png' || keep === 'webp') return keep;
   if (meta.format === 'jpeg' || meta.format === 'png' || meta.format === 'webp') return meta.format;
@@ -111,6 +122,9 @@ export async function compressImages(files, opts = {}) {
     targetBytes = Math.floor(rawTarget);
   }
   const allowResize = opts.allowResize !== false;
+  // 可读性保护（默认开启）：缩图时短边不得低于 min(480, 原图短边)。
+  // 关闭时沿用旧行为，允许缩到 24px 下限。
+  const protectReadability = optionBool(opts.protectReadability, true);
   const items = [];
   const warnings = [];
   for (let i = 0; i < files.length; i += 1) {
@@ -156,10 +170,13 @@ export async function compressImages(files, opts = {}) {
       let scale = 1;
       let best = null;
       let smallest = null;
+      const sourceShort = Math.min(dims.width, dims.height);
+      const minShortSide = protectReadability ? Math.min(480, sourceShort) : 24;
+      let stoppedByReadability = false;
       const recordSmallest = (buf, quality, sc, w, h) => {
         if (!smallest || buf.length < smallest.buf.length) smallest = { buf, quality, scale: sc, width: w, height: h };
       };
-      for (let step = 0; step < 14; step += 1) {
+      for (let step = 0; step < 64; step += 1) {
         assertNotCancelled(opts);
         const width = Math.max(1, Math.round(dims.width * scale));
         if (format === 'png') {
@@ -196,8 +213,12 @@ export async function compressImages(files, opts = {}) {
           }
         }
         if (!allowResize) break;
-        if (Math.min(dims.width, dims.height) * scale * 0.85 < 24) break;
-        scale *= 0.85;
+        const nextScale = scale * 0.85;
+        if (sourceShort * nextScale < minShortSide) {
+          if (protectReadability) stoppedByReadability = true;
+          break;
+        }
+        scale = nextScale;
       }
       assertNotCancelled(opts);
       if (best) {
@@ -211,7 +232,10 @@ export async function compressImages(files, opts = {}) {
         // 目标不可达：仍写出最小可达结果，minBytes / summary 明确告知用户。
         await writeOutput(out, smallest.buf, opts);
         const minBytes = smallest.buf.length;
-        const message = `无法压到目标；最小约 ${(minBytes / 1024).toFixed(1)} KB`;
+        const guardNote = stoppedByReadability
+          ? `；为避免看不清已停止缩小（短边不低于 ${minShortSide}px）`
+          : '';
+        const message = `无法压到目标；最小约 ${(minBytes / 1024).toFixed(1)} KB${guardNote}`;
         warnings.push(`${path.basename(input)}：${message}`);
         items.push({
           ...baseItem, newBytes: minBytes, quality: smallest.quality, mode: 'target', targetBytes,

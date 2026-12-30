@@ -407,6 +407,38 @@ export async function repairPdfEnhanced(file, opts = {}) {
 /* 可视化整理 applyPdfPlan                                             */
 /* ------------------------------------------------------------------ */
 
+/** 书签标题去掉导出/OCR 流程追加的 `-searchable` / `-ocr` 后缀（只用于书签标题，不改文件名）。 */
+function stripBookmarkSuffix(title) {
+  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  const cleaned = raw.replace(/(?:-searchable|-ocr)+$/i, '').trim();
+  return cleaned || raw;
+}
+
+/**
+ * 把源文档的平铺书签裁剪到 pageMap 覆盖的页，并重映射到输出页。
+ * - pageMap: Map<源页码, 输出页码>；不在其中的书签（页面被删除）丢弃。
+ * - 层级按「最近保留祖先」重建：祖先不在输出里时，子书签升为当前最高层。
+ */
+function remapOutlineForPlan(entries, pageMap) {
+  const list = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && pageMap && pageMap.has(Number(e.page)))
+    .map((e) => ({
+      title: String(e.title || '').replace(/\s+/g, ' ').trim(),
+      page: pageMap.get(Number(e.page)),
+      level: Math.max(1, Math.floor(Number(e.level) || 1)),
+    }))
+    .filter((e) => e.title !== '');
+  const out = [];
+  const stack = [];
+  for (const e of list) {
+    while (stack.length && stack[stack.length - 1].srcLevel >= e.level) stack.pop();
+    const level = stack.length ? stack[stack.length - 1].level + 1 : 1;
+    stack.push({ srcLevel: e.level, level });
+    out.push({ title: e.title, page: e.page, level });
+  }
+  return out;
+}
+
 function parsePlanInput(plan) {
   if (plan === undefined || plan === null) return null;
   if (typeof plan === 'string') {
@@ -443,7 +475,14 @@ export async function applyPdfPlan(files, opts = {}) {
   for (let i = 0; i < files.length; i += 1) {
     checkCancelled(opts);
     const { doc } = await loadPdfLib(files[i], opts.password);
-    sources.push({ doc, pageCount: doc.getPageCount(), file: files[i] });
+    // 源书签（无书签源为空数组，不影响输出）
+    let outline = [];
+    try {
+      outline = await readOutlineCompat(files[i], { password: opts.password });
+    } catch {
+      outline = [];
+    }
+    sources.push({ doc, pageCount: doc.getPageCount(), file: files[i], outline });
   }
 
   // 页面清单：plan.pages 为空/缺省 → 按输入文件顺序全部页原样输出
@@ -528,6 +567,40 @@ export async function applyPdfPlan(files, opts = {}) {
       done += 1;
       if (opts.onProgress) opts.onProgress({ current: done, total: totalPages, file: `p${p}`, stage: 'pdf-plan' });
     }
+    // 输出保留源书签：本输出内 源页→输出页 映射（同页重复用首次出现；删除页/未出现的页书签丢弃）
+    const maps = new Map(); // sourceIndex -> Map<源页码, 本输出内页码>
+    const firstOut = new Map(); // sourceIndex -> 该源在本输出内首次出现的页码
+    for (let p = fromPage; p <= toPage; p += 1) {
+      const item = pageItems[p - 1];
+      const outPage = p - fromPage + 1;
+      let m = maps.get(item.source);
+      if (!m) { m = new Map(); maps.set(item.source, m); }
+      if (!m.has(item.page)) m.set(item.page, outPage);
+      if (!firstOut.has(item.source)) firstOut.set(item.source, outPage);
+    }
+    const planBookmarks = [];
+    const usedSources = Array.from(firstOut.keys());
+    if (usedSources.length === 1) {
+      // 单一来源输出：直接保留源书签（保持原层级，不额外加文件名顶层）
+      const si = usedSources[0];
+      planBookmarks.push(...remapOutlineForPlan(sources[si].outline, maps.get(si)));
+    } else if (usedSources.length > 1) {
+      // 多源输出：顶层为源文件名（去 -searchable/-ocr 后缀），子书签为源书签（层级 +1）
+      const order = usedSources.slice().sort((x, y) => firstOut.get(x) - firstOut.get(y));
+      for (const si of order) {
+        const src = sources[si];
+        if (!src.outline || src.outline.length === 0) continue;
+        const kept = remapOutlineForPlan(src.outline, maps.get(si));
+        if (!kept.length) continue;
+        planBookmarks.push({
+          title: stripBookmarkSuffix(safeName(baseOf(src.file), `文档${si + 1}`)),
+          page: firstOut.get(si),
+          level: 1,
+        });
+        for (const e of kept) planBookmarks.push({ title: e.title, page: e.page, level: e.level + 1 });
+      }
+    }
+    if (planBookmarks.length > 0) await writeOutlinesCompat(outDoc, planBookmarks);
     const bytes = Buffer.from(await outDoc.save({ useObjectStreams: true }));
     const out = uniquePath(outDir, name, '.pdf');
     await fsp.writeFile(out, bytes);
@@ -539,6 +612,7 @@ export async function applyPdfPlan(files, opts = {}) {
       to: toPage,
       pages: toPage - fromPage + 1,
       size: bytes.length,
+      bookmarks: planBookmarks.length,
       ok: true,
     });
   }
