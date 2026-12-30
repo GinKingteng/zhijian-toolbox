@@ -1,5 +1,7 @@
 // 指间轻转 · 图片与 Office 小项（M4.2–M4.5）
-// - F06 qrCode：二维码生成（qrcode-generator）/ 识别（jsqr），两库按需动态加载。
+// - F06 qrCode：二维码生成（qrcode-generator）/ 识别（jsqr），两库按需动态加载；
+//     generate 输入含 .csv/.xlsx/.xls 时按数据表批量生成（每行一张 PNG + 二维码汇总.txt）；
+//     decode 把每张图的识别结果追加写入 outDir/识别汇总.txt。
 // - I14 makeIcoImages：零依赖手写 ICO 容器（ICONDIR + ICONDIRENTRY + PNG 内嵌，Vista+）。
 // - I15 applyImageEffects：sharp + SVG 遮罩实现圆角 / 阴影 / 边框 / 格式转换。
 // - O08 officeToImages：officeToPdf → 临时目录 → pdfToImages → <原名>-pN.<ext>。
@@ -9,9 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import JSZip from 'jszip';
+import ExcelJS from 'exceljs';
 import { UserError, errorCodeOf } from './errors.mjs';
 import {
-  assertFiles, baseOf, ensureDir, extOf, isImage, safeName, uniquePath,
+  assertFile, assertFiles, baseOf, ensureDir, extOf, isImage, safeName, uniquePath,
 } from './files.mjs';
 import { OFFICE_EXTS, officeToPdf } from './office-extra.mjs';
 import { pdfToImages } from './pdf-tools.mjs';
@@ -86,6 +89,272 @@ async function loadQrLibs() {
 const QR_SIZES = { min: 64, max: 2048 };
 const QR_LEVELS = ['L', 'M', 'Q', 'H'];
 const QR_DECODE_NOTE = '仅支持二维码（QR）识别：不支持一维条码（条形码）、单张图片中的多个二维码，以及清晰度过低或过小的图片。';
+const QR_TABLE_EXTS = new Set(['.csv', '.xlsx', '.xls']);
+const QR_CONTENT_HEADERS = ['内容', 'content', 'text', 'url', '链接', '二维码内容', '地址'];
+const QR_NAME_HEADERS = ['文件名', 'name', 'filename', '编号', 'code'];
+
+function qrHeaderKey(name) {
+  return String(name === undefined || name === null ? '' : name).replace(/^\uFEFF/, '').replace(/[\s_]+/g, '').toLowerCase();
+}
+
+/** 二维码文本落进单行汇总文件（序号/文件名/内容 用 Tab 分列）：单元格内换行/Tab 折叠为空格。 */
+function qrOneLine(value) {
+  return String(value === undefined || value === null ? '' : value).replace(/[\r\n\t]+/g, ' ');
+}
+
+/** 文本编码探测（与 table-tools 的 decodeTextBuffer 同一套判定：BOM → UTF-8 → UTF-16LE 零字节 → GB18030）。 */
+function decodeQrTextBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be' };
+  }
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8' };
+  } catch {
+    /* 继续探测 */
+  }
+  const sample = Math.min(buf.length, 4096);
+  if (buf.length % 2 === 0 && sample >= 8) {
+    let zeroEven = 0;
+    let zeroOdd = 0;
+    for (let i = 0; i < sample; i += 1) {
+      if (buf[i] === 0) {
+        if (i % 2 === 0) zeroEven += 1;
+        else zeroOdd += 1;
+      }
+    }
+    if (zeroOdd > sample * 0.1 && zeroEven < sample * 0.05) {
+      return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le' };
+    }
+  }
+  try {
+    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030' };
+  } catch {
+    /* 最后兜底 */
+  }
+  return { text: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030' };
+}
+
+/** 探测 CSV 分隔符：看第一个非空行（忽略引号内）中 , ; \t 出现次数，取最大；全 0 用逗号。 */
+function detectQrDelimiter(text) {
+  let inQuotes = false;
+  let line = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (!inQuotes && (ch === '\r' || ch === '\n')) {
+      if (line.trim() !== '') break;
+      line = '';
+      continue;
+    }
+    if (!inQuotes) line += ch;
+  }
+  let comma = 0;
+  let semi = 0;
+  let tab = 0;
+  for (const ch of line) {
+    if (ch === ',') comma += 1;
+    else if (ch === ';') semi += 1;
+    else if (ch === '\t') tab += 1;
+  }
+  const best = Math.max(comma, semi, tab);
+  if (best === 0) return ',';
+  if (tab === best && tab > comma && tab > semi) return '\t';
+  if (semi === best && semi > comma) return ';';
+  return ',';
+}
+
+/** CSV 状态机解析：引号内 "" 转义、允许分隔符与换行；末尾全空行裁掉。返回 string[][]。 */
+function parseQrDelimited(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  let i = 0;
+  const pushRow = () => {
+    row.push(field);
+    field = '';
+    rows.push(row);
+    row = [];
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 2;
+          continue;
+        }
+        inQuotes = false;
+        i += 1;
+        continue;
+      }
+      field += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && field === '') {
+      inQuotes = true;
+      i += 1;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(field);
+      field = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      pushRow();
+      i += 1;
+      continue;
+    }
+    field += ch;
+    i += 1;
+  }
+  if (field !== '' || row.length > 0) pushRow();
+  while (rows.length > 0 && rows[rows.length - 1].every((c) => c === '')) rows.pop();
+  return rows;
+}
+
+function qrPad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function qrFormatDate(d) {
+  const date = `${d.getFullYear()}-${qrPad2(d.getMonth() + 1)}-${qrPad2(d.getDate())}`;
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const s = d.getSeconds();
+  if (h === 0 && m === 0 && s === 0) return date;
+  return `${date} ${qrPad2(h)}:${qrPad2(m)}:${qrPad2(s)}`;
+}
+
+/** exceljs 单元格值 → 文本（richText 连接、公式取缓存结果、超链接取显示文本、日期转 YYYY-MM-DD[ HH:mm:ss]）。 */
+function qrCellToText(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : qrFormatDate(value);
+  if (typeof value === 'object') {
+    if (Array.isArray(value.richText)) return value.richText.map((t) => (t && t.text !== undefined && t.text !== null ? String(t.text) : '')).join('');
+    if ('formula' in value || 'sharedFormula' in value) return qrCellToText(value.result);
+    if ('error' in value) return String(value.error);
+    if ('hyperlink' in value) return value.text !== undefined && value.text !== null ? qrCellToText(value.text) : String(value.hyperlink || '');
+    if ('text' in value) return qrCellToText(value.text);
+  }
+  return '';
+}
+
+/**
+ * 读取二维码批量数据表的第一张表（.csv / .xlsx，以及 xlsx 结构的 .xls）。
+ * 第一条非空行作表头；全空行跳过（不占序号）；每个数据行的值统一 trim 成字符串（保留 0301 / 长号码）。
+ * 返回 { headers:string[], rows:[{ row, cells:string[] }] }，row 为数据行序（1 起，对应 qr-序号）。
+ */
+async function readQrTable(dataFile) {
+  const ext = extOf(dataFile).toLowerCase();
+  if (!QR_TABLE_EXTS.has(ext)) {
+    throw new UserError('DATA_UNSUPPORTED', `二维码批量生成的数据表只支持 .csv / .xlsx / .xls 文件：${path.basename(String(dataFile || ''))}`);
+  }
+  await assertFile(dataFile);
+  let rawRows = [];
+  if (ext === '.csv') {
+    const buf = await fsp.readFile(dataFile);
+    const decoded = decodeQrTextBuffer(buf);
+    rawRows = parseQrDelimited(decoded.text, detectQrDelimiter(decoded.text));
+  } else {
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.readFile(dataFile);
+    } catch (err) {
+      throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${String((err && err.message) || err)}${ext === '.xls' ? '（旧版 .xls 请先另存为 .xlsx 再生成）' : ''}`);
+    }
+    const ws = wb.worksheets && wb.worksheets[0];
+    if (!ws) throw new UserError('DATA_EMPTY', '数据表里没有任何工作表');
+    ws.eachRow((row) => {
+      const count = Math.max(Number(row.cellCount) || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
+      const values = [];
+      for (let c = 1; c <= count; c += 1) values.push(qrCellToText(row.getCell(c).value));
+      rawRows.push(values);
+    });
+  }
+  const clean = [];
+  for (const values of rawRows) {
+    const cells = values.map((v) => String(v === undefined || v === null ? '' : v).trim());
+    if (!cells.some((v) => v !== '')) continue; // 全空行跳过，不占序号
+    clean.push(cells);
+  }
+  if (!clean.length) throw new UserError('DATA_EMPTY', '数据表是空的');
+  const headers = clean[0].map((h) => h.replace(/^\uFEFF/, ''));
+  const rows = clean.slice(1).map((cells, i) => ({ row: i + 1, cells }));
+  if (!rows.length) throw new UserError('NO_DATA_ROWS', '数据表只有表头，没有可生成二维码的内容行');
+  return { headers, rows };
+}
+
+/** 表头定位：先精确（去首尾空白、不区分大小写），再宽松（忽略空白与下划线）。找不到返回 -1。 */
+function qrFindColumnIndex(headers, wanted) {
+  const exact = String(wanted === undefined || wanted === null ? '' : wanted).trim().toLowerCase();
+  if (!exact) return -1;
+  for (let i = 0; i < headers.length; i += 1) {
+    if (String(headers[i] === undefined || headers[i] === null ? '' : headers[i]).replace(/^\uFEFF/, '').trim().toLowerCase() === exact) return i;
+  }
+  const loose = qrHeaderKey(wanted);
+  if (!loose) return -1;
+  for (let i = 0; i < headers.length; i += 1) {
+    if (qrHeaderKey(headers[i]) === loose) return i;
+  }
+  return -1;
+}
+
+/**
+ * 解析列：显式指定 → 按名找，找不到抛 QR_COLUMN_NOT_FOUND（不静默回退）；
+ * 留空 → 按候选表头顺序自动找，找不到用 fallbackIndex。-1 表示没有该列（用于 nameColumn 的默认序号命名）。
+ */
+function resolveQrColumn(headers, option, autoCandidates, fallbackIndex, label) {
+  const wanted = String(option === undefined || option === null ? '' : option).trim();
+  if (wanted) {
+    const idx = qrFindColumnIndex(headers, wanted);
+    if (idx >= 0) return { index: idx, name: String(headers[idx] ?? ''), explicit: true };
+    const shown = headers.map((h) => (String(h === undefined || h === null ? '' : h) === '' ? '（空）' : String(h))).join(' / ');
+    throw new UserError('QR_COLUMN_NOT_FOUND', `数据表里找不到${label}列「${wanted}」（表头：${shown || '无'}）`);
+  }
+  for (const cand of autoCandidates) {
+    const idx = qrFindColumnIndex(headers, cand);
+    if (idx >= 0) return { index: idx, name: String(headers[idx] ?? ''), explicit: false };
+  }
+  if (fallbackIndex >= 0 && fallbackIndex < headers.length) {
+    return { index: fallbackIndex, name: String(headers[fallbackIndex] ?? ''), explicit: false };
+  }
+  return { index: -1, name: '', explicit: false };
+}
+
+/** 追加写入识别汇总（固定文件名 识别汇总.txt；已有旧行保留，缺行尾换行时补一个）。 */
+async function appendQrSummary(file, lines) {
+  if (!lines.length) return;
+  let prefix = '';
+  try {
+    const st = await fsp.stat(file);
+    if (st.size > 0) {
+      const fh = await fsp.open(file, 'r');
+      try {
+        const last = Buffer.alloc(1);
+        const { bytesRead } = await fh.read(last, 0, 1, st.size - 1);
+        if (bytesRead === 1 && last[0] !== 0x0a) prefix = '\n';
+      } finally {
+        await fh.close();
+      }
+    }
+  } catch { /* 文件还不存在：直接新建 */ }
+  await fsp.appendFile(file, prefix + lines.join('\n') + '\n', 'utf8');
+}
 
 function parseQrSize(raw) {
   if (raw === undefined || raw === null || raw === '') return 256;
@@ -134,7 +403,8 @@ function renderQrMatrix(qr, size) {
   return buf;
 }
 
-async function generateQr(text, size, level, outDir) {
+/** 生成二维码 PNG 字节（白底黑块 RGBA → PNG）；内容过长 → QR_TOO_LONG。 */
+async function renderQrPng(text, size, level) {
   const { qrcode } = await loadQrLibs();
   // 默认 stringToBytes 是单字节截断，中文/emoji 会损坏；覆盖为 UTF-8 字节编码。
   qrcode.stringToBytes = (s) => Array.from(Buffer.from(String(s), 'utf8'));
@@ -147,7 +417,11 @@ async function generateQr(text, size, level, outDir) {
     throw new UserError('QR_TOO_LONG', `内容过长，无法生成二维码：请缩短内容或降低纠错等级（${(err && err.message) || err}）`);
   }
   const raw = renderQrMatrix(qr, size);
-  const png = await sharp(raw, { raw: { width: size, height: size, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer();
+  return sharp(raw, { raw: { width: size, height: size, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer();
+}
+
+async function generateQr(text, size, level, outDir) {
+  const png = await renderQrPng(text, size, level);
   const out = uniquePath(outDir, 'qrcode', '.png');
   await writeFileAtomic(out, png);
   return {
@@ -169,10 +443,12 @@ async function decodeQrFiles(files, opts, outDir) {
   await assertFiles(files, isImage, '二维码识别只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF）');
   const { jsQR } = await loadQrLibs();
   const items = [];
+  const summaryLines = [];
   for (let i = 0; i < files.length; i += 1) {
     const input = files[i];
+    const inputName = path.basename(input);
     assertNotCancelled(opts);
-    if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: path.basename(input), stage: 'qr-decode' });
+    if (opts.onProgress) opts.onProgress({ current: i + 1, total: files.length, file: inputName, stage: 'qr-decode' });
     try {
       const { data, info } = await sharp(input, { failOn: 'none' })
         .ensureAlpha()
@@ -181,16 +457,22 @@ async function decodeQrFiles(files, opts, outDir) {
       const pixels = new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
       const found = jsQR(pixels, info.width, info.height);
       if (!found || typeof found.data !== 'string' || found.data === '') {
-        throw new UserError('QR_NOT_FOUND', `未在图片中识别到二维码：${path.basename(input)}`);
+        throw new UserError('QR_NOT_FOUND', `未在图片中识别到二维码：${inputName}`);
       }
       const out = uniquePath(outDir, `${baseOf(input)}-qr`, '.txt');
       await fsp.writeFile(out, found.data, 'utf8');
       items.push({ input, output: out, ok: true, text: found.data, bytes: Buffer.byteLength(found.data, 'utf8') });
+      summaryLines.push(`${inputName}\t${qrOneLine(found.data)}`);
     } catch (err) {
       const u = wrapError(err, 'QR_NOT_FOUND', '二维码识别失败');
-      items.push({ input, ok: false, code: u.code || 'QR_NOT_FOUND', error: u.message || String(err) });
+      const code = u.code || 'QR_NOT_FOUND';
+      items.push({ input, ok: false, code, error: u.message || String(err) });
+      summaryLines.push(`${inputName}\t失败：${code}`);
     }
   }
+  // 识别汇总.txt：固定文件名，追加写入（同一输出目录多次识别保留旧行，不覆盖）。
+  const summaryOut = path.join(outDir, '识别汇总.txt');
+  await appendQrSummary(summaryOut, summaryLines);
   const okItems = items.filter((x) => x.ok);
   if (!okItems.length) {
     const first = items[0] || {};
@@ -200,19 +482,107 @@ async function decodeQrFiles(files, opts, outDir) {
     ok: true,
     action: 'decode',
     items,
-    outputs: okItems.map((x) => x.output),
+    outputs: [...okItems.map((x) => x.output), summaryOut],
     failed: items.length - okItems.length,
     notes: [QR_DECODE_NOTE],
+  };
+}
+
+/** 批量生成：数据表第一张表每行一张 PNG（内容为空跳过并进汇总），输出 二维码汇总.txt。 */
+async function generateQrBatch(dataFile, opts, outDir) {
+  const size = parseQrSize(opts.size);
+  const level = parseQrLevel(opts.level);
+  const { headers, rows } = await readQrTable(dataFile);
+  const contentCol = resolveQrColumn(headers, opts.contentColumn, QR_CONTENT_HEADERS, 0, '内容');
+  if (contentCol.index < 0) throw new UserError('DATA_EMPTY', '数据表没有可用的内容列');
+  const nameCol = resolveQrColumn(headers, opts.nameColumn, QR_NAME_HEADERS, -1, '文件名');
+  const total = rows.length;
+  const width = Math.max(3, String(total).length); // 补零宽度按数据行数（至少 3 位：qr-001）
+  const items = [];
+  const skipped = [];
+  const okOutputs = [];
+  const summaryLines = ['序号\t文件名\t内容'];
+  let failed = 0;
+  let emitted = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    assertNotCancelled(opts);
+    const line = rows[i];
+    const cellOf = (idx) => String(line.cells[idx] === undefined || line.cells[idx] === null ? '' : line.cells[idx]);
+    const text = cellOf(contentCol.index).trim();
+    if (!text) {
+      skipped.push({ row: line.row, reason: '内容为空' });
+      summaryLines.push(`# 第 ${line.row} 行：内容为空，已跳过（未生成）`);
+      continue;
+    }
+    if (opts.onProgress) opts.onProgress({ current: i + 1, total, file: `第 ${line.row} 行`, stage: 'qr-generate' });
+    let base = '';
+    if (nameCol.index >= 0) {
+      const rawName = cellOf(nameCol.index).trim().replace(/\.png$/i, '');
+      if (rawName) base = safeName(rawName, '');
+    }
+    if (!base) base = `qr-${String(line.row).padStart(width, '0')}`;
+    emitted += 1;
+    try {
+      const png = await renderQrPng(text, size, level);
+      const out = uniquePath(outDir, base, '.png');
+      await writeFileAtomic(out, png);
+      okOutputs.push(out);
+      items.push({ row: line.row, output: out, ok: true, text, bytes: png.length });
+      summaryLines.push(`${line.row}\t${path.basename(out)}\t${qrOneLine(text)}`);
+    } catch (err) {
+      const u = wrapError(err, 'QR_TOO_LONG', '二维码生成失败');
+      const code = u.code || 'QR_TOO_LONG';
+      failed += 1;
+      items.push({ row: line.row, ok: false, text, code, error: u.message || String(err), name: `第 ${line.row} 行` });
+      summaryLines.push(`# 第 ${line.row} 行：生成失败（${code}）：${qrOneLine(u.message || String(err))}`);
+    }
+  }
+  const report = uniquePath(outDir, '二维码汇总', '.txt');
+  await fsp.writeFile(report, summaryLines.join('\n') + '\n', 'utf8');
+  if (emitted === 0) {
+    throw new UserError('NO_DATA_ROWS', `数据表的内容列都是空的（已跳过 ${skipped.length} 行），没有可生成二维码的内容`);
+  }
+  if (okOutputs.length === 0) {
+    const first = items[0] || {};
+    throw new UserError(first.code || 'QR_TOO_LONG', first.error || '二维码生成失败');
+  }
+  const notes = [];
+  if (skipped.length) notes.push(`内容为空跳过 ${skipped.length} 行：第 ${skipped.map((x) => x.row).join('、')} 行（详见二维码汇总.txt）`);
+  if (failed) notes.push(`生成失败 ${failed} 行（详见二维码汇总.txt）`);
+  return {
+    ok: true,
+    action: 'generate',
+    outputs: [...okOutputs, report],
+    items,
+    filled: okOutputs.length,
+    failed,
+    skipped,
+    report,
+    total,
+    size,
+    width: size,
+    height: size,
+    level,
+    contentColumn: contentCol.name,
+    nameColumn: nameCol.index >= 0 ? nameCol.name : '',
+    source: dataFile,
+    notes,
   };
 }
 
 /**
  * F06 二维码。
  * opts: { action:'generate'|'decode'（默认 generate）, text, size（64–2048 默认 256）, level:'L'|'M'|'Q'|'H'（默认 M）,
+ *         contentColumn（批量内容列，留空自动找 内容/content/text/url/链接/二维码内容/地址，否则第一列）,
+ *         nameColumn（批量文件名列，留空自动找 文件名/name/filename/编号/code，否则 qr-001…序号）,
  *         outDir, onProgress?, signal?, isCancelled? }
- * generate：不需要文件（files 可为空/省略）；输出 <outDir>/qrcode.png（白底黑块，留 4 模块 quiet zone）。
- * decode：files 为图片；输出 <name>-qr.txt（原文）；无码 → QR_NOT_FOUND；支持多文件（部分失败入 items）。
- * 返回：generate {ok, action, output, outputs, size, width, height, level, text, items, failed}
+ * generate：files 含 .csv/.xlsx/.xls 时走批量（读第一张表，每行一张 PNG，输出 二维码汇总.txt，
+ *           内容为空的行跳过并在汇总说明；返回 {ok, action:'generate', outputs, items:[{row,output,ok,text,code?}], filled, failed, skipped, report}）；
+ *           否则为单条：不需要文件（files 可为空/省略）；输出 <outDir>/qrcode.png（白底黑块，留 4 模块 quiet zone）。
+ * decode：files 为图片；输出 <name>-qr.txt（原文）；无码 → QR_NOT_FOUND；支持多文件（部分失败入 items）；
+ *         每张图的识别结果追加写入 <outDir>/识别汇总.txt（文件名\t结果 / 文件名\t失败：<code>），并加入 outputs 末尾。
+ * 返回：generate 单条 {ok, action, output, outputs, size, width, height, level, text, items, failed}
+ *           批量 {ok, action:'generate', outputs, items:[{row,output,ok,text,code?}], filled, failed, skipped, report, contentColumn, nameColumn}
  *       decode   {ok, action, items, outputs, failed, notes}
  */
 export async function qrCode(files, opts = {}) {
@@ -222,6 +592,12 @@ export async function qrCode(files, opts = {}) {
   }
   const outDir = ensureDir(String(opts.outDir || ''));
   if (actionRaw === 'generate') {
+    const inputList = typeof files === 'string' ? [files] : (Array.isArray(files) ? files : []);
+    const tableFile = inputList.find((f) => typeof f === 'string' && QR_TABLE_EXTS.has(extOf(f).toLowerCase()));
+    if (tableFile) {
+      assertNotCancelled(opts);
+      return generateQrBatch(tableFile, opts, outDir);
+    }
     const text = opts.text === undefined || opts.text === null ? '' : String(opts.text);
     if (!text.trim()) throw new UserError('NO_TEXT', '请输入要生成二维码的内容');
     const size = parseQrSize(opts.size);

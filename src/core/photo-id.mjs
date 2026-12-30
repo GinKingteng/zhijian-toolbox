@@ -3,17 +3,25 @@
 //   - 规格：1inch 一寸 25×35mm；big1inch 大一寸 33×48mm；2inch 二寸 35×49mm；small2inch 小二寸 35×45mm；custom 自定义像素（宽x高）
 //   - 单张像素 = round(物理 mm / 25.4 × DPI)；dpi 150–600，默认 300（custom 规格下 DPI 只写入元数据）
 //   - fit=cover（默认）：先按 EXIF 摆正，再居中裁剪填满（不保证人脸合规）；fit=contain：完整保留、空白补齐
+//   - cropAnchor=center（默认）/top：cover 裁剪时 top 保留图片顶部；autoOrient=宽>高 的源图先顺时针转 90° 成竖图再裁剪
+//   - mirror=水平翻转（单张与排版用图都先翻转再裁剪）
+//   - dedupe=按内容 SHA-256 去重：相同内容只处理第一张，其余跳过并列在 notes（不计 failed）
+//   - roster=名单文本（textarea，每行「匹配文本,工号,姓名」；空行与 # 注释忽略）：
+//     匹配文本等于原文件名（含或不含扩展名）优先，其次唯一子串；匹配到 → 单张输出 <工号>_<姓名><扩展名>（清理非法字符），
+//     匹配不到 → 沿用原名并在 notes 汇总；多个精确匹配取第一行并在 notes 提示；子串命中多条按未匹配处理并提示；
+//     同一人的多张照片输出同名时按现有防覆盖逻辑追加 -2/-3
 //   - pad=white（默认，仅 contain 生效）→ 白底 JPEG；pad=transparent（仅 contain 生效）→ 输出 PNG（带透明通道）
 //   - layout=single（默认）只出单张；photo6 → 6 寸相纸 4×6in（1200×1800 @300dpi）；photo5 → 5 寸 3.5×5in（1050×1500 @300dpi）
 //     相纸四周留边与照片间隔各 3mm（300dpi 下 35px），证件照按所选 DPI 的像素尺寸等比放入，行列自动铺满，居中排布
 //   - 不做换底、抠图、美颜
-// 输出：单张 <原名>-证件照.jpg（透明留白时为 .png）；排版 <原名>-排版.jpg（重名追加 -2 / -3；不覆盖输入）
+// 输出：单张 <原名>-证件照.jpg（roster 匹配时为 <工号>_<姓名>.jpg；透明留白时为 .png）；排版 <名>-排版.jpg（重名追加 -2 / -3；不覆盖输入）
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { UserError, errorCodeOf } from './errors.mjs';
-import { assertFiles, baseOf, ensureDir, isImage, uniquePath } from './files.mjs';
+import { assertFiles, baseOf, ensureDir, isImage, safeName, uniquePath } from './files.mjs';
 
 export const ID_PHOTO_SPECS = {
   '1inch': { mmW: 25, mmH: 35, label: '一寸 25×35mm' },
@@ -39,6 +47,53 @@ function pickEnum(value, allowed, def, code, label) {
   const v = String(value).trim().toLowerCase();
   if (allowed.includes(v)) return v;
   throw new UserError(code, `${label}不支持：${value}（可选：${allowed.join(' / ')}）`);
+}
+
+/** 宽容的布尔读取：undefined/null/'' 取默认；'true'/'1'/'yes'/'on' 为真，'false'/'0'/'no'/'off' 为假。 */
+function optionBool(value, def = false) {
+  if (value === undefined || value === null || value === '') return def;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const s = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(s)) return true;
+  if (['false', '0', 'no', 'off'].includes(s)) return false;
+  return def;
+}
+
+/**
+ * 解析证件照名单（textarea）：每行「匹配文本,工号,姓名」（中英文逗号均可）。
+ * 空行与 # 开头的注释行忽略；列数不是 3 或任一列为空 → INVALID_ROSTER（行号按原文 1 起）。
+ */
+function parseRoster(raw) {
+  const text = Array.isArray(raw) ? raw.join('\n') : (raw === undefined || raw === null ? '' : String(raw));
+  const entries = [];
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(/[,，]/).map((s) => s.trim());
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new UserError('INVALID_ROSTER', `名单第 ${i + 1} 行格式不对：${line}（每行应为「匹配文本,工号,姓名」，三列都不能为空）`);
+    }
+    entries.push({ match: parts[0], id: parts[1], name: parts[2] });
+  }
+  return entries;
+}
+
+/**
+ * 名单匹配：先精确（匹配文本 === 原文件名，含或不含扩展名），取第一行；否则按唯一子串匹配
+ * （匹配文本是原文件名/去掉扩展名的子串）。子串命中多条 → 歧义，不匹配。
+ * 返回 { entry, exactCount, ambiguous }。
+ */
+function matchRosterEntry(entries, input) {
+  const file = path.basename(input);
+  const base = baseOf(input);
+  const exact = entries.filter((e) => e.match === file || e.match === base);
+  if (exact.length > 0) return { entry: exact[0], exactCount: exact.length, ambiguous: null };
+  const hits = entries.filter((e) => file.includes(e.match) || base.includes(e.match));
+  if (hits.length === 1) return { entry: hits[0], exactCount: 1, ambiguous: null };
+  if (hits.length > 1) return { entry: null, exactCount: 0, ambiguous: hits.map((e) => e.match) };
+  return { entry: null, exactCount: 0, ambiguous: null };
 }
 
 function requireOutDir(opts) {
@@ -98,11 +153,28 @@ function parseCustomSize(raw) {
   return { width, height };
 }
 
-/** 把一张图按规格渲染成证件照 buffer（EXIF 摆正 → cover 居中裁剪 / contain 留白 → 写 DPI 元数据）。 */
-async function renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi }) {
+/**
+ * 把一张图按规格渲染成证件照 buffer（EXIF 摆正 → autoOrient 横转竖 → mirror 翻转 →
+ * cover 裁剪（cropAnchor=center/top）/ contain 留白 → 写 DPI 元数据）。
+ */
+async function renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi, mirror = false, autoOrient = false, cropAnchor = 'center' }) {
   let p = sharp(input, { failOn: 'none' }).rotate();
+  let rotated = false;
+  if (autoOrient) {
+    const meta = await sharp(input, { failOn: 'none' }).metadata();
+    const orientation = Number(meta.orientation) || 1;
+    const swapped = orientation >= 5 && orientation <= 8;
+    const ow = swapped ? meta.height : meta.width;
+    const oh = swapped ? meta.width : meta.height;
+    // 宽 > 高（EXIF 摆正后的尺寸）→ 顺时针转 90° 成竖图；.rotate().rotate(90) 叠加在 EXIF 摆正之后
+    if (ow > oh) {
+      p = p.rotate(90);
+      rotated = true;
+    }
+  }
+  if (mirror) p = p.flop();
   if (fit === 'cover') {
-    p = p.resize(targetW, targetH, { fit: 'cover', position: 'centre' })
+    p = p.resize(targetW, targetH, { fit: 'cover', position: cropAnchor === 'top' ? 'top' : 'centre' })
       .flatten({ background: '#ffffff' })
       .jpeg({ quality: JPEG_QUALITY, mozjpeg: true });
   } else if (transparent) {
@@ -116,7 +188,7 @@ async function renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi })
   // 写入输出 DPI 元数据的 density（JPEG JFIF / PNG pHYs）
   p = p.withMetadata({ density: dpi });
   const { data, info } = await p.toBuffer({ resolveWithObject: true });
-  return { data, info };
+  return { data, info, rotated };
 }
 
 /** 计算相纸上证照网格（居中、留边与间隔各 3mm）；放不下时抛 PHOTO_TOO_LARGE。 */
@@ -206,6 +278,11 @@ export async function makeIdPhotos(files, opts = {}) {
     if (!Number.isFinite(n) || n < 150 || n > 600) throw new UserError('INVALID_DPI', `DPI 必须在 150 到 600 之间：${opts.dpi}`);
     dpi = Math.round(n);
   }
+  const cropAnchor = pickEnum(opts.cropAnchor, ['center', 'top'], 'center', 'INVALID_CROP', '裁剪位置');
+  const dedupe = optionBool(opts.dedupe, false);
+  const mirror = optionBool(opts.mirror, false);
+  const autoOrient = optionBool(opts.autoOrient, false);
+  const roster = parseRoster(opts.roster);
 
   let targetW;
   let targetH;
@@ -233,6 +310,12 @@ export async function makeIdPhotos(files, opts = {}) {
   const warnings = [];
   const rendered = [];
   const sheets = [];
+  const hashSeen = new Map(); // 内容 SHA-256 → 首次出现的输入（dedupe 用）
+  const rosterUsed = new Set();
+  const rosterUnmatched = [];
+  const rosterAmbiguous = [];
+  const rosterRepeated = [];
+  let orientedCount = 0;
   const total = files.length;
   for (let i = 0; i < total; i += 1) {
     checkCancelled(opts);
@@ -246,20 +329,53 @@ export async function makeIdPhotos(files, opts = {}) {
       }
     }
     try {
-      const photo = await renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi });
-      const singleOut = availablePath(outDir, `${baseOf(input)}-证件照`, outExt, blocked);
+      // 内容去重：SHA-256 相同的只处理首次出现的文件，其余跳过（不计 failed）
+      if (dedupe) {
+        const hash = createHash('sha256').update(await fsp.readFile(input)).digest('hex');
+        const firstInput = hashSeen.get(hash);
+        if (firstInput !== undefined) {
+          items.push({
+            input, ok: false, skipped: true, duplicateOf: firstInput, code: 'DUPLICATE',
+            error: `内容与 ${path.basename(firstInput)} 相同，已按内容去重跳过`,
+          });
+          continue;
+        }
+        hashSeen.set(hash, input);
+      }
+      // 名单匹配：匹配到 → <工号>_<姓名>；未匹配 / 子串不唯一 → 沿用原名
+      let displayBase = baseOf(input);
+      let rosterHit = null;
+      if (roster.length > 0) {
+        const m = matchRosterEntry(roster, input);
+        if (m.entry) {
+          rosterHit = m.entry;
+          rosterUsed.add(m.entry);
+          displayBase = safeName(`${m.entry.id}_${m.entry.name}`, 'photo');
+          if (m.exactCount > 1 && !rosterRepeated.some((x) => x.match === m.entry.match)) {
+            rosterRepeated.push({ match: m.entry.match, count: m.exactCount, id: m.entry.id, name: m.entry.name });
+          }
+        } else if (m.ambiguous) {
+          rosterAmbiguous.push({ input, hits: m.ambiguous });
+        } else {
+          rosterUnmatched.push(input);
+        }
+      }
+      const photo = await renderIdPhoto(input, { targetW, targetH, fit, transparent, dpi, mirror, autoOrient, cropAnchor });
+      if (photo.rotated) orientedCount += 1;
+      const singleOut = availablePath(outDir, rosterHit ? displayBase : `${baseOf(input)}-证件照`, outExt, blocked);
       await fsp.writeFile(singleOut, photo.data);
       blocked.add(path.resolve(singleOut));
       const item = {
         input, ok: true, output: singleOut, width: targetW, height: targetH, dpi, spec, fit,
         pad: padMode, format: outFormat, outputBytes: photo.data.length,
       };
+      if (rosterHit) item.roster = { id: rosterHit.id, name: rosterHit.name, matchedText: rosterHit.match };
       if (groupMode) {
-        rendered.push({ item, input, data: photo.data });
+        rendered.push({ item, input, data: photo.data, displayBase });
         items.push(item);
       } else if (layoutKey !== 'single') {
         const lay = await composeLayout(photo.data, targetW, targetH, layoutKey);
-        const layOut = availablePath(outDir, `${baseOf(input)}-排版`, '.jpg', blocked);
+        const layOut = availablePath(outDir, `${displayBase}-排版`, '.jpg', blocked);
         await fsp.writeFile(layOut, lay.data);
         blocked.add(path.resolve(layOut));
         item.layout = {
@@ -282,18 +398,19 @@ export async function makeIdPhotos(files, opts = {}) {
   }
 
   const okItems = items.filter((it) => it.ok);
+  const skippedItems = items.filter((it) => it.skipped);
+  const failedItems = items.filter((it) => !it.ok && !it.skipped);
   if (okItems.length === 0) {
-    const first = items[0] || {};
+    const first = failedItems[0] || {};
     throw new UserError(first.code || 'UNKNOWN', first.error || '证件照排版失败');
   }
-  const failedItems = items.filter((it) => !it.ok);
   if (failedItems.length > 0) {
     warnings.push(`有 ${failedItems.length} 个文件失败：${failedItems.map((f) => `${path.basename(f.input)}（${f.error}）`).join('；')}`);
   }
   // group 模式：按输入顺序把成功渲染的证件照分批合版（每版最多 perSheet / 网格容量张），
   // 输出名为 <首图基名>-排版-01.jpg（uniquePath 防覆盖）。
   if (groupMode && rendered.length) {
-    const firstBase = baseOf(rendered[0].input);
+    const firstBase = rendered[0].displayBase;
     for (let start = 0; start < rendered.length; start += sheetLimit) {
       checkCancelled(opts);
       const chunk = rendered.slice(start, start + sheetLimit);
@@ -322,7 +439,7 @@ export async function makeIdPhotos(files, opts = {}) {
     if (!groupMode && it.layout && it.layout.output) outputs.push(it.layout.output);
   }
   if (groupMode) for (const s of sheets) outputs.push(s.output);
-  const notes = [`证件照：${specLabel}，${dpi} DPI，单张 ${targetW}×${targetH} 像素（${fit === 'cover' ? '居中裁剪填满' : (transparent ? '留白透明' : '留白白底')}）`];
+  const notes = [`证件照：${specLabel}，${dpi} DPI，单张 ${targetW}×${targetH} 像素（${fit === 'cover' ? (cropAnchor === 'top' ? '保留顶部裁剪填满' : '居中裁剪填满') : (transparent ? '留白透明' : '留白白底')}）`];
   const withLayout = okItems.filter((it) => it.layout);
   if (groupMode && sheets.length) {
     const s0 = sheets[0];
@@ -331,10 +448,37 @@ export async function makeIdPhotos(files, opts = {}) {
     const ly = withLayout[0].layout;
     notes.push(`已排版：${ly.paperLabel} ${ly.width}×${ly.height} 像素（300 DPI），每行 ${ly.cols} 张 × ${ly.rows} 行 = ${ly.count} 张；相纸留边/间隔 ${PAPER_MARGIN_MM}mm`);
   }
-  if (fit === 'cover') notes.push('裁剪按居中覆盖进行，不保证人脸合规；本工具不换背景、不抠图、不美颜，请对照办理要求核对');
+  if (fit === 'cover') {
+    notes.push(cropAnchor === 'top'
+      ? '裁剪按保留顶部进行（cropAnchor=top），不保证人脸合规；本工具不换背景、不抠图、不美颜，请对照办理要求核对'
+      : '裁剪按居中覆盖进行，不保证人脸合规；本工具不换背景、不抠图、不美颜，请对照办理要求核对');
+  }
+  if (mirror) notes.push('已对每张照片做水平翻转（mirror）');
+  if (autoOrient) {
+    notes.push(orientedCount > 0
+      ? `自动转正：${orientedCount} 张宽>高的源图已顺时针转 90° 成竖图（autoOrient）`
+      : '自动转正：未发现宽>高的源图（autoOrient）');
+  }
+  if (skippedItems.length > 0) {
+    notes.push(`内容去重：跳过 ${skippedItems.length} 张内容相同的文件（${skippedItems.map((it) => `${path.basename(it.input)} → ${path.basename(it.duplicateOf)}`).join('；')}）`);
+  }
+  if (roster.length > 0) {
+    const matchedCount = okItems.filter((it) => it.roster).length;
+    notes.push(`名单匹配：${matchedCount} 张按「工号_姓名」命名；未匹配 ${rosterUnmatched.length} 张（沿用原名）${rosterUnmatched.length ? `：${rosterUnmatched.map((f) => path.basename(f)).join('、')}` : ''}`);
+    if (rosterAmbiguous.length > 0) {
+      notes.push(`名单匹配不唯一（子串命中多条，已沿用原名）：${rosterAmbiguous.map((x) => `${path.basename(x.input)}（命中匹配文本：${x.hits.join('、')}）`).join('；')}`);
+    }
+    for (const r of rosterRepeated) {
+      notes.push(`名单匹配文本「${r.match}」出现 ${r.count} 次，已取第一行（${r.id} / ${r.name}）；同名输出按 -2/-3 防覆盖`);
+    }
+    const unused = roster.filter((e) => !rosterUsed.has(e));
+    if (unused.length > 0) {
+      notes.push(`名单中未匹配到文件的 ${unused.length} 行：${unused.map((e) => e.match).join('、')}`);
+    }
+  }
   if (transparent) notes.push('透明留白已输出 PNG（JPEG 不支持透明）');
 
-  const result = { ok: true, items, outputs, failed: failedItems.length, notes };
+  const result = { ok: true, items, outputs, failed: failedItems.length, skipped: skippedItems.length, notes };
   if (groupMode) {
     result.layoutMode = layoutMode;
     result.perSheet = sheetLimit;

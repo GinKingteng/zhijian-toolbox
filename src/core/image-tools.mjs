@@ -13,6 +13,13 @@ const CONVERT_FORMATS = ['jpeg', 'png', 'webp', 'avif', 'tiff', 'gif'];
 const COMPRESS_FORMATS = ['keep', 'jpeg', 'png', 'webp'];
 const SUPPORTED_INPUTS = '只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF / SVG）';
 
+// 平台规格预设：先按 cover 裁剪到固定规格，再强制 JPEG 走目标大小 / 画质逻辑。
+// 平台规格下不缩小尺寸（规格是硬要求），只通过降低画质达成目标；达不到时仍输出最小可达并在 summary 说明。
+const PLATFORM_SPECS = {
+  taobao: { width: 1200, height: 1200, label: '淘宝主图 1200×1200' },
+  xiaohongshu: { width: 1080, height: 1440, label: '小红书 1080×1440' },
+};
+
 // 画质模式档位：映射到各编码器的质量参数（PNG 为无损，不做调色板量化）。
 const QUALITY_PRESETS = {
   small: { quality: 55, effort: 5, pngEffort: 7 },
@@ -47,9 +54,14 @@ function orientedSize(meta) {
   };
 }
 
-function renderImage(input, { width, format, quality, preset = null, keepMetadata = false, pngPalette = false }) {
+function renderImage(input, { width, height, format, quality, preset = null, keepMetadata = false, pngPalette = false }) {
   let p = sharp(input, { failOn: 'none' }).rotate();
-  if (width) p = p.resize({ width: Math.max(1, Math.round(width)), withoutEnlargement: true });
+  if (width && height) {
+    // 平台规格：按 cover 裁剪到固定宽高（居中），不保持原比例留白
+    p = p.resize({ width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)), fit: 'cover', position: 'centre' });
+  } else if (width) {
+    p = p.resize({ width: Math.max(1, Math.round(width)), withoutEnlargement: true });
+  }
   const effort = (preset && preset.effort) || 4;
   if (format === 'jpeg') {
     p = p.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
@@ -108,11 +120,24 @@ export async function compressImages(files, opts = {}) {
   const qualityMode = opts.qualityMode === true;
   const presetName = Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, opts.preset) ? opts.preset : 'balanced';
   const preset = QUALITY_PRESETS[presetName];
-  const rawFormat = opts.outFormat === undefined || opts.outFormat === null || opts.outFormat === ''
-    ? 'keep'
-    : String(opts.outFormat).trim().toLowerCase().replace(/^jpg$/, 'jpeg');
-  if (!COMPRESS_FORMATS.includes(rawFormat)) {
-    throw new UserError('INVALID_FORMAT', `不支持的输出格式：${opts.outFormat}（可选：keep / jpeg / png / webp）`);
+  const rawPlatform = opts.platform === undefined || opts.platform === null || String(opts.platform).trim() === ''
+    ? 'none'
+    : String(opts.platform).trim().toLowerCase();
+  if (rawPlatform !== 'none' && !Object.prototype.hasOwnProperty.call(PLATFORM_SPECS, rawPlatform)) {
+    throw new UserError('INVALID_PLATFORM', `不支持的平台预设：${opts.platform}（可选：none / taobao / xiaohongshu）`);
+  }
+  const platform = rawPlatform === 'none' ? null : { name: rawPlatform, ...PLATFORM_SPECS[rawPlatform] };
+  let rawFormat;
+  if (platform) {
+    // 平台预设强制 JPEG（忽略 outFormat，也不校验它：该选项在平台模式下不生效）
+    rawFormat = 'jpeg';
+  } else {
+    rawFormat = opts.outFormat === undefined || opts.outFormat === null || opts.outFormat === ''
+      ? 'keep'
+      : String(opts.outFormat).trim().toLowerCase().replace(/^jpg$/, 'jpeg');
+    if (!COMPRESS_FORMATS.includes(rawFormat)) {
+      throw new UserError('INVALID_FORMAT', `不支持的输出格式：${opts.outFormat}（可选：keep / jpeg / png / webp）`);
+    }
   }
   const outFormat = rawFormat;
   let targetBytes = 0;
@@ -121,7 +146,8 @@ export async function compressImages(files, opts = {}) {
     if (!Number.isFinite(rawTarget) || rawTarget < 1) throw new UserError('INVALID_TARGET', '请输入有效的目标大小');
     targetBytes = Math.floor(rawTarget);
   }
-  const allowResize = opts.allowResize !== false;
+  // 平台规格是硬要求：不缩小尺寸（即使 allowResize=true 也只降画质；达不到目标时输出最小可达并提示）
+  const allowResize = platform ? false : opts.allowResize !== false;
   // 可读性保护（默认开启）：缩图时短边不得低于 min(480, 原图短边)。
   // 关闭时沿用旧行为，允许缩到 24px 下限。
   const protectReadability = optionBool(opts.protectReadability, true);
@@ -134,19 +160,21 @@ export async function compressImages(files, opts = {}) {
     try {
       const meta = await sharp(input, { failOn: 'none' }).metadata();
       if (!meta.width || !meta.height) throw new UserError('UNSUPPORTED_FILE', `无法读取图片：${path.basename(input)}`);
-      const dims = orientedSize(meta);
-      const format = effectiveFormat(meta, outFormat);
+      const dims = platform ? { width: platform.width, height: platform.height } : orientedSize(meta);
+      const format = platform ? 'jpeg' : effectiveFormat(meta, outFormat);
       const ext = FORMAT_EXT[format];
       const originalBytes = (await fsp.stat(input)).size;
       const out = uniquePath(outDir, baseOf(input), '.' + ext);
       const baseItem = { input, output: out, ok: true, originalBytes, width: dims.width, height: dims.height };
+      if (platform) baseItem.platform = platform.name;
 
       // ── 画质模式：按 preset 编码，不设目标、不缩尺寸 ──
       if (qualityMode) {
         assertNotCancelled(opts);
         const quality = format === 'png' ? null : preset.quality;
         const buf = await renderImage(input, {
-          width: undefined, format, quality: quality == null ? undefined : quality, preset, pngPalette: false,
+          width: platform ? platform.width : undefined, height: platform ? platform.height : undefined,
+          format, quality: quality == null ? undefined : quality, preset, pngPalette: false,
         });
         assertNotCancelled(opts);
         await writeOutput(out, buf, opts);
@@ -158,7 +186,7 @@ export async function compressImages(files, opts = {}) {
 
       // ── 目标模式：目标已满足且格式不变，直接复制，不做无意义重编码 ──
       const sameFormat = format === meta.format || (format === 'jpeg' && meta.format === 'jpg');
-      if (outFormat === 'keep' && sameFormat && originalBytes <= targetBytes && ['.jpg', '.jpeg', '.png', '.webp'].includes(path.extname(input).toLowerCase())) {
+      if (!platform && outFormat === 'keep' && sameFormat && originalBytes <= targetBytes && ['.jpg', '.jpeg', '.png', '.webp'].includes(path.extname(input).toLowerCase())) {
         await fsp.copyFile(input, out);
         items.push({
           ...baseItem, note: 'kept', newBytes: originalBytes, quality: null, mode: 'target', targetBytes, scale: 1,
@@ -179,15 +207,18 @@ export async function compressImages(files, opts = {}) {
       for (let step = 0; step < 64; step += 1) {
         assertNotCancelled(opts);
         const width = Math.max(1, Math.round(dims.width * scale));
+        // 平台规格始终输出固定宽高（scale 恒为 1；cover 在 renderImage 内完成）
+        const renderW = platform ? platform.width : width;
+        const renderH = platform ? platform.height : undefined;
         if (format === 'png') {
           // PNG 默认不量化（palette=false），只按尺寸缩小来达成目标。
-          const buf = await renderImage(input, { width, format, quality: undefined, preset, pngPalette: false });
+          const buf = await renderImage(input, { width: renderW, height: renderH, format, quality: undefined, preset, pngPalette: false });
           const info = await sharp(buf, { failOn: 'none' }).metadata();
           const cand = { buf, quality: null, scale, width: info.width || width, height: info.height || dims.height };
           recordSmallest(cand.buf, cand.quality, cand.scale, cand.width, cand.height);
           if (buf.length <= targetBytes) { best = cand; break; }
         } else {
-          const minBuf = await renderImage(input, { width, format, quality: 25, preset });
+          const minBuf = await renderImage(input, { width: renderW, height: renderH, format, quality: 25, preset });
           const minInfo = await sharp(minBuf, { failOn: 'none' }).metadata();
           recordSmallest(minBuf, 25, scale, minInfo.width || width, minInfo.height || dims.height);
           if (minBuf.length <= targetBytes) {
@@ -198,7 +229,7 @@ export async function compressImages(files, opts = {}) {
             while (lo <= hi) {
               assertNotCancelled(opts);
               const mid = Math.floor((lo + hi) / 2);
-              const buf = await renderImage(input, { width, format, quality: mid, preset });
+              const buf = await renderImage(input, { width: renderW, height: renderH, format, quality: mid, preset });
               if (buf.length <= targetBytes) {
                 bestBuf = buf;
                 bestQ = mid;

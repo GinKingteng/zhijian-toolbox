@@ -653,14 +653,18 @@ async function fitOverlay(overlay, maxW, maxH) {
   return { ...overlay, buffer: data, width: info.width, height: info.height };
 }
 
-/** 图片水印：缩放到占短边 imageWidthPct%（默认 20%，按旧版以底图宽度计算），透明度作用到 alpha 通道。返回 PNG overlay 与位置。 */
-async function renderImageOverlay(imagePath, wmMeta, opacity, position, dims, marginPct = 3, imageWidthPct = 20) {
+/**
+ * 图片水印：缩放到占短边 imageWidthPct%（默认 20%，按旧版以底图宽度计算），透明度作用到 alpha 通道。
+ * shortSideWidth=true 时即使值为 20 也严格按短边百分比计算（多步处理的 imagewatermark 步骤用）。
+ * 返回 PNG overlay 与位置。
+ */
+async function renderImageOverlay(imagePath, wmMeta, opacity, position, dims, marginPct = 3, imageWidthPct = 20, { shortSideWidth = false } = {}) {
   const baseW = dims.width;
   const baseH = dims.height;
   const shortSide = Math.min(baseW, baseH);
   const aspect = (Number(wmMeta.width) || 1) / (Number(wmMeta.height) || 1);
   // 默认 20% 沿用旧版按底图宽度计算，保证默认输出与旧版一致；自定义值按短边百分比计算。
-  let targetW = imageWidthPct === 20
+  let targetW = (!shortSideWidth && imageWidthPct === 20)
     ? Math.max(1, Math.round(baseW * 0.2))
     : Math.max(1, Math.round(shortSide * (imageWidthPct / 100)));
   let targetH = Math.max(1, Math.round(targetW / aspect));
@@ -714,9 +718,13 @@ async function loadWatermarkImageMeta(imagePath) {
   return meta;
 }
 
-/** 带透明度的 overlay 作为 composite 输入（premultiplied 选项保证半透明文字/图片颜色正确）。 */
+/**
+ * 带透明度的 overlay 作为 composite 输入。overlay 是 straight alpha 的 PNG（alpha 已乘不透明度、
+ * RGB 仍是原色），所以不能传 premultiplied:true——那会把 RGB 当作已预乘，导致图片水印的不透明度
+ * 对颜色完全不生效（实测 red 255 alpha 204 被合成为 255）。用默认的 straight alpha 合成。
+ */
 function compositeLayer(overlay) {
-  return { input: overlay.buffer, left: overlay.left, top: overlay.top, blend: 'over', premultiplied: true };
+  return { input: overlay.buffer, left: overlay.left, top: overlay.top, blend: 'over' };
 }
 
 export async function watermarkImages(files, opts = {}) {
@@ -1434,8 +1442,60 @@ export async function readImageInfo(files, opts = {}) {
 
 const STEP_LABELS = {
   resize: '改尺寸', crop: '裁剪', rotate: '旋转', flipH: '水平翻转', flipV: '垂直翻转',
-  watermark: '加水印', compress: '压缩', convert: '转格式', stripMeta: '去信息', annotate: '标注',
+  watermark: '加水印', imagewatermark: '图片水印', rounded: '圆角', compress: '压缩', convert: '转格式',
+  stripMeta: '去信息', annotate: '标注',
 };
+
+/** 校验 rounded 步骤的半径：非负整数像素（0–30000），非法参数一律 INVALID_STEPS。 */
+function normalizeRoundedStep(raw, n) {
+  const rv = raw.radius;
+  if (rv === undefined || rv === null || String(rv).trim() === '') {
+    throw new UserError('INVALID_STEPS', `第 ${n} 步「圆角」缺少半径（格式：rounded,半径px）`);
+  }
+  const s = String(rv).trim();
+  if (!/^\d+$/.test(s)) {
+    throw new UserError('INVALID_STEPS', `第 ${n} 步「圆角」半径必须是非负整数像素：${rv}（格式：rounded,半径px）`);
+  }
+  const radius = Number(s);
+  if (!Number.isFinite(radius) || radius < 0 || radius > MAX_DIMENSION) {
+    throw new UserError('INVALID_STEPS', `第 ${n} 步「圆角」半径必须在 0 到 ${MAX_DIMENSION} 像素之间：${rv}`);
+  }
+  return { op: 'rounded', radius };
+}
+
+/**
+ * 校验 imagewatermark 步骤：{ imagePath, position?, opacity?, imageWidthPct? }。
+ * 位置默认 bottom-right、不透明度默认 0.5、宽度默认 20（短边百分比）；非法参数一律 INVALID_STEPS。
+ */
+function normalizeImageWatermarkStep(raw, n) {
+  const imagePath = raw.imagePath === undefined || raw.imagePath === null ? '' : String(raw.imagePath).trim();
+  if (!imagePath) {
+    throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」缺少图片路径（格式：imagewatermark,图片路径,位置,不透明度,宽度%）`);
+  }
+  const posRaw = raw.position === undefined || raw.position === null || String(raw.position).trim() === ''
+    ? 'bottom-right'
+    : String(raw.position).trim().toLowerCase();
+  if (!WATERMARK_POSITIONS.includes(posRaw)) {
+    throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」位置无效：${raw.position}（可选：top-left / top-right / bottom-left / bottom-right / center）`);
+  }
+  let opacity = 0.5;
+  if (raw.opacity !== undefined && raw.opacity !== null && String(raw.opacity).trim() !== '') {
+    const o = numOf(raw.opacity);
+    if (!Number.isFinite(o) || o < 0 || o > 1) {
+      throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」不透明度必须在 0 到 1 之间：${raw.opacity}`);
+    }
+    opacity = o;
+  }
+  let imageWidthPct = 20;
+  if (raw.imageWidthPct !== undefined && raw.imageWidthPct !== null && String(raw.imageWidthPct).trim() !== '') {
+    const p = numOf(raw.imageWidthPct);
+    if (!Number.isFinite(p) || p <= 0 || p > 100) {
+      throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」宽度百分比必须大于 0 且不超过 100：${raw.imageWidthPct}`);
+    }
+    imageWidthPct = p;
+  }
+  return { op: 'imagewatermark', imagePath, position: posRaw, opacity, imageWidthPct };
+}
 
 /** catalog 文本 → 步骤对象数组。每行一条，逗号分隔；无法识别的行直接报错。 */
 function parseStepsText(raw) {
@@ -1503,6 +1563,26 @@ function parseStepsText(raw) {
         if (a[4] !== undefined && a[4] !== '') step.color = a[4];
         return step;
       }
+      case 'rounded': {
+        if (parts.length !== 2 || !a[0]) {
+          throw new UserError('INVALID_STEPS', `第 ${n} 步「圆角」参数个数不对（格式：rounded,半径px）`);
+        }
+        return normalizeRoundedStep({ radius: a[0] }, n);
+      }
+      case 'imagewatermark': {
+        if (a.length > 4) {
+          throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」参数过多（格式：imagewatermark,图片路径,位置,不透明度,宽度%）`);
+        }
+        if (!a[0]) {
+          throw new UserError('INVALID_STEPS', `第 ${n} 步「图片水印」缺少图片路径（格式：imagewatermark,图片路径,位置,不透明度,宽度%）`);
+        }
+        return normalizeImageWatermarkStep({
+          imagePath: a[0],
+          position: a[1] === undefined || a[1] === '' ? undefined : a[1],
+          opacity: a[2] === undefined || a[2] === '' ? undefined : a[2],
+          imageWidthPct: a[3] === undefined || a[3] === '' ? undefined : a[3],
+        }, n);
+      }
       case 'compress': {
         const step = { op: 'compress' };
         if (a[0]) {
@@ -1522,7 +1602,7 @@ function parseStepsText(raw) {
       case 'flipv':
         return { op: 'flipV' };
       default:
-        throw new UserError('UNKNOWN_STEP', `第 ${n} 步不支持的处理操作：${parts[0]}（支持：resize / crop / rotate / flipH / flipV / watermark / compress / convert / stripMeta）`);
+        throw new UserError('UNKNOWN_STEP', `第 ${n} 步不支持的处理操作：${parts[0]}（支持：resize / crop / rotate / flipH / flipV / watermark / imagewatermark / rounded / compress / convert / stripMeta）`);
     }
   });
 }
@@ -1559,6 +1639,12 @@ function normalizeSteps(rawSteps) {
       case 'watermark': {
         const source = raw.watermark && typeof raw.watermark === 'object' ? raw.watermark : raw;
         return { op, wm: normalizeWatermarkOpts(source) };
+      }
+      case 'rounded':
+        return normalizeRoundedStep(raw, n);
+      case 'imagewatermark': {
+        const source = raw.imagewatermark && typeof raw.imagewatermark === 'object' ? raw.imagewatermark : raw;
+        return normalizeImageWatermarkStep(source, n);
       }
       case 'compress': {
         const hasTarget = raw.targetBytes !== undefined && raw.targetBytes !== null && raw.targetBytes !== '';
@@ -1666,6 +1752,18 @@ async function encodeToTarget(pngBuf, dims, format, targetBytes, { quality, allo
   throw new UserError('TARGET_TOO_SMALL', `无法压缩到目标大小（${Math.round(targetBytes / 1024)} KB）以内，请放宽目标或允许缩小尺寸`);
 }
 
+/** 圆角透明遮罩（SVG 矩形 rx/ry），配合 dest-in 只保留圆角内像素；半径超过尺寸时自动收敛为半宽/半高。 */
+async function renderRoundedMask(w, h, radius) {
+  const rx = Math.max(0, Math.min(radius, Math.floor(w / 2), Math.floor(h / 2)));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect x="0" y="0" width="${w}" height="${h}" rx="${rx}" ry="${rx}" fill="#ffffff"/></svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+/** 多步处理用图片水印：宽度严格按底图短边百分比（缺省 20%），位置/不透明度同 imagewatermark 步骤。 */
+async function buildImageWatermarkStepOverlay(step, dims, wmMeta) {
+  return renderImageOverlay(step.imagePath, wmMeta, step.opacity, step.position, dims, 3, step.imageWidthPct, { shortSideWidth: true });
+}
+
 export async function multiStepImages(files, opts = {}) {
   await assertFiles(files, isImage, '只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF）');
   const outDir = requireOutDir(opts);
@@ -1679,6 +1777,9 @@ export async function multiStepImages(files, opts = {}) {
   for (const step of steps) {
     if (step.op === 'watermark' && step.wm.imagePath && !wmImageMeta.has(step.wm.imagePath)) {
       wmImageMeta.set(step.wm.imagePath, await loadWatermarkImageMeta(step.wm.imagePath));
+    }
+    if (step.op === 'imagewatermark' && !wmImageMeta.has(step.imagePath)) {
+      wmImageMeta.set(step.imagePath, await loadWatermarkImageMeta(step.imagePath));
     }
   }
   const result = await runFiles(files, opts, 'image-multistep', '多步处理失败', async (input, { blocked }) => {
@@ -1732,6 +1833,12 @@ export async function multiStepImages(files, opts = {}) {
         } else if (step.op === 'watermark') {
           const overlay = await buildWatermarkOverlay(step.wm, state, wmImageMeta.get(step.wm.imagePath));
           pipeline = pipeline.composite([compositeLayer(overlay)]);
+        } else if (step.op === 'imagewatermark') {
+          const overlay = await buildImageWatermarkStepOverlay(step, state, wmImageMeta.get(step.imagePath));
+          pipeline = pipeline.composite([compositeLayer(overlay)]);
+        } else if (step.op === 'rounded') {
+          const mask = await renderRoundedMask(state.width, state.height, step.radius);
+          pipeline = pipeline.composite([{ input: mask, blend: 'dest-in' }]);
         } else if (step.op === 'annotate') {
           const overlay = renderShapesOverlay(step.shapes, state);
           pipeline = pipeline.composite([{ input: overlay, left: 0, top: 0 }]);

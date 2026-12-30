@@ -209,26 +209,30 @@ test('custom：非法规则抛 UserError(INVALID_RULES) 且不创建目录；空
   assert.ok(!fs.existsSync(outDir), 'dryRun 仍不得创建输出目录');
 });
 
-test('custom：目标文件夹名经 safeName 清洗，同一文件夹名的多条规则合并', async () => {
+test('custom：目标文件夹名经 safeName 清洗，同一文件夹名的多条规则合并；嵌套目标按多级目录处理', async () => {
   const base = tmp('g5-folder');
   const src = path.join(base, 'src');
   const outDir = path.join(base, 'out');
   const a = write(path.join(src, '问卷_一.docx'), 'a');
   const b = write(path.join(src, '名单.csv'), 'b');
   const c = write(path.join(src, '报告.md'), 'c');
+  const e = write(path.join(src, '发票_12.pdf'), 'e');
   const rules = [
-    '01/问卷: 问卷',
-    '01/问卷: *.csv', // 与上一条同一文件夹 → 合并
+    '01_问卷: 问卷',
+    '01_问卷: *.csv', // 与上一条同一文件夹 → 合并
     '02_报告?: 报告', // ? 非法字符 → safeName 清洗为 02_报告_
+    '财务/2026-11/发票: 发票', // / 作为嵌套分隔符 → 多级目录
   ].join('\n');
-  const r = await organizeFiles([a, b, c], { outDir, layout: 'custom', rules });
+  const r = await organizeFiles([a, b, c, e], { outDir, layout: 'custom', rules });
   const cat = Object.fromEntries(r.plan.map((p) => [p.from, p.category]));
-  assert.equal(cat[a], '01_问卷', '/ 被 safeName 清洗为 _');
+  assert.equal(cat[a], '01_问卷');
   assert.equal(cat[b], '01_问卷', '同一文件夹名的两条规则合并');
   assert.equal(cat[c], '02_报告_', '? 被 safeName 清洗为 _');
+  assert.equal(cat[e], '财务/2026-11/发票', '/ 作为嵌套分隔符');
   assert.equal(r.plan.find((p) => p.from === a).to, path.join(outDir, '01_问卷', '问卷_一.docx'));
   assert.equal(r.plan.find((p) => p.from === b).to, path.join(outDir, '01_问卷', '名单.csv'));
   assert.equal(r.plan.find((p) => p.from === c).to, path.join(outDir, '02_报告_', '报告.md'));
+  assert.equal(r.plan.find((p) => p.from === e).to, path.join(outDir, '财务', '2026-11', '发票', '发票_12.pdf'));
 });
 
 test('layout 为 ext/date 时忽略 rules（非法规则也不报错），旧行为不回归', async () => {

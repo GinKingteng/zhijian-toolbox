@@ -29,8 +29,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
+import sharp from 'sharp';
 import { UserError, errorCodeOf } from './errors.mjs';
-import { baseOf, ensureDir, extOf, safeName, uniqueDir, uniquePath } from './files.mjs';
+import { baseOf, ensureDir, extOf, isImage, safeName, uniqueDir, uniquePath } from './files.mjs';
 
 /** 解压后总大小上限：1 GB。可用 opts.maxTotalBytes 覆盖（测试或高级用法）。 */
 export const UNZIP_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
@@ -687,14 +688,148 @@ export async function zipUnpack(files, opts = {}) {
 // F05 file-duplicates
 // ---------------------------------------------------------------------------
 
+/** 低清晰度判定阈值：灰度 3×3 拉普拉斯方差 < 50 判为低清晰度（经验阈值；报告/notes 会写明）。 */
+export const DUPLICATE_BLUR_VARIANCE_THRESHOLD = 50;
+/** 清晰度计算时的最长边上限：超过时先等比缩小以控制内存（报告会写明）。 */
+const CLARITY_MAX_SIDE = 2048;
+
+const SKIP_REASON_TEXT = {
+  'not-image': '非图片',
+  'decode-failed': '无法解码',
+  'too-small': '尺寸过小无法计算清晰度',
+};
+
+/** 64 位汉明距离。 */
+function hammingDistance64(a, b) {
+  let x = a ^ b;
+  let n = 0;
+  while (x !== 0n) {
+    x &= x - 1n;
+    n += 1;
+  }
+  return n;
+}
+
+/** 每组保留件下标：first 取输入顺序第一个；newest/oldest 按 mtimeMs（平局取输入顺序靠前者）。 */
+function pickKeepIndex(members, keepBy) {
+  if (keepBy === 'first') return 0;
+  let best = 0;
+  for (let i = 1; i < members.length; i += 1) {
+    const cur = Number(members[i].mtimeMs) || 0;
+    const bestVal = Number(members[best].mtimeMs) || 0;
+    if (keepBy === 'newest' ? cur > bestVal : cur < bestVal) best = i;
+  }
+  return best;
+}
+
+/**
+ * 图片 dHash：sharp 读取（按 EXIF 方向旋转）→ 9×8 灰度 → 每行相邻 8 对像素比较（左 > 右记 1）→ 64 位。
+ * 返回 { bits: BigInt, hex: 16 位十六进制字符串 }。
+ */
+async function computeImageDHash(file) {
+  const { data, info } = await sharp(file, { failOn: 'none' })
+    .rotate()
+    .resize(9, 8, { fit: 'fill' })
+    .grayscale()
+    .toColourspace('b-w')
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const channels = info.channels || 1;
+  let bits = 0n;
+  for (let r = 0; r < 8; r += 1) {
+    for (let c = 0; c < 8; c += 1) {
+      const i = (r * 9 + c) * channels;
+      bits = (bits << 1n) | (data[i] > data[i + channels] ? 1n : 0n);
+    }
+  }
+  return { bits, hex: bits.toString(16).padStart(16, '0') };
+}
+
+/**
+ * 清晰度：灰度 3×3 拉普拉斯方差（越大越清晰）。
+ * 核 [[0,1,0],[1,-4,1],[0,1,0]]，对内部像素计算 lap，再取 lap 的总体方差。
+ * 最长边 > 2048 时先等比缩小；宽/高 < 3 无法计算返回 null。
+ */
+async function computeLaplacianVariance(file) {
+  const { data, info } = await sharp(file, { failOn: 'none' })
+    .rotate()
+    .grayscale()
+    .toColourspace('b-w')
+    .resize({ width: CLARITY_MAX_SIDE, height: CLARITY_MAX_SIDE, fit: 'inside', withoutEnlargement: true })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
+  const channels = info.channels || 1;
+  if (w < 3 || h < 3) return null;
+  let sum = 0;
+  let sumSq = 0;
+  let n = 0;
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      const i = (y * w + x) * channels;
+      const lap = data[i - w * channels] + data[i + w * channels] + data[i - channels] + data[i + channels] - 4 * data[i];
+      sum += lap;
+      sumSq += lap * lap;
+      n += 1;
+    }
+  }
+  const mean = sum / n;
+  return sumSq / n - mean * mean;
+}
+
+/** 构造重复组（exact / similar 共用）：按 keepBy 选保留件，写回成员 group/keep/duplicateOf（similar 还有 distance）。 */
+function makeDuplicateGroup({ members, hash, size, keepBy, similar, similarity, maxDistance, minDistance, avgDistance, groupIndex }) {
+  const keepIndex = pickKeepIndex(members, keepBy);
+  const keepItem = members[keepIndex];
+  for (let k = 0; k < members.length; k += 1) {
+    const m = members[k];
+    m.group = groupIndex;
+    m.keep = k === keepIndex;
+    if (k !== keepIndex) m.duplicateOf = keepItem.input;
+    if (similar) m.distance = hammingDistance64(m._dhashBits, keepItem._dhashBits);
+  }
+  const duplicates = members.filter((m) => m !== keepItem).map((m) => m.input);
+  const group = {
+    keep: keepItem.input,
+    files: members.map((m) => m.input),
+    duplicates,
+    duplicateCount: duplicates.length,
+    members, // 内部引用（用于 move 与报告），输出前去掉
+  };
+  if (similar) {
+    group.dhash = keepItem.dhash;
+    group.hashes = members.map((m) => ({ file: m.input, dhash: m.dhash }));
+    group.similarity = similarity;
+    group.maxDistance = maxDistance;
+    group.minDistance = minDistance;
+    group.avgDistance = avgDistance;
+  } else {
+    group.size = size;
+    group.hash = hash;
+  }
+  return group;
+}
+
 /**
  * 重复文件查找。
  *   action='report'（默认）：只写 <outDir>/重复文件报告.txt（不移动任何文件）
- *   action='move'：把每组除第一个（保留件）外的文件移到 moveDir（同名冲突加 -2/-3…，不覆盖、不删除）；
+ *   action='move'：把每组除保留件外的文件移到 moveDir（同名冲突加 -2/-3…，不覆盖、不删除）；
  *                  move 必填 moveDir（缺 → MOVE_DIR_REQUIRED）；outDir 给了就同样写报告。
- * 先按 size 分组，只有同大小 >= 2 的文件才流式 SHA-256（不整读进内存）。
- * 返回 { ok, action, groups:[{size,hash,keep,files,duplicateCount,duplicates}], report(路径|null),
- *        outputs（报告 + 移动目标）, moved:[{from,to}], movedCount, items, failed?, warnings? }。
+ *   match='exact'（默认）：先按 size 分组，只有同大小 >= 2 的文件才流式 SHA-256（不整读进内存）；
+ *   match='similar'：图片用 sharp 解 9×8 灰度做 dHash（64 位），两两汉明距离 ≤ threshold（0–32 默认 8）
+ *                  连边的并查集分组；非图片/无法解码的图片跳过并在 notes 说明；
+ *   keepBy='first'（默认）输入顺序第一个 / 'newest' mtime 最新 / 'oldest' mtime 最早（mtime 平局取输入顺序第一个）；
+ *   blurDetect=true：对所有图片算灰度 3×3 拉普拉斯方差（最长边 > 2048 先等比缩小），方差 < 50 判为低清晰度，
+ *                  在 lowClarity、报告与 notes 列出低清晰度文件；仅提示，不移动、不删除。
+ * 返回 { ok, action, match, threshold, keepBy, blurDetect, blurThreshold, hashType, groups, report(路径|null),
+ *        outputs（报告 + 移动目标）, moved:[{from,to}], movedCount, lowClarity:[{file,variance,threshold}],
+ *        skipped:[{file,reason}], items, failed?, warnings?, notes }。
+ * groups（exact）与旧版一致：[{size,hash,keep,files,duplicateCount,duplicates}]；
+ * groups（similar）：[{keep,files,duplicateCount,duplicates,similarity（组内最弱一对相似度%，1 位小数）,
+ *                    maxDistance,minDistance,avgDistance,dhash（保留件 16 位 hex）,hashes:[{file,dhash}]}]，
+ *                    items[] 另有 dhash 与 distance（距保留件的汉明距离）；similar 时 items[].hash/groups[].dhash 为 dHash
+ *                    （hashType='dhash'），不是 SHA-256。
  */
 export async function findDuplicates(files, opts = {}) {
   checkCancelled(opts);
@@ -705,12 +840,26 @@ export async function findDuplicates(files, opts = {}) {
     moveDir = typeof opts.moveDir === 'string' ? opts.moveDir.trim() : '';
     if (!moveDir) throw new UserError('MOVE_DIR_REQUIRED', '移动重复文件前请先选择目标文件夹');
   }
+  const match = pickEnum(opts.match, ['exact', 'similar'], 'exact', 'INVALID_MATCH', '查重方式');
+  let threshold = 8;
+  if (opts.threshold !== undefined && opts.threshold !== null
+    && !(typeof opts.threshold === 'string' && opts.threshold.trim() === '')) {
+    threshold = Number(opts.threshold);
+    if (typeof opts.threshold === 'boolean' || !Number.isInteger(threshold) || threshold < 0 || threshold > 32) {
+      throw new UserError('INVALID_THRESHOLD', '相似度阈值必须是 0–32 的整数（dHash 64 位汉明距离上限）');
+    }
+  }
+  const blurDetect = toBool(opts.blurDetect, false);
+  const keepBy = pickEnum(opts.keepBy, ['first', 'newest', 'oldest'], 'first', 'INVALID_KEEP_BY', '保留方式');
   let outDir = '';
   if (action === 'report') outDir = requireOutDir(opts);
   else if (opts && typeof opts.outDir === 'string' && opts.outDir.trim()) outDir = requireOutDir(opts);
   const progress = makeProgress(opts);
   const warnings = [];
   const items = [];
+  const skipped = [];    // 相似模式/清晰度检测跳过的图片：{file, reason}
+  const lowClarity = []; // blurDetect：{file, variance, threshold}
+  let blurSkipped = 0;   // blurDetect 跳过的非图片/无法计算数量（只用于 notes/报告）
 
   // 1) stat 每个输入文件
   const fileInfos = [];
@@ -722,7 +871,7 @@ export async function findDuplicates(files, opts = {}) {
     try {
       const st = await fsp.stat(input);
       if (!st.isFile()) throw new UserError('NOT_A_FILE', `不是文件：${name}`);
-      const info = { input, name, ok: true, size: st.size, hash: null, group: null, keep: false };
+      const info = { input, name, ok: true, size: st.size, mtimeMs: st.mtimeMs, hash: null, group: null, keep: false };
       fileInfos.push(info);
       items.push(info);
     } catch (err) {
@@ -735,51 +884,151 @@ export async function findDuplicates(files, opts = {}) {
     throw new UserError(first.code || 'UNKNOWN', first.error || '没有可处理的文件');
   }
 
-  // 2) 按大小分组；同大小组内流式 SHA-256 再按哈希分组
-  const bySize = new Map();
-  for (const info of fileInfos) {
-    if (!bySize.has(info.size)) bySize.set(info.size, []);
-    bySize.get(info.size).push(info);
-  }
+  // 2) 分组
   const groups = [];
-  for (const [size, infos] of bySize) {
-    if (infos.length < 2) continue;
-    const byHash = new Map();
-    for (const info of infos) {
-      checkCancelled(opts);
-      progress({ current: 1, total: infos.length, file: info.input, stage: 'duplicate-hash' });
-      try {
-        const hash = await hashFileStream(info.input, opts);
-        info.hash = hash;
-        if (!byHash.has(hash)) byHash.set(hash, []);
-        byHash.get(hash).push(info);
-      } catch (err) {
-        if (err instanceof UserError && err.code === 'CANCELLED') throw err;
-        const ue = asUserError(err, 'UNKNOWN', info.name);
-        info.ok = false;
-        info.code = ue.code;
-        info.error = ue.message;
+  if (match === 'exact') {
+    // 2a) exact：按大小分组；同大小组内流式 SHA-256 再按哈希分组（旧行为）
+    const bySize = new Map();
+    for (const info of fileInfos) {
+      if (!bySize.has(info.size)) bySize.set(info.size, []);
+      bySize.get(info.size).push(info);
+    }
+    for (const [size, infos] of bySize) {
+      if (infos.length < 2) continue;
+      const byHash = new Map();
+      for (const info of infos) {
+        checkCancelled(opts);
+        progress({ current: 1, total: infos.length, file: info.input, stage: 'duplicate-hash' });
+        try {
+          const hash = await hashFileStream(info.input, opts);
+          info.hash = hash;
+          if (!byHash.has(hash)) byHash.set(hash, []);
+          byHash.get(hash).push(info);
+        } catch (err) {
+          if (err instanceof UserError && err.code === 'CANCELLED') throw err;
+          const ue = asUserError(err, 'UNKNOWN', info.name);
+          info.ok = false;
+          info.code = ue.code;
+          info.error = ue.message;
+        }
+      }
+      for (const [hash, same] of byHash) {
+        if (same.length < 2) continue;
+        groups.push(makeDuplicateGroup({ members: same, hash, size, keepBy, similar: false, groupIndex: groups.length }));
       }
     }
-    for (const [hash, same] of byHash) {
-      if (same.length < 2) continue;
-      const groupIndex = groups.length;
-      for (let k = 0; k < same.length; k += 1) {
-        same[k].group = groupIndex;
-        same[k].keep = k === 0;
-        if (k > 0) same[k].duplicateOf = same[0].input;
+  } else {
+    // 2b) similar：图片 dHash + 并查集（汉明距离 ≤ threshold 连边，传递闭包成组）
+    const imgInfos = [];
+    for (const info of fileInfos) {
+      checkCancelled(opts);
+      if (!isImage(info.input)) {
+        info.skipReason = 'not-image';
+        skipped.push({ file: info.input, reason: 'not-image' });
+        continue;
       }
-      groups.push({
-        size, hash, keep: same[0].input,
-        files: same.map((x) => x.input),
-        duplicates: same.slice(1).map((x) => x.input),
-        duplicateCount: same.length - 1,
-        members: same, // 内部引用（用于 move 与报告），输出前去掉
-      });
+      progress({ current: imgInfos.length + 1, total: fileInfos.length, file: info.input, stage: 'duplicate-image' });
+      try {
+        const { bits, hex } = await computeImageDHash(info.input);
+        info.hash = hex;
+        info.dhash = hex;
+        info._dhashBits = bits;
+        imgInfos.push(info);
+      } catch (err) {
+        if (err instanceof UserError && err.code === 'CANCELLED') throw err;
+        info.skipReason = 'decode-failed';
+        skipped.push({ file: info.input, reason: 'decode-failed' });
+        warnings.push(`图片无法解码，已跳过相似比较：${info.name}（${(err && err.message) || err}）`);
+      }
+    }
+    const parent = imgInfos.map((_, i) => i);
+    const find = (x) => {
+      let r = x;
+      while (parent[r] !== r) r = parent[r];
+      while (parent[x] !== r) {
+        const nx = parent[x];
+        parent[x] = r;
+        x = nx;
+      }
+      return r;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+    for (let i = 0; i < imgInfos.length; i += 1) {
+      for (let j = i + 1; j < imgInfos.length; j += 1) {
+        if (hammingDistance64(imgInfos[i]._dhashBits, imgInfos[j]._dhashBits) <= threshold) union(i, j);
+      }
+    }
+    const comps = new Map();
+    for (let i = 0; i < imgInfos.length; i += 1) {
+      const r = find(i);
+      if (!comps.has(r)) comps.set(r, []);
+      comps.get(r).push(imgInfos[i]);
+    }
+    for (const members of comps.values()) {
+      if (members.length < 2) continue;
+      let minDistance = 64;
+      let maxDistance = 0;
+      let sumDistance = 0;
+      let pairs = 0;
+      for (let i = 0; i < members.length; i += 1) {
+        for (let j = i + 1; j < members.length; j += 1) {
+          const d = hammingDistance64(members[i]._dhashBits, members[j]._dhashBits);
+          if (d < minDistance) minDistance = d;
+          if (d > maxDistance) maxDistance = d;
+          sumDistance += d;
+          pairs += 1;
+        }
+      }
+      groups.push(makeDuplicateGroup({
+        members, hash: null, size: null, keepBy, similar: true, groupIndex: groups.length,
+        similarity: Math.round((1 - maxDistance / 64) * 1000) / 10,
+        maxDistance, minDistance,
+        avgDistance: Math.round((sumDistance / pairs) * 100) / 100,
+      }));
     }
   }
 
-  // 3) move：每组除第一个外移到 moveDir（只移动，不删除）
+  // 2c) blurDetect：清晰度（所有图片，独立于 match 分组；低清晰度仅提示，不移动不删除）
+  if (blurDetect) {
+    for (let i = 0; i < fileInfos.length; i += 1) {
+      const info = fileInfos[i];
+      checkCancelled(opts);
+      if (!info.ok) continue;
+      if (!isImage(info.input)) {
+        blurSkipped += 1;
+        continue;
+      }
+      if (info.skipReason === 'decode-failed') {
+        blurSkipped += 1;
+        continue;
+      }
+      progress({ current: i + 1, total: fileInfos.length, file: info.input, stage: 'duplicate-clarity' });
+      try {
+        const variance = await computeLaplacianVariance(info.input);
+        if (variance === null) {
+          blurSkipped += 1;
+          if (!skipped.some((s) => s.file === info.input)) skipped.push({ file: info.input, reason: 'too-small' });
+          continue;
+        }
+        const rounded = Math.round(variance * 100) / 100;
+        info.clarityVariance = rounded;
+        if (variance < DUPLICATE_BLUR_VARIANCE_THRESHOLD) {
+          lowClarity.push({ file: info.input, variance: rounded, threshold: DUPLICATE_BLUR_VARIANCE_THRESHOLD });
+        }
+      } catch (err) {
+        if (err instanceof UserError && err.code === 'CANCELLED') throw err;
+        blurSkipped += 1;
+        if (!skipped.some((s) => s.file === info.input)) skipped.push({ file: info.input, reason: 'decode-failed' });
+        warnings.push(`清晰度计算失败，已跳过：${info.name}（${(err && err.message) || err}）`);
+      }
+    }
+  }
+
+  // 3) move：每组除保留件外移到 moveDir（只移动，不删除）
   const moved = [];
   const outputs = [];
   if (action === 'move') {
@@ -790,9 +1039,9 @@ export async function findDuplicates(files, opts = {}) {
     }
     const reservedTargets = new Set();
     for (const g of groups) {
-      for (let k = 1; k < g.members.length; k += 1) {
+      for (const info of g.members) {
+        if (info.keep) continue;
         checkCancelled(opts);
-        const info = g.members[k];
         let to;
         try {
           to = availableTarget(moveDir, path.basename(info.input), reservedTargets);
@@ -837,19 +1086,33 @@ export async function findDuplicates(files, opts = {}) {
     const lines = [];
     lines.push('指间轻转 · 重复文件报告');
     lines.push(`生成时间：${formatDateTime(new Date())}`);
-    lines.push(`处理方式：${action === 'move' ? 'move（移动重复文件，保留每组第一个）' : 'report（仅报告，不移动任何文件）'}`);
+    lines.push(`处理方式：${action === 'move' ? 'move（移动每组非保留件，不删除）' : 'report（仅报告，不移动任何文件）'}`);
+    lines.push(`保留策略：keepBy=${keepBy}（${
+      keepBy === 'first' ? '每组输入顺序第一个' : keepBy === 'newest' ? 'mtime 最新；平局取输入顺序第一个' : 'mtime 最早；平局取输入顺序第一个'
+    }）`);
+    lines.push(`匹配方式：${match === 'exact'
+      ? 'exact —— SHA-256 完全一致'
+      : `similar —— 图片 dHash 感知哈希，汉明距离 ≤ ${threshold} 视为相似`}`);
     lines.push(`输入文件数：${files.length}（读取成功 ${fileInfos.length}，失败 ${items.filter((it) => !it.ok).length}）`);
     lines.push(`重复组数：${groups.length}，重复文件数：${groups.reduce((n, g) => n + g.duplicateCount, 0)}`);
-    lines.push('哈希算法：SHA-256（先按文件大小分组，仅对同大小文件流式计算）');
+    if (match === 'exact') {
+      lines.push('哈希算法：SHA-256（先按文件大小分组，仅对同大小文件流式计算）');
+    } else {
+      lines.push(`相似判定：dHash（sharp 读图并按 EXIF 方向旋转 → 9×8 灰度 → 每行相邻像素比较得 64 位）；并查集分组（传递闭包）；阈值（汉明距离上限，0–32）为 ${threshold}：汉明距离 ≤ ${threshold} 连边`);
+      lines.push('相似度 = 1 − 汉明距离 / 64（按组内最弱一对即最大汉明距离换算，百分比保留 1 位小数）；「距保留件」= 成员与保留件的汉明距离。');
+      if (skipped.length > 0) {
+        lines.push(`跳过（不参与相似比较）：${skipped.map((s) => `${s.file}（${SKIP_REASON_TEXT[s.reason] || s.reason}）`).join('；')}`);
+      }
+    }
     lines.push('');
     if (groups.length === 0) {
-      lines.push('没有发现重复文件（内容完全相同的文件）。');
-    } else {
+      lines.push(match === 'similar' ? '没有发现相似图片（汉明距离 ≤ 阈值的图片组）。' : '没有发现重复文件（内容完全相同的文件）。');
+    } else if (match === 'exact') {
       groups.forEach((g, idx) => {
         lines.push(`第 ${idx + 1} 组：大小 ${g.size} 字节（${formatSize(g.size)}），SHA-256 ${g.hash}`);
         lines.push(`  建议保留：${g.keep}`);
         for (const m of g.members) {
-          const tag = m === g.members[0] ? '保留' : '重复';
+          const tag = m.keep ? '保留' : '重复';
           let txt = `  [${tag}] ${m.input}`;
           if (m.moved && m.output) txt += ` → 已移动至 ${m.output}`;
           if (!m.ok && m.error) txt += `（失败：${m.error}）`;
@@ -857,11 +1120,41 @@ export async function findDuplicates(files, opts = {}) {
         }
         lines.push('');
       });
+    } else {
+      groups.forEach((g, idx) => {
+        lines.push(`第 ${idx + 1} 组（相似）：成员 ${g.files.length} 张，组内相似度 ${g.similarity}%（最弱一对汉明距离 ${g.maxDistance}/64；最小 ${g.minDistance}，平均 ${g.avgDistance}）；保留件 dHash ${g.dhash}`);
+        lines.push(`  建议保留：${g.keep}`);
+        for (const m of g.members) {
+          const tag = m.keep ? '保留' : '相似';
+          const sim = ((1 - m.distance / 64) * 100).toFixed(1);
+          let txt = `  [${tag}] ${m.input}（dHash ${m.dhash}，距保留件 ${m.distance}/64，相似度 ${sim}%）`;
+          if (m.moved && m.output) txt += ` → 已移动至 ${m.output}`;
+          if (!m.ok && m.error) txt += `（失败：${m.error}）`;
+          lines.push(txt);
+        }
+        lines.push('');
+      });
+    }
+    if (blurDetect) {
+      lines.push(`低清晰度检测：blurDetect=true；方法：灰度 3×3 拉普拉斯方差（核 [[0,1,0],[1,-4,1],[0,1,0]]；最长边 > ${CLARITY_MAX_SIDE} 像素时先等比缩小）；阈值：方差 < ${DUPLICATE_BLUR_VARIANCE_THRESHOLD} 判为低清晰度；仅提示，不移动、不删除`);
+      if (lowClarity.length === 0) {
+        lines.push('  低清晰度文件：无');
+      } else {
+        lines.push(`  低清晰度文件（${lowClarity.length} 个）：`);
+        for (const b of lowClarity) lines.push(`  [低清晰度] ${b.file}（拉普拉斯方差 ${b.variance}）`);
+      }
+      if (blurSkipped > 0) lines.push(`  清晰度检测跳过 ${blurSkipped} 个（非图片、无法解码或尺寸过小）`);
+      lines.push('');
     }
     lines.push('说明：');
-    lines.push('- 只有大小相同且 SHA-256 完全一致的文件才算重复；大小唯一的文件不做哈希。');
-    lines.push('- 报告只按内容判断，不判断文件名/修改时间；保留建议为每组第一个输入文件，可自行调整。');
-    lines.push('- move 只移动每组除第一个外的文件，不删除任何文件；目标重名时自动加 -2/-3 等序号，不覆盖。');
+    if (match === 'exact') {
+      lines.push('- 只有大小相同且 SHA-256 完全一致的文件才算重复；大小唯一的文件不做哈希。');
+    } else {
+      lines.push('- 相似模式只比较图片；图片经重编码、缩放等轻微变化仍可能成组，非图片/无法解码的图片跳过。');
+      lines.push('- 相似度基于 dHash 感知哈希，不是内容一致性证明；请结合组内相似度与汉明距离人工确认后再移动。');
+    }
+    lines.push(`- 保留规则：keepBy=${keepBy}；mtime 相同取输入顺序第一个，可自行调整。`);
+    lines.push('- move 只移动每组除保留件外的文件，不删除任何文件；目标重名时自动加 -2/-3 等序号，不覆盖。');
     if (warnings.length > 0) {
       lines.push('');
       lines.push('警告：');
@@ -872,16 +1165,37 @@ export async function findDuplicates(files, opts = {}) {
 
   // 清理内部引用后返回
   for (const g of groups) delete g.members;
+  for (const info of fileInfos) delete info._dhashBits;
   const failed = items.filter((it) => !it.ok).length;
   if (failed > 0) warnings.push(`有 ${failed} 个文件处理失败：${items.filter((it) => !it.ok).map((it) => `${it.name}（${it.error}）`).join('；')}`);
-  const result = {
-    ok: true, action, groups, report: reportPath, outputs,
-    moved, movedCount: moved.length, items, failed,
-  };
-  if (warnings.length > 0) result.warnings = warnings;
-  result.notes = [`重复组 ${groups.length} 个、重复文件 ${groups.reduce((n, g) => n + g.duplicateCount, 0)} 个`
+  const dupTotal = groups.reduce((n, g) => n + g.duplicateCount, 0);
+  const notes = [`重复组 ${groups.length} 个、重复文件 ${dupTotal} 个`
     + (reportPath ? `；报告：${path.basename(reportPath)}` : '')
     + (action === 'move' ? `；已移动 ${moved.length} 个` : '')];
+  if (match === 'similar') {
+    const skipDesc = skipped.length > 0
+      ? `；跳过 ${skipped.length} 个：${skipped.slice(0, 10).map((s) => `${s.file}（${SKIP_REASON_TEXT[s.reason] || s.reason}）`).join('、')}${skipped.length > 10 ? ' 等' : ''}`
+      : '';
+    notes.push(`相似模式：dHash 感知哈希，汉明距离 ≤ ${threshold}，只比较图片${skipDesc}`);
+  }
+  if (blurDetect) {
+    notes.push(lowClarity.length > 0
+      ? `低清晰度文件 ${lowClarity.length} 个（拉普拉斯方差 < ${DUPLICATE_BLUR_VARIANCE_THRESHOLD}）：${lowClarity.map((b) => `${b.file}（方差 ${b.variance}）`).join('；')}`
+      : `低清晰度文件 0 个（拉普拉斯方差 < ${DUPLICATE_BLUR_VARIANCE_THRESHOLD}）`);
+    if (blurSkipped > 0) notes.push(`清晰度检测跳过 ${blurSkipped} 个（非图片/无法解码/尺寸过小）`);
+  }
+  const result = {
+    ok: true, action, match, threshold, keepBy, blurDetect,
+    blurThreshold: DUPLICATE_BLUR_VARIANCE_THRESHOLD,
+    hashType: match === 'similar' ? 'dhash' : 'sha256',
+    groups, report: reportPath, outputs,
+    moved, movedCount: moved.length,
+    lowClarity: blurDetect ? lowClarity : [],
+    skipped,
+    items, failed,
+  };
+  if (warnings.length > 0) result.warnings = warnings;
+  result.notes = notes;
   return result;
 }
 
@@ -890,11 +1204,34 @@ export async function findDuplicates(files, opts = {}) {
 // ---------------------------------------------------------------------------
 
 /**
- * 解析自定义归类规则（2026-12-30 G5）。
+ * 解析自定义归类规则（2026-12-30 G5 / C5）。
  *   rules 为字符串，每行 `目标文件夹: 关键词1, 关键词2, *.扩展名`；中英文冒号/逗号均可，空行忽略。
- *   目标文件夹经 safeName 清洗；关键词统一转小写，匹配时不区分大小写。
+ *   目标文件夹允许用 `/` 或 `\` 分隔的嵌套路径（如 `财务/2026-11/发票`），逐段 safeName 清洗后建多级目录；
+ *   不含分隔符时与旧版一致（单级，经 safeName 清洗）。
+ *   含 `..`、以 `/`/`\` 开头或带盘符（如 `C:/`、`C:\`）的目标 → UserError('INVALID_RULES')。
+ *   关键词统一转小写，匹配时不区分大小写。
  *   非法规则（缺冒号 / 空目标文件夹 / 没有关键词；或一条规则都没有）抛 UserError('INVALID_RULES')。
  */
+function normalizeRuleFolder(rawFolder, lineNo, line) {
+  const invalid = (why) => new UserError(
+    'INVALID_RULES',
+    `第 ${lineNo} 行规则目标文件夹非法（${why}）：${line}`,
+  );
+  if (/^[A-Za-z]:/.test(rawFolder)) throw invalid('不能带盘符');
+  if (/^[\\/]/.test(rawFolder)) throw invalid('不能是绝对路径');
+  if (rawFolder.includes('..')) throw invalid('不能包含 ..');
+  const parts = rawFolder
+    .split(/[\\/]+/)
+    .map((s) => s.trim())
+    .filter((s) => s !== '' && s !== '.');
+  if (parts.length === 0) throw invalid('目标文件夹为空');
+  const safeParts = parts.map((s) => safeName(s, '未分类'));
+  for (const s of safeParts) {
+    if (s === '.' || s === '..') throw invalid('不能包含 ..');
+  }
+  return safeParts.join('/'); // 多级目录：每段已 safeName 清洗
+}
+
 function parseOrganizeRules(rules) {
   const text = typeof rules === 'string' ? rules : (rules === undefined || rules === null ? '' : String(rules));
   const parsed = [];
@@ -903,6 +1240,10 @@ function parseOrganizeRules(rules) {
     const line = lines[i].trim();
     if (!line) continue; // 空行忽略
     const lineNo = i + 1;
+    // 盘符绝对路径必须在按第一个冒号切分之前拒绝（否则 `C:/x: 关键词` 会被切成目标 `C`）
+    if (/^[A-Za-z]:[\\/]/.test(line)) {
+      throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则目标文件夹不能是盘符/绝对路径：${line}`);
+    }
     const m = line.match(/^([^:：]*)[:：](.*)$/);
     if (!m) {
       throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则缺少冒号（每行格式：目标文件夹: 关键词1, 关键词2, *.扩展名）：${line}`);
@@ -911,7 +1252,7 @@ function parseOrganizeRules(rules) {
     if (!rawFolder) {
       throw new UserError('INVALID_RULES', `第 ${lineNo} 行规则缺少目标文件夹：${line}`);
     }
-    const folder = safeName(rawFolder, '未分类');
+    const folder = normalizeRuleFolder(rawFolder, lineNo, line);
     const keywords = [];
     for (const part of m[2].split(/[,，]/)) {
       const kw = part.trim();
@@ -946,7 +1287,8 @@ function matchOrganizeRule(rule, baseName) {
  *   layout='ext'（默认）：<outDir>/<扩展名小写 | 无扩展名>/<文件名>
  *   layout='date'：按 mtime（本地时间）<outDir>/<YYYY>/<YYYY-MM>/<文件名>
  *   layout='custom'：按 opts.rules 自定义规则归类（见 parseOrganizeRules）；匹配对象为文件基本名（含扩展名），
- *     不区分大小写；从上到下第一条命中归入对应文件夹（文件夹名经 safeName 清洗，同名文件夹合并）；
+ *     不区分大小写；从上到下第一条命中归入对应文件夹；目标文件夹允许 `/` 嵌套（每段 safeName 清洗并建多级目录，
+ *     同名文件夹合并；含 `..` 或绝对路径的规则抛 INVALID_RULES）；
  *     都不命中 → <outDir>/未分类/<文件名>。layout 为 ext/date 时忽略 rules。
  *   dryRun 默认 true：只返回计划（dryRun:true, plan:[{from,to,category}]），不动文件、不创建目录；
  *   dryRun=false 才创建目录并移动。重名在扩展名前加 -2/-3…，不覆盖任何已有文件。
