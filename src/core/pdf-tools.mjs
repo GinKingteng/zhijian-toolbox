@@ -77,7 +77,9 @@ async function renderPage(page, scale) {
 
 function encodeCanvas(canvas, format, quality) {
   if (format === 'jpeg' || format === 'jpg') return canvas.toBuffer('image/jpeg', quality);
-  return canvas.toBuffer('image/png');
+  if (format === 'webp') return canvas.toBuffer('image/webp', quality);
+  if (format === 'png') return canvas.toBuffer('image/png');
+  throw new UserError('INVALID_FORMAT', `不支持的图片格式：${format}（可选：png / jpeg / webp）`);
 }
 
 export async function mergePdfs(files, opts = {}) {
@@ -154,9 +156,17 @@ export async function pdfToImages(file, opts = {}) {
   // 与合并/拆分/压缩保持一致：任何带加密标记的 PDF 都明确拒绝，
   // 而不是让 pdfjs 用空密码悄悄打开（否则同一份加密文件在不同工具里表现不一致）。
   await loadPdfLib(file);
-  const format = opts.format === 'png' ? 'png' : 'jpeg';
-  const ext = format === 'png' ? 'png' : 'jpg';
-  const dpi = Math.min(400, Math.max(72, Math.round(Number(opts.dpi) || 150)));
+  const rawFormat = opts.format === undefined || opts.format === null || opts.format === ''
+    ? 'png'
+    : String(opts.format).trim().toLowerCase();
+  const FORMAT_EXT = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp' };
+  const format = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
+  if (!Object.prototype.hasOwnProperty.call(FORMAT_EXT, rawFormat)) {
+    throw new UserError('INVALID_FORMAT', `不支持的图片格式：${opts.format}（可选：png / jpeg / webp）`);
+  }
+  const ext = FORMAT_EXT[rawFormat];
+  // DPI 上限与目录（tool-catalog pdf-to-images dpi max=600）一致。
+  const dpi = Math.min(600, Math.max(72, Math.round(Number(opts.dpi) || 150)));
   const quality = Math.min(100, Math.max(40, Math.round(Number(opts.quality) || 88)));
   const { pdf, task } = await openPdfjs(file);
   try {

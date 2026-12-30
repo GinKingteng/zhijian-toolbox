@@ -3,7 +3,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
 
-export const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif']);
+// 图片输入白名单：与 sharp 当前构建的解码能力一致（BMP 无解码器、HEIC 无 HEVC 解码，均不收录）。
+// main 的 picker 也从这里派生，三处（本文件 / main / 目录 kind）保持同一集合。
+export const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif', '.svg']);
 export const PDF_EXT = '.pdf';
 
 export function extOf(file) {

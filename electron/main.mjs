@@ -15,7 +15,7 @@ import * as mediaExtra from '../src/core/media-extra.mjs';
 import * as pdfExtra from '../src/core/pdf-extra.mjs';
 import * as officeExtra from '../src/core/office-extra.mjs';
 import * as ocrTools from '../src/core/ocr-tools.mjs';
-import { baseOf, extOf } from '../src/core/files.mjs';
+import { baseOf, extOf, IMAGE_EXTS } from '../src/core/files.mjs';
 import { toUserError, errorCodeOf, UserError } from '../src/core/errors.mjs';
 import { expandInputs, numOr, OUTPUT_FOLDERS, MAX_FILES } from '../src/core/inputs.mjs';
 import { loadSettingsFrom, saveSettingsTo, DEFAULT_SETTINGS, usageAllowed } from '../src/core/settings.mjs';
@@ -250,7 +250,8 @@ const KIND_KEYS = Object.keys(KIND_SPECS);
 function kindOf(kind) { return KIND_KEYS.includes(kind) ? kind : 'images'; }
 
 function filtersFor(kind) {
-  const IMG = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'tif', 'tiff', 'avif'];
+  // 选择器白名单与 files.mjs 的 isImage / 目录 kind 同源，避免三处漂移。
+  const IMG = [...IMAGE_EXTS].map((e) => e.replace(/^\./, ''));
   switch (kind) {
     case 'images': return [{ name: '图片', extensions: IMG }];
     case 'pdfs': return [{ name: 'PDF', extensions: ['pdf'] }];
@@ -358,22 +359,32 @@ async function callCore(toolId, files, o, ctx) {
   switch (toolId) {
     // ── 图片 ──
     case 'image-compress': {
+      const qualityMode = o.qualityMode === true;
+      const outFormat = String(o.outFormat === undefined || o.outFormat === null ? 'keep' : o.outFormat);
+      const preset = ['small', 'balanced', 'clear', 'max'].includes(o.preset) ? o.preset : 'balanced';
+      if (qualityMode) {
+        // 画质模式：按 preset 编码，不设目标、不缩尺寸，因此不校验 targetValue。
+        return compressImages(files, { ...base, isCancelled: ctx.isCancelled, qualityMode: true, preset, outFormat });
+      }
       let targetBytes = Number(o.targetBytes);
       if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
         const unit = String(o.targetUnit || 'KB').toUpperCase() === 'MB' ? 1048576 : 1024;
         targetBytes = Math.round(Number(o.targetValue) * unit);
       }
       if (!Number.isFinite(targetBytes) || targetBytes < 1024) throw new UserError('BAD_TARGET', '请填写目标大小（至少 1 KB）');
-      const outFormat = ['keep', 'jpeg', 'png', 'webp'].includes(o.outFormat) ? o.outFormat : 'keep';
-      return compressImages(files, { ...base, targetBytes, outFormat, allowResize: o.allowResize !== false, preset: o.preset });
+      return compressImages(files, {
+        ...base, isCancelled: ctx.isCancelled, targetBytes, outFormat,
+        allowResize: o.allowResize !== false, preset, qualityMode: false,
+      });
     }
     case 'image-convert': {
-      const format = ['jpeg', 'png', 'webp'].includes(o.format) ? o.format : 'webp';
+      // 不在 main 里静默回退：未知格式交给核心统一抛 INVALID_FORMAT（与目录选项对齐）。
+      const format = String(o.format === undefined || o.format === null ? 'webp' : o.format).trim().toLowerCase() || 'webp';
       const quality = Math.round(numOr(o.quality, 82, 40, 100));
       return convertImages(files, { ...base, format, quality, stripMeta: o.stripMeta === true });
     }
     case 'image-resize': {
-      // 目录里 width/height 默认 0 表示“不指定”（自动按比例）；核心模块要求 >0，这里把 0 归一为 undefined。
+      // 目录里 0 表示“不指定”（自动按比例）；核心模块要求 >0，这里把 0 归一为 undefined。
       const pos = (v) => (Number(v) > 0 ? Number(v) : undefined);
       const opts = { ...base, ...pick('mode', 'percent', 'allowEnlarge', 'format', 'quality'), width: pos(o.width), height: pos(o.height) };
       return need(mediaExtra, 'resizeImages', '图片改尺寸')(files, opts);
@@ -415,8 +426,10 @@ async function callCore(toolId, files, o, ctx) {
 
     // ── PDF ──
     case 'pdf-to-images': {
-      const format = o.format === 'png' ? 'png' : 'jpeg';
-      const dpi = Math.round(numOr(o.dpi, 150, 72, 300));
+      // 支持 png / jpeg / webp；DPI 上限与目录一致为 600。未知格式由核心抛 INVALID_FORMAT。
+      const rawFormat = String(o.format === undefined || o.format === null ? 'png' : o.format).trim().toLowerCase() || 'png';
+      const format = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
+      const dpi = Math.round(numOr(o.dpi, 150, 72, 600));
       return pdfToImages(file, { ...base, format, dpi, ranges: String(o.ranges || '') });
     }
     case 'pdf-to-word':
