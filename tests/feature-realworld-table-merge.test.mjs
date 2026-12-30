@@ -219,7 +219,7 @@ test('join：按学号带出姓名/班级，重复键取首并 warning，未匹�
   assert.equal(r3.unmatched, 0);
 });
 
-test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报告汇总与数值按字符串比较；重复键取首', async () => {
+test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报告汇总与数值等价比较；重复键按出现顺序配对、不丢行', async () => {
   const main = await writeXlsx('diff-main.xlsx', ['运单号', '重量', '运费', '备注'], [
     ['A001', '1.0', '10', 'ok'],
     ['A002', '2.0', '20', 'ok'],
@@ -245,10 +245,27 @@ test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报�
   assert.deepEqual(r.columns, ['重量', '运费']);
   assert.deepEqual(r.sheets, [
     { sheet: '仅在主表', rows: 1 },
-    { sheet: '仅在附表', rows: 1 },
+    { sheet: '仅在附表', rows: 2 },
     { sheet: '不一致', rows: 1 },
   ]);
-  assert.deepEqual(r.keys, { main: 5, other: 6, union: 6, common: 4, onlyMain: 1, onlyOther: 1, mismatch: 1, same: 3 });
+  assert.deepEqual(r.keys, {
+    main: 5,
+    other: 6,
+    mainKeys: 5,
+    otherKeys: 5,
+    union: 6,
+    common: 4,
+    onlyMain: 1,
+    onlyOther: 2,
+    onlyMainKeys: 1,
+    onlyOtherKeys: 1,
+    mismatch: 1,
+    mismatchRows: 1,
+    same: 3,
+    paired: 4,
+    dupMain: 0,
+    dupOther: 1,
+  });
   assert.equal(r.totalRows, 6);
   assert.ok(r.warnings.some((w) => w.includes('重复键') && w.includes('A004')), `应警告重复键：${r.warnings.join(' | ')}`);
 
@@ -259,7 +276,7 @@ test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报�
   assert.deepEqual(onlyMain.rows.slice(1), [['A003', '3.0', '30', '仅主']]);
   const onlyOther = await readSheet(r.output, 1);
   assert.deepEqual(onlyOther.rows[0], ['运单号', '重量', '运费']);
-  assert.deepEqual(onlyOther.rows.slice(1), [['A004', '4.0', '40']]);
+  assert.deepEqual(onlyOther.rows.slice(1), [['A004', '4.0', '40'], ['A004', '4.0', '999']], '附表重复键 A004 两行都保留，不丢行');
   const mismatch = await readSheet(r.output, 2);
   assert.deepEqual(mismatch.rows[0], ['运单号', '列', '主表值', '附表值']);
   assert.deepEqual(mismatch.rows.slice(1), [['A002', '运费', '20', '25']]);
@@ -267,7 +284,7 @@ test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报�
   assert.ok(!allDiffText.includes('A001') && !allDiffText.includes('A005') && !allDiffText.includes('A006'), '一致的键不应出现在差异表里');
 
   const report = await fsp.readFile(r.report, 'utf8');
-  for (const kw of ['仅在主表', '仅在附表', '不一致', '重量', '运费', '一致', '仅在主表：1', '仅在附表：1', '不一致：1']) {
+  for (const kw of ['仅在主表', '仅在附表', '不一致', '重量', '运费', '一致', '仅在主表：1', '仅在附表：2', '不一致：1']) {
     assert.ok(report.includes(kw), `报告应包含「${kw}」：\n${report}`);
   }
 
@@ -276,7 +293,7 @@ test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报�
   assert.deepEqual(r2.columns, ['重量']);
   assert.deepEqual(r2.sheets, [
     { sheet: '仅在主表', rows: 1 },
-    { sheet: '仅在附表', rows: 1 },
+    { sheet: '仅在附表', rows: 2 },
     { sheet: '不一致', rows: 0 },
   ]);
   assert.equal(r2.keys.same, 4);
@@ -288,7 +305,7 @@ test('diff：仅在主表/仅在附表/不一致/一致四种；三 sheet、报�
   assert.equal(r3.sheets[2].rows, 1);
 });
 
-test('mask auto：手机号/身份证/邮箱/姓名/地址/无法识别→***，空值留空，找不到列 warning，原名-脱敏.xlsx 且原件不动', async () => {
+test('mask auto：手机号/身份证/邮箱/姓名/地址/无法识别→***，空值留空，原名-脱敏.xlsx 且原件不动；请求列有找不到的 → 不输出脱敏文件', async () => {
   const src = await writeXlsx('mask.xlsx', ['姓名', '电话', '身份证', '邮箱', '地址', '备注', 'EnglishName'], [
     ['张三', '13812341234', '110101199003071234', 'zhangsan@example.com', '北京市朝阳区建国路88号', '普通备注', 'Alice'],
     ['李四', '13800001111', '11010119900307123X', 'lisi@test.cn', '上海市浦东新区世纪大道1号', '', 'Bob'],
@@ -298,7 +315,7 @@ test('mask auto：手机号/身份证/邮箱/姓名/地址/无法识别→***，
   const r = await mergeTables([src], {
     outDir: newOut(),
     action: 'mask',
-    maskColumns: '姓名,电话,身份证,邮箱,地址,备注,不存在列',
+    maskColumns: '姓名,电话,身份证,邮箱,地址,备注',
     maskMode: 'auto',
   });
   assert.equal(r.ok, true);
@@ -314,8 +331,7 @@ test('mask auto：手机号/身份证/邮箱/姓名/地址/无法识别→***，
   assert.equal(r.files[0].maskedColumns[0].column, '姓名');
   assert.equal(r.files[0].maskedColumns[1].column, '电话');
   assert.deepEqual(r.files[0].maskedColumns[1].rules, { phone: 2, full: 1 });
-  assert.deepEqual(r.files[0].missingColumns, ['不存在列']);
-  assert.ok(r.warnings.some((w) => w.includes('不存在列') && w.includes('找不到')), `应警告找不到列：${r.warnings.join(' | ')}`);
+  assert.deepEqual(r.files[0].missingColumns, []);
 
   const { rows } = await readSheet(r.output);
   assert.deepEqual(rows[0], ['姓名', '电话', '身份证', '邮箱', '地址', '备注', 'EnglishName']);
@@ -324,11 +340,17 @@ test('mask auto：手机号/身份证/邮箱/姓名/地址/无法识别→***，
   assert.deepEqual(rows[3], ['王*', '***', '***', '***', '短地址***', '***', 'Charlie']);
 
   const report = await fsp.readFile(r.report, 'utf8');
-  for (const kw of ['姓名', '电话', '身份证', '邮箱', '地址', '备注', '手机号', '身份证', '邮箱', '地址', '全部 ***', '不存在列']) {
+  for (const kw of ['姓名', '电话', '身份证', '邮箱', '地址', '备注', '手机号', '身份证', '邮箱', '地址', '全部 ***']) {
     assert.ok(report.includes(kw), `报告应包含「${kw}」：\n${report}`);
   }
   assert.equal(sha(src), before, '原文件必须保持不变');
   assert.equal(fs.existsSync(src), true);
+
+  // 请求的列里只要有一个找不到 → 不输出「-脱敏.xlsx」（避免未脱敏列以脱敏文件名交付）
+  const strictOut = newOut();
+  await rejectsCode(mergeTables([src], { outDir: strictOut, action: 'mask', maskColumns: '姓名,不存在列', maskMode: 'auto' }), 'MASK_COLUMNS_NOT_FOUND');
+  assert.ok(!fs.existsSync(path.join(strictOut, 'mask-脱敏.xlsx')), '部分缺列也不应输出脱敏文件');
+  assert.ok(fs.existsSync(path.join(strictOut, '脱敏报告.txt')), '应先写脱敏报告');
 });
 
 test('mask 强制模式：phone/name/address/email/idcard/full 逐个生效；非规范值不泄露；未选中列不动', async () => {

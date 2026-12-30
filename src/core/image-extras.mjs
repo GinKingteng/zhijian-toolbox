@@ -19,6 +19,8 @@ import {
 import { OFFICE_EXTS, officeToPdf } from './office-extra.mjs';
 import { pdfToImages } from './pdf-tools.mjs';
 import { extractPdfText } from './pdf-extra.mjs';
+// 编码探测 / 分隔文本解析与 table-tools 共用同一份实现（避免三处再分叉：R4C-01 / R4C-02）。
+import { decodeTextBuffer, detectInputDelimiter, parseDelimited } from './table-tools.mjs';
 
 const OFFICE_EXT_SET = new Set(OFFICE_EXTS);
 const IMAGE_INPUT_MESSAGE = '只能处理常见图片格式（JPG / PNG / WebP / GIF / TIFF / AVIF / SVG）';
@@ -102,127 +104,8 @@ function qrOneLine(value) {
   return String(value === undefined || value === null ? '' : value).replace(/[\r\n\t]+/g, ' ');
 }
 
-/** 文本编码探测（与 table-tools 的 decodeTextBuffer 同一套判定：BOM → UTF-8 → UTF-16LE 零字节 → GB18030）。 */
-function decodeQrTextBuffer(buf) {
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8' };
-  }
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le' };
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be' };
-  }
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8' };
-  } catch {
-    /* 继续探测 */
-  }
-  const sample = Math.min(buf.length, 4096);
-  if (buf.length % 2 === 0 && sample >= 8) {
-    let zeroEven = 0;
-    let zeroOdd = 0;
-    for (let i = 0; i < sample; i += 1) {
-      if (buf[i] === 0) {
-        if (i % 2 === 0) zeroEven += 1;
-        else zeroOdd += 1;
-      }
-    }
-    if (zeroOdd > sample * 0.1 && zeroEven < sample * 0.05) {
-      return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le' };
-    }
-  }
-  try {
-    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030' };
-  } catch {
-    /* 最后兜底 */
-  }
-  return { text: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030' };
-}
-
-/** 探测 CSV 分隔符：看第一个非空行（忽略引号内）中 , ; \t 出现次数，取最大；全 0 用逗号。 */
-function detectQrDelimiter(text) {
-  let inQuotes = false;
-  let line = '';
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '"') inQuotes = !inQuotes;
-    if (!inQuotes && (ch === '\r' || ch === '\n')) {
-      if (line.trim() !== '') break;
-      line = '';
-      continue;
-    }
-    if (!inQuotes) line += ch;
-  }
-  let comma = 0;
-  let semi = 0;
-  let tab = 0;
-  for (const ch of line) {
-    if (ch === ',') comma += 1;
-    else if (ch === ';') semi += 1;
-    else if (ch === '\t') tab += 1;
-  }
-  const best = Math.max(comma, semi, tab);
-  if (best === 0) return ',';
-  if (tab === best && tab > comma && tab > semi) return '\t';
-  if (semi === best && semi > comma) return ';';
-  return ',';
-}
-
-/** CSV 状态机解析：引号内 "" 转义、允许分隔符与换行；末尾全空行裁掉。返回 string[][]。 */
-function parseQrDelimited(text, delimiter) {
-  const rows = [];
-  let row = [];
-  let field = '';
-  let inQuotes = false;
-  let i = 0;
-  const pushRow = () => {
-    row.push(field);
-    field = '';
-    rows.push(row);
-    row = [];
-  };
-  while (i < text.length) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        inQuotes = false;
-        i += 1;
-        continue;
-      }
-      field += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '"' && field === '') {
-      inQuotes = true;
-      i += 1;
-      continue;
-    }
-    if (ch === delimiter) {
-      row.push(field);
-      field = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && text[i + 1] === '\n') i += 1;
-      pushRow();
-      i += 1;
-      continue;
-    }
-    field += ch;
-    i += 1;
-  }
-  if (field !== '' || row.length > 0) pushRow();
-  while (rows.length > 0 && rows[rows.length - 1].every((c) => c === '')) rows.pop();
-  return rows;
-}
+// 文本编码探测（decodeTextBuffer）、分隔符探测（detectInputDelimiter）与 CSV 解析（parseDelimited）
+// 统一来自 table-tools.mjs 的导出：三处入口共用同一份实现（R4C-01 / R4C-02）。
 
 function qrPad2(n) {
   return String(n).padStart(2, '0');
@@ -268,8 +151,8 @@ async function readQrTable(dataFile) {
   let rawRows = [];
   if (ext === '.csv') {
     const buf = await fsp.readFile(dataFile);
-    const decoded = decodeQrTextBuffer(buf);
-    rawRows = parseQrDelimited(decoded.text, detectQrDelimiter(decoded.text));
+    const decoded = decodeTextBuffer(buf);
+    rawRows = parseDelimited(decoded.text, detectInputDelimiter(decoded.text, ext));
   } else {
     const wb = new ExcelJS.Workbook();
     try {

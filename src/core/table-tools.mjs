@@ -12,13 +12,14 @@
 //   - 输出统一 UTF-8；CSV 行尾 CRLF、TSV 行尾 LF；CSV 可带 BOM（bom 开关），TSV 不带 BOM
 //   - 分隔符：TSV 输出固定制表符；CSV 输出用 sep（comma / tab / semicolon）；输入 CSV/TSV 的分隔符自动探测
 //   - Excel 读取用 exceljs：公式单元格取结果值（无缓存结果时留空并在 warnings 说明）；日期转 YYYY-MM-DD[ HH:mm:ss]
+//   - 合并单元格按 Excel 语义：只有合并区域左上角主单元格带值，其余被合并单元格读成空（不把主值复制展开），并在 warnings 说明
 //   - 空工作簿 / 空文件给出明确提示；多工作表 → 每表一个文件 <原名>-<表名>.csv|tsv
 //   - 公式注入防护（safe 默认 true，仅作用于导出到 CSV/TSV 的文本单元格）：
 //       文本以 = + - @ 或制表符/回车开头时前置单引号 '（纯数字如 -5、+3 除外，保持原样）
 //     xlsx 输出不做破坏性改写：字符串 '=SUM(A1)' 不会成为公式；但 CSV/TSV 的纯数字文本会恢复为数值：
 //       仅当「无前导零（0301 不行；0/0.5 可以）、无千分位、非科学计数、整数+小数 ≤15 位有效数字」时写 number；
 //       前导零、长号码（身份证/电话）、带空格/逗号/单位的一律保持文本（numFmt '@'），空串保持空。
-//     新选项：skipRows（0–1000，默认 0；跳过输入前 N 行，仅 CSV/TSV 输入生效）；
+//     新选项：skipRows（0–1000，默认 0；跳过输入前 N 行，CSV/TSV 与 xlsx 输入均生效，xlsx 跳过工作表开头 N 个物理行）；
 //       textColumns（逗号分隔的列名或 1 起列号，强制这些列保持文本，仅 CSV/TSV→xlsx 的 xlsx 输出生效）。
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
@@ -104,22 +105,40 @@ function pickEnum(value, allowed, def, code, label) {
   throw new UserError(code, `${label}不支持：${value}（可选：${allowed.join(' / ')}）`);
 }
 
-/** 文本编码探测（与 file-tools 各自一份实现，规则一致）。 */
-function decodeTextBuffer(buf) {
+/**
+ * 文本编码探测（BOM → 严格 UTF-8 → 无 BOM UTF-16LE 零字节启发式 → 严格 GB18030）。
+ * 导出给 pdf-forms-batch / pdf-stamp / image-extras 共用，避免各写一份再分叉。
+ * 全部编码都解不出来时抛 DATA_ENCODING_UNSUPPORTED —— 绝不返回带 U+FFFD 的乱码文本让调用方当成功处理。
+ */
+export function decodeTextBuffer(buf) {
+  const unsupported = () => new UserError('DATA_ENCODING_UNSUPPORTED', '无法识别数据表的文字编码（支持 UTF-8 / UTF-16LE / UTF-16BE / GB18030）：文件字节不是有效的上述编码；请用 Excel 或记事本另存为「CSV UTF-8」后重试');
+  if (!buf || typeof buf.length !== 'number') throw unsupported();
+  /** 严格解码；失败或解出替换字符 U+FFFD 时返回 null。 */
+  const tryDecode = (bytes, encoding) => {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      return text.includes('\uFFFD') ? null : text;
+    } catch {
+      return null;
+    }
+  };
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8', bom: 'utf-8' };
+    const text = tryDecode(buf.subarray(3), 'utf-8');
+    if (text === null) throw unsupported();
+    return { text, encoding: 'utf-8', bom: 'utf-8' };
   }
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le', bom: 'utf-16le' };
+    const text = tryDecode(buf.subarray(2), 'utf-16le');
+    if (text === null) throw unsupported();
+    return { text, encoding: 'utf-16le', bom: 'utf-16le' };
   }
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be', bom: 'utf-16be' };
+    const text = tryDecode(buf.subarray(2), 'utf-16be');
+    if (text === null) throw unsupported();
+    return { text, encoding: 'utf-16be', bom: 'utf-16be' };
   }
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8', bom: null };
-  } catch {
-    /* 继续探测 */
-  }
+  const utf8 = tryDecode(buf, 'utf-8');
+  if (utf8 !== null) return { text: utf8, encoding: 'utf-8', bom: null };
   const sample = Math.min(buf.length, 4096);
   if (buf.length % 2 === 0 && sample >= 8) {
     let zeroEven = 0;
@@ -131,15 +150,13 @@ function decodeTextBuffer(buf) {
       }
     }
     if (zeroOdd > sample * 0.1 && zeroEven < sample * 0.05) {
-      return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le', bom: null };
+      const u16 = tryDecode(buf, 'utf-16le');
+      if (u16 !== null) return { text: u16, encoding: 'utf-16le', bom: null };
     }
   }
-  try {
-    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030', bom: null };
-  } catch {
-    /* 最后兜底 */
-  }
-  return { text: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030', bom: null };
+  const gb = tryDecode(buf, 'gb18030');
+  if (gb !== null) return { text: gb, encoding: 'gb18030', bom: null };
+  throw unsupported();
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +164,7 @@ function decodeTextBuffer(buf) {
 // ---------------------------------------------------------------------------
 
 /** 探测输入分隔符：.tsv 固定制表符；.csv 看第一个非空行（去掉引号内内容）中 , ; \t 出现次数，取最大，全 0 用逗号。 */
-function detectInputDelimiter(text, ext) {
+export function detectInputDelimiter(text, ext) {
   if (ext === '.tsv') return '\t';
   let inQuotes = false;
   let line = '';
@@ -177,21 +194,25 @@ function detectInputDelimiter(text, ext) {
 }
 
 /**
- * CSV/TSV 状态机解析：
+ * CSV/TSV 状态机解析（带物理行号）：
  *   - 字段开头的双引号进入引号模式；引号内 "" 转义为一个双引号；引号内允许分隔符与换行
- *   - 换行支持 CRLF / LF / CR；末尾空行（全部字段为空）裁掉
- *   - 返回 string[][]（每行长度不强制一致）
+ *   - 换行支持 CRLF / LF / CR；记录不裁减（空行也保留），由调用方决定是否跳过
+ *   - 每条记录返回 { rowNumber, cells }：rowNumber 为该记录起始的物理行号（1 起，含表头与空行）
+ *   - EOF 时仍处于引号内 → 抛 UserError CSV_UNTERMINATED_QUOTE（带开启引号的行号），绝不静默吞行
  */
-function parseDelimited(text, delimiter) {
-  const rows = [];
+export function parseDelimitedRows(text, delimiter) {
+  const records = [];
   let row = [];
   let field = '';
   let inQuotes = false;
+  let quoteStartLine = 0;
   let i = 0;
+  let lineNo = 1;
+  let rowStartLine = 1;
   const pushRow = () => {
     row.push(field);
     field = '';
-    rows.push(row);
+    records.push({ rowNumber: rowStartLine, cells: row });
     row = [];
   };
   while (i < text.length) {
@@ -207,12 +228,24 @@ function parseDelimited(text, delimiter) {
         i += 1;
         continue;
       }
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && text[i + 1] === '\n') {
+          field += '\r\n';
+          i += 2;
+        } else {
+          field += ch;
+          i += 1;
+        }
+        lineNo += 1;
+        continue;
+      }
       field += ch;
       i += 1;
       continue;
     }
     if (ch === '"' && field === '') {
       inQuotes = true;
+      quoteStartLine = lineNo;
       i += 1;
       continue;
     }
@@ -223,15 +256,32 @@ function parseDelimited(text, delimiter) {
       continue;
     }
     if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      if (ch === '\r' && text[i + 1] === '\n') i += 2;
+      else i += 1;
       pushRow();
-      i += 1;
+      lineNo += 1;
+      rowStartLine = lineNo;
       continue;
     }
     field += ch;
     i += 1;
   }
+  if (inQuotes) {
+    throw new UserError('CSV_UNTERMINATED_QUOTE', `第 ${quoteStartLine} 行的引号未闭合（CSV 格式错误）：请检查该行的双引号是否成对（字段内的双引号需写成两个 ""）`);
+  }
   if (field !== '' || row.length > 0) pushRow();
+  return records;
+}
+
+/**
+ * CSV/TSV 状态机解析：
+ *   - 字段开头的双引号进入引号模式；引号内 "" 转义为一个双引号；引号内允许分隔符与换行
+ *   - 换行支持 CRLF / LF / CR；末尾空行（全部字段为空）裁掉
+ *   - EOF 时引号未闭合 → 抛 UserError CSV_UNTERMINATED_QUOTE（带行号）
+ *   - 返回 string[][]（每行长度不强制一致）
+ */
+export function parseDelimited(text, delimiter) {
+  const rows = parseDelimitedRows(text, delimiter).map((r) => r.cells);
   while (rows.length > 0 && rows[rows.length - 1].every((c) => c === '')) rows.pop();
   return rows;
 }
@@ -247,16 +297,22 @@ function isPlainNumberText(s) {
  * 带单位（95分）、破折号（—）、长号码（>15 位有效数字）一律保持文本。
  */
 function numericValueOf(text) {
-  const s = String(text);
-  if (s === '' || s !== s.trim()) return null; // 空 / 带首尾空格 → 保持文本
-  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s)) return null; // 排除千分位、科学计数、单位、破折号等
-  const unsigned = s.replace(/^[+-]/, '');
-  const [intPartRaw, fracPart = ''] = unsigned.split('.');
+  const raw = String(text);
+  if (raw === '' || raw !== raw.trim()) return null; // 空 / 带首尾空格 → 保持文本
+  if (/^[+-]?0\d/.test(raw)) return null; // 前导零编号（0301、00、00.5）先排除，避免千分位/货币处理后误转数值
+  // 支持 ¥/￥ 前缀与合法千分位金额（¥1,286,450.30、1,234.56、¥ 88），与跨表 append/join 口径一致；不保留原格式。
+  let s = raw;
+  const cur = /^([+-]?)\s*[¥￥]\s*/.exec(s);
+  if (cur) s = cur[1] + s.slice(cur[0].length);
+  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$/.test(s)) return null; // 排除科学计数、单位、破折号、非法千分位等
+  const neg = /^[+-]/.test(s) ? s[0] : '';
+  const body = s.replace(/^[+-]/, '').replace(/,/g, '');
+  const [intPartRaw, fracPart = ''] = body.split('.');
   const intPart = intPartRaw === '' ? '0' : intPartRaw;
   if (intPart.length > 1 && intPart.startsWith('0')) return null; // 前导零（0301、00、00.5）保持文本
   const sigDigits = (intPart + fracPart).replace(/^0+/, ''); // 有效数字：去掉整数/小数开头连续的 0
   if (sigDigits.length > 15) return null; // 超过 Excel 的 15 位有效数字精度 → 保持文本（身份证/电话等）
-  const n = Number(s);
+  const n = Number(neg + (body.startsWith('.') ? `0${body}` : body));
   return Number.isFinite(n) ? n : null;
 }
 
@@ -446,15 +502,25 @@ export async function convertTables(files, opts = {}) {
         checkCancelled(opts);
         const sheets = wb.worksheets || [];
         const readSheet = (ws) => {
-          const stats = { noResultFormulas: 0 };
+          const stats = { noResultFormulas: 0, mergedCells: 0 };
           const colCount = Math.max(1, Number(ws.columnCount) || 0);
           const rows = [];
           const rowCount = Number(ws.rowCount) || 0;
-          for (let r = 1; r <= rowCount; r += 1) {
+          // skipRows：跳过工作表开头 N 个物理行（空行也计入），之后再取表头/数据。
+          for (let r = 1 + skipRows; r <= rowCount; r += 1) {
             const row = ws.getRow(r);
             // 整行空（值都是 null / undefined / ''）才裁掉；有公式（哪怕没有缓存结果）的行保留
             const raws = [];
-            for (let c = 1; c <= colCount; c += 1) raws.push(row.getCell(c).value);
+            for (let c = 1; c <= colCount; c += 1) {
+              const cell = row.getCell(c);
+              // 合并单元格：只有左上角主单元格带值；被合并的从属单元格读成空（exceljs 对从属格返回主值）。
+              if (cell.isMerged && cell.master && cell.master !== cell) {
+                stats.mergedCells += 1;
+                raws.push(null);
+              } else {
+                raws.push(cell.value);
+              }
+            }
             if (raws.every((v) => v === null || v === undefined || v === '')) continue;
             rows.push(raws.map((v) => cellValueToText(v, stats)));
           }
@@ -464,10 +530,12 @@ export async function convertTables(files, opts = {}) {
         const chosen = sheetMode === 'first' ? [sheets[0]] : sheets;
         const converted = [];
         let totalNoResult = 0;
+        let totalMerged = 0;
         for (const ws of chosen) {
           const { rows, stats } = readSheet(ws);
           if (rows.length === 0) continue;
           totalNoResult += stats.noResultFormulas || 0;
+          totalMerged += stats.mergedCells || 0;
           converted.push({ ws, rows });
         }
         if (converted.length === 0) {
@@ -491,6 +559,7 @@ export async function convertTables(files, opts = {}) {
         }
         if (chosen.length - converted.length > 0) warnings.push(`${name} 有 ${chosen.length - converted.length} 个空工作表已跳过`);
         if (totalNoResult > 0) warnings.push(`${name} 有 ${totalNoResult} 个公式单元格没有缓存结果，已留空（请在 Excel 中重算后另存再转换）`);
+        if (totalMerged > 0) warnings.push(`${name} 检测到合并单元格：已按 Excel 语义只在左上角主单元格保留值，${totalMerged} 个被合并单元格读成空（不复制主值）`);
         items.push({ input, ok: true, outputs, encoding: 'utf-8', rows: sheetsInfo.reduce((n, s) => n + s.rows, 0), cols: Math.max(...sheetsInfo.map((s) => s.cols)), sheets: sheetsInfo });
         continue;
       }
@@ -502,7 +571,7 @@ export async function convertTables(files, opts = {}) {
       const inDelimiter = detectInputDelimiter(decoded.text, ext);
       const parsedRows = parseDelimited(decoded.text, inDelimiter);
       if (parsedRows.length === 0) throw new UserError('EMPTY_FILE', `${name} 是空文件，没有可转换的内容`);
-      // skipRows：跳过输入前 N 行（含标题/空行；仅 CSV/TSV 输入生效，xlsx 输入在上面的分支已直接 continue）。
+      // skipRows：跳过输入前 N 行（含标题/空行；CSV/TSV 输入生效；xlsx 输入在上面的分支按物理行跳过）。
       const rows = skipRows > 0 ? parsedRows.slice(skipRows) : parsedRows;
       if (rows.length === 0) throw new UserError('EMPTY_FILE', `${name} 跳过前 ${skipRows} 行后没有剩余内容`);
       const cols = Math.max(1, ...rows.map((r) => r.length));
@@ -534,7 +603,7 @@ export async function convertTables(files, opts = {}) {
           for (let ci = 0; ci < cols; ci += 1) {
             const cell = row.getCell(ci + 1);
             const raw = ci < rows[ri].length ? String(rows[ri][ci]) : '';
-            // 数字恢复：符合数值规则的纯数字写成 number（可直接求和）；前导零/长号码/带单位/破折号/带空格保持文本；
+            // 数字恢复：纯数字或 ¥/￥/千分位金额写成 number（可直接求和）；前导零/长号码/带单位/破折号/带空格保持文本；
             // textColumns 指定的列强制文本。文本一律 numFmt '@'，字符串 '=1+1' 不会成为公式。
             const numeric = forcedCols.has(ci) ? null : numericValueOf(raw);
             if (numeric !== null) {
@@ -587,10 +656,10 @@ export async function convertTables(files, opts = {}) {
   const notes = [`已转换 ${okItems.length} 个文件，输出 ${outputs.length} 个：`
     + summary.map((s) => `${path.basename(s.output)}（${s.rows} 行 × ${s.cols} 列${s.sheet ? `，工作表 ${s.sheet}` : ''}）`).join('；')];
   if (safe && to !== 'xlsx') notes.push('已开启公式注入防护：导出 CSV/TSV 时，以 = + - @ 或制表符/回车开头的文本前已加单引号（纯数字除外）。');
+  if (skipRows > 0) notes.push(`已跳过输入的前 ${skipRows} 行（skipRows；CSV/TSV 与 xlsx 输入均生效）。`);
   if (to === 'xlsx') {
     notes.push('写入 Excel 时纯数字文本（无前导零、无千分位、非科学计数、≤15 位有效数字）按数值保存，可直接求和；前导零（如 0301）、长号码（身份证/电话）、带空格/逗号/单位/破折号的保持文本（numFmt @）；空串保持空；不写入公式。');
     if (textColSpecs.length) notes.push(`textColumns 已生效（强制为文本的列）：${textColSpecs.map((s) => s.raw).join('、')}（找不到/超界的列会被忽略并写入 warnings）。`);
-    if (skipRows > 0) notes.push(`已跳过 CSV/TSV 输入的前 ${skipRows} 行（skipRows）；xlsx 输入不受 skipRows 影响。`);
   }
 
   const result = { ok: true, items, outputs, summary, failed: failedItems.length, notes };

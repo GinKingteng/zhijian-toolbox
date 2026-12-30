@@ -978,6 +978,7 @@ export async function recognizeFiles(files, opts = {}) {
       });
       const base = safeName(baseOf(file), 'ocr');
       const warnings = [...result.warnings];
+      if (!String(result.text || '').trim()) warnings.push({ code: 'OCR_EMPTY', message: '未识别到任何文字（结果为空），请检查图片是否清晰、语言设置是否正确' });
       let output;
       if (format === 'txt') {
         output = uniquePath(outDir, base, '.txt');
@@ -1015,7 +1016,8 @@ export async function recognizeFiles(files, opts = {}) {
     }
   }
   const okCount = items.filter((x) => x.ok).length;
-  return { ok: true, items, okCount, folder: outDir, format };
+  const emptyCount = items.filter((x) => x.ok && Array.isArray(x.warnings) && x.warnings.some((w) => w && w.code === 'OCR_EMPTY')).length;
+  return { ok: true, items, okCount, folder: outDir, format, ...(emptyCount ? { warnings: [{ code: 'OCR_EMPTY', message: `有 ${emptyCount} 个文件未识别到任何文字（结果为空），请核对图片清晰度与语言设置` }] } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,6 +1059,7 @@ export async function scanWorkflow(files, opts = {}) {
           }
         },
       });
+      if (!String(result.text || '').trim()) warnings.push({ code: 'OCR_EMPTY', message: '未识别到任何文字（结果为空），请检查图片是否清晰、语言设置是否正确' });
       const base = safeName(baseOf(file), 'scan');
       let output;
       if (outputMode === 'txt') {
@@ -1095,7 +1098,8 @@ export async function scanWorkflow(files, opts = {}) {
     }
   }
   const okCount = items.filter((x) => x.ok).length;
-  return { ok: true, items, okCount, folder: outDir, output: outputMode };
+  const emptyCount = items.filter((x) => x.ok && Array.isArray(x.warnings) && x.warnings.some((w) => w && w.code === 'OCR_EMPTY')).length;
+  return { ok: true, items, okCount, folder: outDir, output: outputMode, ...(emptyCount ? { warnings: [{ code: 'OCR_EMPTY', message: `有 ${emptyCount} 个文件未识别到任何文字（结果为空），请核对图片清晰度与语言设置` }] } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1465,6 +1469,25 @@ function splitBlockRowsByGaps(rows) {
 }
 
 /**
+ * 表格识别写 xlsx 的单元格规则（与 table-merge 的写回规则一致）：
+ * 纯数字、无前导零、有效数字 ≤9 位 → number（分数/金额，便于求和）；
+ * 其余一律保持文本（numFmt '@'）：前导零学号（0301）、10 位及以上编号、11 位手机号、
+ * 18 位身份证、19 位银行卡号、带字母/连字符编号、千分位、带空格/单位等，避免转 number 丢精度。
+ */
+function tableXlsxCellOf(raw) {
+  const s = String(raw ?? '');
+  if (s === '') return { value: '', text: false };
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)) {
+    const digits = s.replace(/^-/, '').replace('.', '').replace(/^0+/, '');
+    if (digits.length <= 9) {
+      const n = Number(s);
+      if (Number.isFinite(n)) return { value: n, text: false };
+    }
+  }
+  return { value: s, text: true };
+}
+
+/**
  * R03 表格识别：图片 / PDF → Excel（.xlsx）。
  * opts: { outDir, languages, onProgress, dpi, enhance, pages, password }
  * 返回 { ok, items:[{input, output, ok, rows, columns, sheets, ...}], okCount, folder, output? }
@@ -1541,10 +1564,10 @@ export async function recognizeTable(file, opts = {}) {
         for (let c = 0; c < sh.matrix[r].length; c += 1) {
           const cell = ws.getCell(r + 1, c + 1);
           const v = String(sh.matrix[r][c] ?? '');
-          // 纯数字（含千分位/负号/小数）写成数值，便于后续计算；其他保持文本。
-          if (v !== '' && /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(v)) cell.value = Number(v.replace(/,/g, ''));
-          else if (v !== '' && /^-?\d+(\.\d+)?$/.test(v)) cell.value = Number(v);
-          else cell.value = v;
+          // 纯数字、无前导零、有效数字 ≤9 位写成数值；身份证/手机号/银行卡号/前导零学号/带字母编号/千分位保持文本。
+          const tv = tableXlsxCellOf(v);
+          cell.value = tv.value;
+          if (tv.text) cell.numFmt = '@';
           cell.alignment = { vertical: 'top', wrapText: true };
         }
       }

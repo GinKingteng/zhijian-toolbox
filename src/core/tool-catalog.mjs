@@ -195,7 +195,7 @@ export const TOOLS = [
       sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
       sel('layoutMode', '排版方式', 'Sheet arrangement', [['per-file', '每张照片各出一版（原行为）', 'One sheet per photo (original behaviour)'], ['group', '多张照片合排一版', 'Group photos on one sheet']], 'per-file'),
       num('perSheet', '每版张数（0=排满自动网格）', 'Photos per sheet (0 = auto grid)', 0, '张', 0, 50),
-      area('roster', '名单匹配（每行：匹配文本,工号,姓名；匹配到→按 工号_姓名 命名；未匹配的沿用原名并在结果里汇总）', 'Roster (one per line: match text, ID, name; matched photos are named ID_Name; unmatched keep their original names and are listed in the result)', '', '张伟,WH2026001,张伟', 'Zhang Wei,WH2026001,Zhang Wei'),
+      area('roster', '名单匹配（每行：匹配文本,工号,姓名；匹配文本需等于原文件名或去扩展名的文件名——不做模糊/包含匹配；未匹配的沿用原名并在结果里汇总）', 'Roster (one per line: match text, ID, name; the match text must equal the file name or its stem — no fuzzy/substring matching; unmatched photos keep their original names and are listed in the result)', '', '张伟,WH2026001,张伟', 'Zhang Wei,WH2026001,Zhang Wei'),
       sw('dedupe', '重复照片只保留第一张', 'Keep only the first of identical photos', false),
       sw('mirror', '自拍水平翻转', 'Mirror selfies horizontally', false),
       sw('autoOrient', '横拍照片自动转正（宽>高 时顺时针 90°）', 'Auto-rotate landscape photos (clockwise 90° when wider than tall)', false),
@@ -457,15 +457,15 @@ export const TOOLS = [
     ],
   }),
   C('table-convert', 'office', 'O07', '表格转换', 'Convert tables', 'tables', true, {
-    d: 'Excel（.xlsx）↔ CSV / TSV 互转；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。默认把 Excel 导出为 CSV；CSV/TSV 选 xlsx 则转成 Excel（不产生公式）。CSV 只保留纯数据，不保留颜色、合并单元格与公式；Excel 公式单元格取其计算结果（无缓存结果时留空并提示）。CSV 用「CSV 分隔符」选项、行尾 CRLF 并可按开关写 BOM；TSV 固定制表符、行尾 LF、不带 BOM。导出 CSV/TSV 时开启「公式注入防护」会给以 = + - @ 或制表符/回车开头的文本前加单引号（纯数字如 -5 除外）；写入 Excel 时不做改写。 CSV/TSV 转 Excel 时：像 95、88.5 这样的纯数字会写成数值（可求和/平均）；带前导零的 0301、超过 15 位的号码（身份证/电话）或「—」保持文本；可用「跳过前 N 行」去掉标题行，用「强制文本列」保护学号、身份证等列（填列名或从 1 起的列号，逗号分隔）。空工作簿/空文件会明确提示。',
-    ed: 'Convert Excel (.xlsx) ↔ CSV / TSV. Input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030); output is UTF-8. Default exports Excel to CSV; choose xlsx for CSV/TSV input (no formulas). In CSV/TSV → Excel, plain numbers like 95 or 88.5 become real numeric cells (summable); leading-zero IDs like 0301, numbers longer than 15 digits (ID/phone) and dashes like — stay text. Use "Skip first N rows" to drop title rows and "Force text columns" to protect student IDs etc. (column names or 1-based indexes, comma separated). CSV keeps plain data only (no styles, merged cells or formulas); Excel formulas use the cached result (empty with a warning when none). CSV uses the CSV separator option, CRLF line endings and an optional BOM; TSV always uses tabs, LF endings and no BOM. With formula-injection protection on, exported CSV/TSV text starting with = + - @ or tab/CR gets a leading apostrophe (plain numbers like -5 stay); cells written to Excel are never rewritten. Empty workbooks/files are reported clearly.',
+    d: 'Excel（.xlsx）↔ CSV / TSV 互转；输入编码自动识别（UTF-8 / UTF-16LE / GB18030），输出 UTF-8。默认把 Excel 导出为 CSV；CSV/TSV 选 xlsx 则转成 Excel（不产生公式）。CSV 只保留纯数据，不保留颜色、合并单元格与公式；Excel 公式单元格取其计算结果（无缓存结果时留空并提示）。CSV 用「CSV 分隔符」选项、行尾 CRLF 并可按开关写 BOM；TSV 固定制表符、行尾 LF、不带 BOM。导出 CSV/TSV 时开启「公式注入防护」会给以 = + - @ 或制表符/回车开头的文本前加单引号（纯数字如 -5 除外）；写入 Excel 时不做改写。 CSV/TSV 转 Excel 时：像 95、88.5 这样的纯数字、以及 ¥/￥ 前缀或带千分位逗号的金额（¥1,286,450.30、1,234.56）会写成数值（可求和/平均，不保留原格式）；带前导零的 0301、超过 15 位的号码（身份证/电话）或「—」保持文本；可用「跳过前 N 行」去掉标题行，用「强制文本列」保护学号、身份证等列（填列名或从 1 起的列号，逗号分隔）。空工作簿/空文件会明确提示。',
+    ed: 'Convert Excel (.xlsx) ↔ CSV / TSV. Input encoding is auto-detected (UTF-8 / UTF-16LE / GB18030); output is UTF-8. Default exports Excel to CSV; choose xlsx for CSV/TSV input (no formulas). In CSV/TSV → Excel, plain numbers like 95 or 88.5 and amounts with a ¥/￥ prefix or thousands separators (¥1,286,450.30, 1,234.56) become real numeric cells (summable; original formatting is not kept); leading-zero IDs like 0301, numbers longer than 15 digits (ID/phone) and dashes like — stay text. Use "Skip first N rows" to drop title rows and "Force text columns" to protect student IDs etc. (column names or 1-based indexes, comma separated). CSV keeps plain data only (no styles, merged cells or formulas); Excel formulas use the cached result (empty with a warning when none). CSV uses the CSV separator option, CRLF line endings and an optional BOM; TSV always uses tabs, LF endings and no BOM. With formula-injection protection on, exported CSV/TSV text starting with = + - @ or tab/CR gets a leading apostrophe (plain numbers like -5 stay); cells written to Excel are never rewritten. Empty workbooks/files are reported clearly.',
     options: [
       sel('to', '目标格式', 'Target format', [['csv', 'CSV（Excel → CSV）', 'CSV (Excel → CSV)'], ['tsv', 'TSV（制表符分隔）', 'TSV (tab separated)'], ['xlsx', 'Excel（.xlsx）', 'Excel (.xlsx)']], 'csv'),
       sel('sheet', '工作表（仅 Excel 转出时生效）', 'Worksheet (Excel → CSV/TSV only)', [['all', '全部工作表（每表一个文件）', 'All sheets (one file each)'], ['first', '只导出第一个工作表', 'First sheet only']], 'all'),
       sel('sep', 'CSV 分隔符', 'CSV separator', [['comma', '逗号 ,', 'Comma ,'], ['tab', '制表符', 'Tab'], ['semicolon', '分号 ;', 'Semicolon ;']], 'comma'),
       sw('bom', 'CSV 带 BOM（Excel 打开更友好）', 'Add BOM to CSV (friendlier in Excel)', true),
       sw('safe', '公式注入防护（导出 CSV/TSV 时）', 'Formula-injection protection (CSV/TSV export)', true),
-      num('skipRows', '跳过前 N 行（CSV/TSV→Excel）', 'Skip first N rows (CSV/TSV → Excel)', 0, '行', 0, 1000),
+      num('skipRows', '跳过前 N 行（CSV/TSV 与 xlsx 输入均生效）', 'Skip first N rows (CSV/TSV and xlsx input)', 0, '行', 0, 1000),
       txt('textColumns', '强制文本列（列名或 1 起列号，逗号分隔；CSV/TSV→Excel）', 'Force text columns (names or 1-based indexes, comma separated; CSV/TSV → Excel)', '', '例：学号,身份证,4', 'e.g. StudentID, 4'),
     ],
   }),
@@ -484,14 +484,15 @@ export const TOOLS = [
     ],
   }),
   C('table-merge', 'office', 'O10', '跨表合并/对账/脱敏', 'Merge, compare & mask tables', 'tables', true, {
-    d: '把多张 Excel/CSV 合在一起：纵向拼接（append）、按关键列带出另一张表的列（join）、按关键列对比两表生成对账差异清单（diff：输出 仅在主表 / 仅在附表 / 不一致 三个工作表）、按列脱敏（mask：手机号/姓名/地址/邮箱/身份证/全部）。保留 0301 前导零与长号码文本；不修改原文件。', ed: 'Combine Excel/CSV files: append rows; join columns from another table by a key; diff two tables by key into three sheets (only in main / only in other / mismatched); mask columns (phone/name/address/email/ID/all). Leading-zero IDs stay text; originals untouched.',
+    d: '把多张 Excel/CSV 合在一起：纵向拼接（append）、按关键列带出另一张表的列（join）、按关键列对比两表生成对账差异清单（diff：输出 仅在主表 / 仅在附表 / 不一致 三个工作表）、按列脱敏（mask：手机号/姓名/地址/邮箱/身份证/银行卡/全部）。保留 0301 前导零与长号码文本；append/join 会把 ≤9 位有效数字的金额（含 ¥ 与千分位）恢复为可求和的数值，diff 按数值等价（100=100.00、¥120.50=120.5）；合并单元格只取左上主格；xlsx 可用「跳过前 N 行」跳过标题行；不修改原文件。', ed: 'Combine Excel/CSV files: append rows; join columns from another table by a key; diff two tables by key into three sheets (only in main / only in other / mismatched) with numeric equivalence (100 = 100.00, ¥120.50 = 120.5) and duplicate keys paired in order (no rows dropped); mask columns (phone/name/address/email/ID/bank card/all). Leading-zero IDs and long numbers stay text; append/join restore amounts up to 9 significant digits (incl. ¥ and thousands separators) as numbers; merged cells keep only the top-left value; xlsx input can skip leading title rows; originals untouched.',
     options: [
       sel('action', '操作', 'Action', [['append', '纵向拼接（多表合一）', 'Append rows'], ['join', '按关键列合并（带出附表列）', 'Join by key'], ['diff', '按关键列对账（差异清单）', 'Diff by key'], ['mask', '按列脱敏', 'Mask columns']], 'append'),
       txt('keyColumn', '关键列（join/diff 必填，如 学号、运单号）', 'Key column (required for join/diff, e.g. StudentID, tracking no.)', '', '', ''),
       txt('valueColumns', '附加/比对列（join=附表要带入的列；diff=要比对的列；逗号分隔，留空=自动）', 'Value columns (join = columns from the other table; diff = columns to compare; comma separated, blank = auto)', '', '', ''),
       txt('maskColumns', '要脱敏的列（mask 必填，逗号分隔）', 'Columns to mask (required for mask, comma separated)', '', '', ''),
-      sel('maskMode', '脱敏方式（mask）', 'Mask mode (mask)', [['auto', '自动识别（手机号/姓名/地址/邮箱/身份证）', 'Auto-detect'], ['phone', '手机号', 'Phone'], ['name', '姓名', 'Name'], ['address', '地址', 'Address'], ['email', '邮箱', 'Email'], ['idcard', '身份证', 'ID number'], ['full', '全部 ***', 'All ***']], 'auto'),
+      sel('maskMode', '脱敏方式（mask）', 'Mask mode (mask)', [['auto', '自动识别（手机号/姓名/地址/邮箱/身份证/银行卡）', 'Auto-detect'], ['phone', '手机号', 'Phone'], ['name', '姓名', 'Name'], ['address', '地址', 'Address'], ['email', '邮箱', 'Email'], ['idcard', '身份证', 'ID number'], ['bankcard', '银行卡号', 'Bank card'], ['full', '全部 ***', 'All ***']], 'auto'),
       txt('outputName', '输出文件名（可留空）', 'Output name (optional)', '', '', ''),
+      num('skipRows', '跳过前 N 行（仅 xlsx 输入，配合多行表头）', 'Skip first N rows (xlsx input only; for multi-row headers)', 0, '行', 0, 1000),
     ],
   }),
   // ───────── OCR 4 ─────────
@@ -521,9 +522,9 @@ export const TOOLS = [
     options: [txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''), txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank for all)', '', '1-3,5', '1-3,5'), pw()],
   }),
   C('ocr-extract', 'ocr', 'R04', '字段抽取（订单/发票）', 'Extract fields (orders/invoices)', 'images-pdf', true, {
-    d: '从图片/扫描件 PDF 里识别文字并按规则抽取订单号、运单号、金额、发票号码、开票日期、销售方、购买方，汇总成 Excel（启发式，请核对；需要系统文字识别组件）。英文/中文标签均可识别，标签后无内容则留空。', ed: 'OCR images/scanned PDFs and extract order no., tracking no., amount, invoice no., date and seller/buyer into an Excel summary (heuristic — verify; uses the system OCR component). Chinese/English labels are recognized; missing values stay empty.',
+    d: '从图片/扫描件 PDF 里识别文字并按规则抽取订单号、运单号、金额、税额、价税合计、发票号码、开票日期、销售方、购买方，汇总成 Excel（启发式，请核对；需要系统文字识别组件）。「金额」优先取价税合计（含税），其次合计/金额/¥；中英文标签均可识别，抽不到留空并在结果里标注。', ed: 'OCR images/scanned PDFs and extract order no., tracking no., amount, tax, total-with-tax, invoice no., date and seller/buyer into an Excel summary (heuristic — verify; uses the system OCR component). "Amount" prefers the total including tax, then total/amount/currency amounts. Chinese/English labels are recognized; missing values stay empty and are flagged in the result.',
     options: [
-      txt('types', '抽取字段（逗号分隔：订单号,运单号,金额,发票号码,开票日期,销售方,购买方）', 'Fields (comma separated: 订单号,运单号,金额,发票号码,开票日期,销售方,购买方)', '订单号,运单号,金额', '', ''),
+      txt('types', '抽取字段（逗号分隔：订单号,运单号,金额,税额,价税合计,发票号码,开票日期,销售方,购买方）', 'Fields (comma separated: 订单号,运单号,金额,税额,价税合计,发票号码,开票日期,销售方,购买方)', '订单号,运单号,金额', '', ''),
       txt('languages', '语言（逗号分隔）', 'Languages', 'zh-Hans,en-US', '', ''),
       txt('pages', '页码范围（PDF，留空全部）', 'Pages (PDF, blank all)', '', '1-3,5', '1-3,5'),
       pw(),

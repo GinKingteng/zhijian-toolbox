@@ -25,6 +25,7 @@ import ExcelJS from 'exceljs';
 import { UserError } from './errors.mjs';
 import { assertFile, assertFiles, baseOf, ensureDir, extOf, isPdf, safeName, uniqueDir, uniquePath } from './files.mjs';
 import { listPdfFormFields, fillPdfForm } from './pdf-extra.mjs';
+import { decodeTextBuffer, detectInputDelimiter, parseDelimitedRows } from './table-tools.mjs';
 
 const DATA_EXTS = new Set(['.csv', '.xlsx']);
 const FILLABLE_TYPES = new Set(['text', 'checkbox', 'dropdown', 'radio', 'optionlist']);
@@ -82,32 +83,45 @@ async function readDataTable(dataFile) {
     throw new UserError('DATA_UNSUPPORTED', `批量填写的数据表只支持 .csv / .xlsx 文件：${path.basename(String(dataFile || ''))}`);
   }
   await assertFile(dataFile);
-  const wb = new ExcelJS.Workbook();
-  try {
-    if (ext === '.csv') {
-      // CSV 全部按字符串读入（避免身份证号/长数字被转成 number 丢精度，也避免全空格单元格被 Number(' ') 变成 0）。
-      await wb.csv.readFile(dataFile, {
-        map: (datum) => (datum === '' || /^\s*$/.test(String(datum)) ? '' : String(datum)),
-      });
-    } else {
-      await wb.xlsx.readFile(dataFile);
-    }
-  } catch (err) {
-    throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
-  }
-  const ws = wb.worksheets && wb.worksheets[0];
-  if (!ws) throw new UserError('DATA_EMPTY', '数据表里没有任何工作表');
-
   const rawRows = [];
   let maxCols = 0;
-  ws.eachRow((row, rowNumber) => {
-    const count = Math.max(Number(row.cellCount) || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
-    const values = [];
-    for (let c = 1; c <= count; c += 1) values.push(cellToText(row.getCell(c).value).trim());
-    if (!values.some((v) => v !== '')) return; // 全空行跳过
-    maxCols = Math.max(maxCols, values.length);
-    rawRows.push({ rowNumber, values });
-  });
+  if (ext === '.csv') {
+    // CSV：读 Buffer → 编码探测（BOM → 严格 UTF-8 → UTF-16LE/BE → GB18030）→ 共用分隔文本解析器。
+    // 解码出现 U+FFFD/无效字节直接报 DATA_ENCODING_UNSUPPORTED；引号未闭合报 CSV_UNTERMINATED_QUOTE。
+    // 绝不把乱码填进 PDF 字段或拼进文件名。
+    let buf;
+    try {
+      buf = await fsp.readFile(dataFile);
+    } catch (err) {
+      throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
+    }
+    const decoded = decodeTextBuffer(buf);
+    const delimiter = detectInputDelimiter(decoded.text, ext);
+    for (const record of parseDelimitedRows(decoded.text, delimiter)) {
+      // CSV 单元格全部按字符串处理（避免身份证号/长数字被转成 number 丢精度，也避免全空格被当成 0）。
+      const values = record.cells.map((v) => cellToText(v).trim());
+      if (!values.some((v) => v !== '')) continue; // 全空行跳过（rowNumber 仍为表内物理行号）
+      maxCols = Math.max(maxCols, values.length);
+      rawRows.push({ rowNumber: record.rowNumber, values });
+    }
+  } else {
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.readFile(dataFile);
+    } catch (err) {
+      throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
+    }
+    const ws = wb.worksheets && wb.worksheets[0];
+    if (!ws) throw new UserError('DATA_EMPTY', '数据表里没有任何工作表');
+    ws.eachRow((row, rowNumber) => {
+      const count = Math.max(Number(row.cellCount) || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
+      const values = [];
+      for (let c = 1; c <= count; c += 1) values.push(cellToText(row.getCell(c).value).trim());
+      if (!values.some((v) => v !== '')) return; // 全空行跳过
+      maxCols = Math.max(maxCols, values.length);
+      rawRows.push({ rowNumber, values });
+    });
+  }
   if (!rawRows.length) throw new UserError('DATA_EMPTY', '数据表是空的');
 
   const header = rawRows[0];

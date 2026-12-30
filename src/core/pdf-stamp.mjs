@@ -32,6 +32,7 @@ import fontkit from '@pdf-lib/fontkit';
 import ExcelJS from 'exceljs';
 import { UserError } from './errors.mjs';
 import { assertFiles, baseOf, ensureDir, extOf, isPdf, safeName, uniqueDir, uniquePath } from './files.mjs';
+import { decodeTextBuffer, detectInputDelimiter, parseDelimitedRows } from './table-tools.mjs';
 
 const require = createRequire(import.meta.url);
 // 注意：与 pdf-extra.mjs 一致必须用 CJS 构建的 @cantoo/pdf-lib（ESM 构建的 PNG 解码在 Electron/Node 下会报错）。
@@ -135,32 +136,45 @@ async function readDataTable(dataFile) {
     if (err instanceof UserError) throw err;
     throw new UserError('FILE_NOT_FOUND', `找不到文件：${dataFile}`);
   }
-  const wb = new ExcelJS.Workbook();
-  try {
-    if (ext === '.csv') {
-      // CSV 全部按字符串读入（避免身份证号/长数字被转成 number 丢精度，也避免全空格单元格被 Number(' ') 变成 0）。
-      await wb.csv.readFile(dataFile, {
-        map: (datum) => (datum === '' || /^\s*$/.test(String(datum)) ? '' : String(datum)),
-      });
-    } else {
-      await wb.xlsx.readFile(dataFile);
-    }
-  } catch (err) {
-    throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
-  }
-  const ws = wb.worksheets && wb.worksheets[0];
-  if (!ws) throw new UserError('DATA_EMPTY', '数据表里没有任何工作表');
-
   const rawRows = [];
   let maxCols = 0;
-  ws.eachRow((row, rowNumber) => {
-    const count = Math.max(Number(row.cellCount) || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
-    const values = [];
-    for (let c = 1; c <= count; c += 1) values.push(cellToText(row.getCell(c).value).trim());
-    if (!values.some((v) => v !== '')) return; // 全空行跳过
-    maxCols = Math.max(maxCols, values.length);
-    rawRows.push({ rowNumber, values });
-  });
+  if (ext === '.csv') {
+    // CSV：读 Buffer → 编码探测（BOM → 严格 UTF-8 → UTF-16LE/BE → GB18030）→ 共用分隔文本解析器。
+    // 解码出现 U+FFFD/无效字节直接报 DATA_ENCODING_UNSUPPORTED；引号未闭合报 CSV_UNTERMINATED_QUOTE。
+    // 绝不把乱码套打进 PDF 或拼进文件名。
+    let buf;
+    try {
+      buf = await fsp.readFile(dataFile);
+    } catch (err) {
+      throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
+    }
+    const decoded = decodeTextBuffer(buf);
+    const delimiter = detectInputDelimiter(decoded.text, ext);
+    for (const record of parseDelimitedRows(decoded.text, delimiter)) {
+      // CSV 单元格全部按字符串处理（避免身份证号/长数字被转成 number 丢精度，也避免全空格被当成 0）。
+      const values = record.cells.map((v) => cellToText(v).trim());
+      if (!values.some((v) => v !== '')) continue; // 全空行跳过（rowNumber 仍为表内物理行号）
+      maxCols = Math.max(maxCols, values.length);
+      rawRows.push({ rowNumber: record.rowNumber, values });
+    }
+  } else {
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.readFile(dataFile);
+    } catch (err) {
+      throw new UserError('DATA_FILE_INVALID', `无法读取数据表「${path.basename(dataFile)}」：${msgOf(err)}`);
+    }
+    const ws = wb.worksheets && wb.worksheets[0];
+    if (!ws) throw new UserError('DATA_EMPTY', '数据表里没有任何工作表');
+    ws.eachRow((row, rowNumber) => {
+      const count = Math.max(Number(row.cellCount) || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
+      const values = [];
+      for (let c = 1; c <= count; c += 1) values.push(cellToText(row.getCell(c).value).trim());
+      if (!values.some((v) => v !== '')) return; // 全空行跳过
+      maxCols = Math.max(maxCols, values.length);
+      rawRows.push({ rowNumber, values });
+    });
+  }
   if (!rawRows.length) throw new UserError('DATA_EMPTY', '数据表是空的');
 
   const header = rawRows[0];
@@ -364,6 +378,21 @@ async function loadPdfDoc(bytes, password, label) {
   }
   if (doc.getPageCount() === 0) throw new UserError('PDF_EMPTY', '这个 PDF 没有任何页面，无法处理');
   return doc;
+}
+
+/**
+ * 模板页带 /Rotate（非 0）时，坐标套打/网格按未旋转 MediaBox 计算会错位、文字横躺；
+ * 直接拒绝并提示用户先把页面旋转归零（不在旋转页上按未旋转坐标画错）。
+ */
+function assertNoRotatedPages(doc) {
+  const pages = doc.getPages();
+  for (let i = 0; i < pages.length; i += 1) {
+    const raw = pages[i].getRotation ? pages[i].getRotation().angle : 0;
+    const normalized = ((Number(raw) % 360) + 360) % 360;
+    if (normalized !== 0) {
+      throw new UserError('STAMP_ROTATED_PAGE', `模板第 ${i + 1} 页带旋转（${normalized}°），坐标套打/网格暂不支持旋转页；请先用「页面整理」把页面旋转归零或导出新模板后再试。`);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -704,6 +733,7 @@ export async function stampPdfBatch(templateFile, dataFile, opts) {
   await assertFiles([templateFile], isPdf, 'PDF 坐标套打的模板必须是 .pdf 文件');
   const templateBytes = await fsp.readFile(templateFile);
   const templateDoc = await loadPdfDoc(templateBytes, options.password, path.basename(templateFile));
+  assertNoRotatedPages(templateDoc); // 旋转页坐标不可靠：明确拒绝，不按未旋转坐标画错
   const pageCount = templateDoc.getPageCount();
 
   const parsed = parseLayout(options.layout, pageCount);
@@ -902,6 +932,7 @@ export async function stampGrid(templateFile, opts = {}) {
   ensureDir(outDir);
   const bytes = await fsp.readFile(templateFile);
   const doc = await loadPdfDoc(bytes, options.password, path.basename(templateFile));
+  assertNoRotatedPages(doc); // 网格同样拒绝旋转页（坐标标注与视觉方向不一致）
   const helv = await doc.embedFont(StandardFonts.Helvetica);
   const pageCount = doc.getPageCount();
   const FINE_COLOR = rgb(0.55, 0.72, 0.95);

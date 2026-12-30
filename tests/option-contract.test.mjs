@@ -54,7 +54,7 @@ test('2026-12-30 新增工具都在目录里且选项 key 符合契约', () => {
     'office-to-text': ['tabular'],
     'file-organize': ['layout', 'rules', 'dryRun'],
     'pdf-stamp-batch': ['action', 'layout', 'nameColumn', 'password'],
-    'table-merge': ['action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName'],
+    'table-merge': ['action', 'keyColumn', 'valueColumns', 'maskColumns', 'maskMode', 'outputName', 'skipRows'],
     'ocr-extract': ['types', 'languages', 'pages', 'password'],
   };
   for (const [id, keys] of Object.entries(expectNew)) {

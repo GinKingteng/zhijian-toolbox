@@ -394,11 +394,11 @@ test('B2 convertTables：CSV→XLSX 数字恢复（95/88.5 数值；0301/18 位�
   const ws = await readSheet(r.outputs[0]);
   const cell = (a) => ws.getCell(a);
 
-  // 文本保持：前导零 / 18 位长号码 / 破折号 / 单位 / 千分位 / 科学计数 / 带空格 / 公式
+  // 文本保持：前导零 / 18 位长号码 / 破折号 / 单位 / 科学计数 / 带空格 / 公式（千分位金额改为数值，口径与跨表 append/join 一致）
   const textExpect = [
-    ['B2', '0301'], ['E2', '110101199001011234'], ['F2', '—'], ['G2', '95分'], ['H2', '1,234'],
+    ['B2', '0301'], ['E2', '110101199001011234'], ['F2', '—'], ['G2', '95分'],
     ['I2', '1e3'], ['J2', ' 95'], ['K2', '00'], ['O2', '0.1234567890123456'], ['P2', '=1+1'],
-    ['E3', '110101199001011235'], ['F3', '正常'], ['G3', '90 分'], ['H3', '12,345.6'], ['I3', '2E5'],
+    ['E3', '110101199001011235'], ['F3', '正常'], ['G3', '90 分'], ['I3', '2E5'],
     ['M3', '1234567890123456'],
   ];
   for (const [addr, expected] of textExpect) {
@@ -410,8 +410,8 @@ test('B2 convertTables：CSV→XLSX 数字恢复（95/88.5 数值；0301/18 位�
 
   // 数值恢复：95、88.5、301、100、60.0→60、0.5、.5→0.5、-5、15 位长整数
   const numExpect = [
-    ['C2', 95], ['D2', 88.5], ['L2', 0.5], ['M2', 123456789012345], ['N2', 0.123456789012345],
-    ['B3', 301], ['C3', 100], ['D3', 60], ['L3', 0.5], ['N3', 123456789012345], ['P3', -5],
+    ['C2', 95], ['D2', 88.5], ['H2', 1234], ['L2', 0.5], ['M2', 123456789012345], ['N2', 0.123456789012345],
+    ['B3', 301], ['C3', 100], ['D3', 60], ['H3', 12345.6], ['L3', 0.5], ['N3', 123456789012345], ['P3', -5],
   ];
   for (const [addr, expected] of numExpect) {
     assert.equal(cell(addr).value, expected, `${addr} 应为数值 ${expected}`);
@@ -479,7 +479,7 @@ test('B2 convertTables：skipRows=2 跳过两行标题（表头/数据从第 3 �
   assert.equal(r3.items[0].rows, 3);
 });
 
-test('B2 convertTables 选项边界：skipRows 默认 0 且仅 CSV/TSV 生效；非法 skipRows 报 INVALID_SKIP_ROWS；跳完报 EMPTY_FILE；textColumns 找不到列只 warning', async () => {
+test('B2 convertTables 选项边界：skipRows 默认 0，CSV/TSV 与 xlsx 输入均生效；非法 skipRows 报 INVALID_SKIP_ROWS；跳完报 EMPTY_FILE；textColumns 找不到列只 warning', async () => {
   const csv = await writeCsv('skip-edge.csv', [['标题行'], ['姓名', '数学'], ['张三', '95']]);
 
   // 默认 skipRows=0：标题行仍在第 1 行
@@ -499,9 +499,9 @@ test('B2 convertTables 选项边界：skipRows 默认 0 且仅 CSV/TSV 生效；
   const rTsv = await convertTables([csv], { outDir: await newOut(), to: 'tsv', skipRows: 1 });
   assert.equal(await fsp.readFile(rTsv.outputs[0], 'utf8'), '姓名\t数学\n张三\t95\n');
 
-  // xlsx 输入忽略 skipRows（不报错、不跳行）
-  const xlsx = await writeXlsx('skip-ignore.xlsx', [['姓名', '数学'], ['张三', 95]]);
-  const rXlsx = await convertTables([xlsx], { outDir: await newOut(), to: 'csv', skipRows: 2, bom: false });
+  // xlsx 输入同样应用 skipRows（RE-13）：跳过工作表开头 1 行标题后再导出
+  const xlsx = await writeXlsx('skip-apply.xlsx', [['标题行'], ['姓名', '数学'], ['张三', 95]]);
+  const rXlsx = await convertTables([xlsx], { outDir: await newOut(), to: 'csv', skipRows: 1, bom: false });
   assert.equal(await fsp.readFile(rXlsx.outputs[0], 'utf8'), '姓名,数学\r\n张三,95\r\n');
 
   // 非法 skipRows

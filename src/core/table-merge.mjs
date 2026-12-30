@@ -4,7 +4,10 @@
 //   - mergeTables(files, opts) → { ok: true, action, output, outputs, totalRows, columns, files, inputs, warnings, notes, ... }
 //   - opts.outDir 必填；opts.onProgress({ current, total, file, stage })、opts.signal（取消 → CANCELLED）
 //   - 不覆盖输入文件、不覆盖已存在的输出：输出走 uniquePath（重名加 -2 / -3）
-//   - 输入只支持 .xlsx / .csv / .tsv，每份只读第一张工作表；全部按字符串读入（保留 0301、长号码）
+//   - 输入只支持 .xlsx / .csv / .tsv，每份只读第一张工作表（工作簿有多张工作表时 warnings 明确说明只读了第一张）；输入全部按字符串读入（保留 0301、长号码）；
+//     写回时纯数字或金额（¥/￥ 前缀、千分位逗号）恢复为数值（无前导零、≤9 位有效数字），前导零（0301）、长号码、手机号等保持文本
+//   - xlsx 合并单元格按 Excel 语义：只有合并区域左上角主单元格带值，其余被合并单元格读成空（不复制主值），并在 warnings 说明
+//   - skipRows（0–1000，默认 0）：仅对 xlsx 输入生效，跳过工作表开头 N 个物理行后再取表头/数据；CSV/TSV 输入保持旧行为（不跳行），skipRows>0 且有 CSV/TSV 输入时在 warnings 说明
 //   - 表头去首尾空格；空表头自动命名「列N」；同表内重复列名改名为 名称_2 / 名称_3 …（都写入 warnings）
 //   - 空行（整行所有单元格去空白后为空）不当作数据；首行非空行是表头
 //
@@ -15,18 +18,30 @@
 //         valueColumns（逗号分隔，空=附表除键外全部）追加到主表右侧，冲突列名加 _2 / _3；
 //         未匹配的主表行保留、附表列为空；输出 <首表基名>-合并.xlsx + <首表基名>-合并报告.txt
 //         （匹配/未匹配/重复键/缺列）。
-//   diff：前两份表按 keyColumn 对账；valueColumns（空=两表除键外同名全部）字符串 trim 比较（无数值容差）；
+//   diff：前两份表按 keyColumn 对账；valueColumns（空=两表除键外同名全部）；
+//         值比较：两边都能解析为有限数字时按 Number 是否相等比较（如 1000.00 与 1000.0、¥120.50 与 120.5 视为一致；兼容 ¥/￥ 前缀与千分位逗号；不做浮点容差），否则按 trim 后字符串比较；
+//         重复键不丢行：按 key 分组，组内按出现顺序逐行配对（第 i 行主表 ↔ 第 i 行附表）；配上的按列比较（不一致进「不一致」）；
+//         主表/附表多出来的行分别写入「仅在主表」/「仅在附表」（表头沿用该表原列，值照写）；
 //         输出 <首表基名>-对账差异.xlsx（sheets：仅在主表 / 仅在附表 / 不一致[key、列、主表值、附表值]）
-//         + <首表基名>-对账差异报告.txt（各 sheet 行数、被比对列、重复键、一致键数等）。
-//   mask：对每份输入表输出 <原名>-脱敏.xlsx（原文件不动）；maskColumns（必填）找不到的列 warning 并跳过；
+//         + <首表基名>-对账差异报告.txt（各 sheet 行数、被比对列、重复键处理规则、一致/配对计数等）。
+//   mask：对每份输入表输出 <原名>-脱敏.xlsx（原文件不动）；maskColumns（必填）去首尾空格精确匹配表头；
+//         仅大小写不同且唯一的列名自动匹配并 warning；
+//         一张表里请求的列一个都命不中（找不到 / 数据表 0 数据行 / 命中的都是空表头列）→ 该表不输出
+//         -脱敏.xlsx，文件项 ok:false + code MASK_COLUMNS_NOT_FOUND；全部表都如此 → 先写报告再抛该错误；
+//         部分列找不到仍允许输出，但 warnings / 报告会显式写明「未脱敏的列被跳过」，并在顶层与文件项
+//         返回 missingColumns / unmaskedColumns（缺失列的原数据仍在输出中，未脱敏）；
 //         maskMode=auto 逐格识别：11 位手机号→前 3 后 4；18 位身份证→前 6 后 4；邮箱→首字符+***@域名；
 //         列名含 姓名/名字/name→首字+*；列名含 地址/住址/address→前 6 个字符+***；其他/无法识别→***；
+//         maskMode=bankcard 强制（仅 13–19 位数字，去空格/连字符后判断，前 4 后 4；其余 ***）；
+//         auto 银行卡识别：列名含 卡号/银行/账号/account/card 且值 13–19 位数字（可含空格/连字符）→ 前4后4；
+//         无列名关键词但值 16–19 位纯数字 → 前4后4（10–15 位编号不命中）；
 //         非 auto 模式按指定规则强制（不符合规则形状的值一律 ***，不泄露）；空单元格保持空；
 //         另写 脱敏报告.txt 说明每列用了什么规则。
 //   outputName：append/join/diff 的输出文件名（可带 .xlsx，自动补）；mask 固定逐份 <原名>-脱敏.xlsx，不使用它。
 //
 // 错误码：KEY_COLUMN_REQUIRED / KEY_COLUMN_NOT_FOUND / NEED_TWO_TABLES / NO_MASK_COLUMNS /
-//         INVALID_ACTION / INVALID_MASK_MODE；其余复用 NO_FILES、OUT_DIR_REQUIRED、OUT_DIR_ERROR、
+//         MASK_COLUMNS_NOT_FOUND / CSV_UNTERMINATED_QUOTE / DATA_ENCODING_UNSUPPORTED /
+//         INVALID_ACTION / INVALID_MASK_MODE / INVALID_SKIP_ROWS；其余复用 NO_FILES、OUT_DIR_REQUIRED、OUT_DIR_ERROR、
 //         FILE_NOT_FOUND、NOT_A_FILE、UNSUPPORTED_FILE、FILE_TOO_LARGE、EMPTY_FILE、EMPTY_WORKBOOK、
 //         TABLE_READ_FAILED、TABLE_WRITE_FAILED、FILE_ACCESS、CANCELLED、NAME_CONFLICT。
 import fsp from 'node:fs/promises';
@@ -35,12 +50,14 @@ import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { UserError } from './errors.mjs';
 import { assertFile, baseOf, ensureDir, extOf, safeName, uniquePath } from './files.mjs';
+// 编码探测 / 分隔符探测 / CSV 解析统一来自 table-tools 的导出（与 pdf-forms-batch、pdf-stamp、image-extras 共用）。
+import { decodeTextBuffer, detectInputDelimiter, parseDelimited } from './table-tools.mjs';
 
 export const MAX_TABLE_MERGE_FILE_BYTES = 50 * 1024 * 1024;
 
 const TABLE_EXTS = new Set(['.xlsx', '.csv', '.tsv']);
 const ACTIONS = ['append', 'join', 'diff', 'mask'];
-const MASK_MODES = ['auto', 'phone', 'name', 'address', 'email', 'idcard', 'full'];
+const MASK_MODES = ['auto', 'phone', 'name', 'address', 'email', 'idcard', 'bankcard', 'full'];
 const MAX_LISTED_KEYS = 200;
 
 // ---------------------------------------------------------------------------
@@ -103,134 +120,6 @@ function checkCancelled(opts) {
     }
   }
   if (cancelled) throw new UserError('CANCELLED', '已取消');
-}
-
-/** 文本编码探测（与 table-tools / file-tools 各自一份实现，规则一致）。 */
-function decodeTextBuffer(buf) {
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8', bom: 'utf-8' };
-  }
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le', bom: 'utf-16le' };
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be', bom: 'utf-16be' };
-  }
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8', bom: null };
-  } catch {
-    /* 继续探测 */
-  }
-  const sample = Math.min(buf.length, 4096);
-  if (buf.length % 2 === 0 && sample >= 8) {
-    let zeroEven = 0;
-    let zeroOdd = 0;
-    for (let i = 0; i < sample; i += 1) {
-      if (buf[i] === 0) {
-        if (i % 2 === 0) zeroEven += 1;
-        else zeroOdd += 1;
-      }
-    }
-    if (zeroOdd > sample * 0.1 && zeroEven < sample * 0.05) {
-      return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le', bom: null };
-    }
-  }
-  try {
-    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030', bom: null };
-  } catch {
-    /* 最后兜底 */
-  }
-  return { text: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030', bom: null };
-}
-
-/** 探测输入分隔符：.tsv 固定制表符；.csv 看第一个非空行（去掉引号内内容）中 , ; \t 出现次数，取最大，全 0 用逗号。 */
-function detectInputDelimiter(text, ext) {
-  if (ext === '.tsv') return '\t';
-  let inQuotes = false;
-  let line = '';
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '"') inQuotes = !inQuotes;
-    if (!inQuotes && (ch === '\r' || ch === '\n')) {
-      if (line.trim() !== '') break;
-      line = '';
-      continue;
-    }
-    if (!inQuotes) line += ch;
-  }
-  let comma = 0;
-  let semi = 0;
-  let tab = 0;
-  for (const ch of line) {
-    if (ch === ',') comma += 1;
-    else if (ch === ';') semi += 1;
-    else if (ch === '\t') tab += 1;
-  }
-  const best = Math.max(comma, semi, tab);
-  if (best === 0) return ',';
-  if (tab === best && tab > comma && tab > semi) return '\t';
-  if (semi === best && semi > comma) return ';';
-  return ',';
-}
-
-/**
- * CSV/TSV 状态机解析：
- *   - 字段开头的双引号进入引号模式；引号内 "" 转义为一个双引号；引号内允许分隔符与换行
- *   - 换行支持 CRLF / LF / CR；末尾空行（全部字段为空）裁掉
- *   - 返回 string[][]（每行长度不强制一致）
- */
-function parseDelimited(text, delimiter) {
-  const rows = [];
-  let row = [];
-  let field = '';
-  let inQuotes = false;
-  let i = 0;
-  const pushRow = () => {
-    row.push(field);
-    field = '';
-    rows.push(row);
-    row = [];
-  };
-  while (i < text.length) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        inQuotes = false;
-        i += 1;
-        continue;
-      }
-      field += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '"' && field === '') {
-      inQuotes = true;
-      i += 1;
-      continue;
-    }
-    if (ch === delimiter) {
-      row.push(field);
-      field = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && text[i + 1] === '\n') i += 1;
-      pushRow();
-      i += 1;
-      continue;
-    }
-    field += ch;
-    i += 1;
-  }
-  if (field !== '' || row.length > 0) pushRow();
-  while (rows.length > 0 && rows[rows.length - 1].every((c) => c === '')) rows.pop();
-  return rows;
 }
 
 function pad2(n) {
@@ -309,17 +198,35 @@ function outputStemOf(opts) {
   return safeName(stripped, 'output');
 }
 
+/** skipRows 选项：0–1000 的整数（接受数字或纯数字字符串），默认 0；非法抛 INVALID_SKIP_ROWS（与 table-tools 同一规则）。 */
+function parseSkipRows(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  const label = '跳过行数 skipRows 必须是 0–1000 的整数';
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 0 && value <= 1000) return value;
+    throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  }
+  const s = String(value).trim();
+  if (s === '') return 0;
+  if (!/^\d+$/.test(s)) throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 0 || n > 1000) throw new UserError('INVALID_SKIP_ROWS', `${label}：${value}`);
+  return n;
+}
+
 // ---------------------------------------------------------------------------
 // 读取：每份输入表只读第一张表，全部转成字符串；表头规范化
 // ---------------------------------------------------------------------------
 
-function normalizeHeaders(cells, width, name, warnings) {
+/** 表头规范化：trim、空表头自动命名「列N」（索引记入 autoNamed）、同表重复列名改名。 */
+function normalizeHeaders(cells, width, name, warnings, autoNamed) {
   const out = [];
   const used = new Set();
   for (let i = 0; i < width; i += 1) {
     let h = String(cells[i] === undefined || cells[i] === null ? '' : cells[i]).trim();
     if (!h) {
       h = `列${i + 1}`;
+      if (autoNamed) autoNamed.add(i);
       warnings.push(`${name}：表头第 ${i + 1} 列为空，已命名为「${h}」`);
     }
     let unique = h;
@@ -335,7 +242,7 @@ function normalizeHeaders(cells, width, name, warnings) {
   return out;
 }
 
-async function readTable(file, opts, warnings) {
+async function readTable(file, opts, warnings, skipRows = 0) {
   const name = path.basename(file);
   const ext = extOf(file);
   const st = await assertFile(file);
@@ -347,6 +254,7 @@ async function readTable(file, opts, warnings) {
   let rawRows = [];
   let sheetName = '';
   let encoding = null;
+  const autoNamedHeaderCols = new Set();
 
   if (ext === '.xlsx') {
     const wb = new ExcelJS.Workbook();
@@ -359,15 +267,29 @@ async function readTable(file, opts, warnings) {
     if (sheets.length === 0) throw new UserError('EMPTY_WORKBOOK', `这个工作簿里没有工作表：${name}`);
     // 只读第一张工作表
     const ws = sheets[0];
+    if (sheets.length > 1) {
+      warnings.push(`${name} 有多张工作表，只读取了第一张「${ws.name || 'Sheet1'}」`);
+    }
     sheetName = ws.name || '';
     const colCount = Math.max(1, Number(ws.columnCount) || 0);
     const rowCount = Number(ws.rowCount) || 0;
     const stats = { noResultFormulas: 0 };
-    for (let r = 1; r <= rowCount; r += 1) {
+    let mergedCells = 0;
+    // skipRows：仅 xlsx 输入生效，跳过工作表开头 N 个物理行（空行也计入）后再取表头/数据。
+    for (let r = 1 + skipRows; r <= rowCount; r += 1) {
       if ((r & 511) === 1) checkCancelled(opts);
       const row = ws.getRow(r);
       const vals = [];
-      for (let c = 1; c <= colCount; c += 1) vals.push(cellValueToText(row.getCell(c).value, stats));
+      for (let c = 1; c <= colCount; c += 1) {
+        const cell = row.getCell(c);
+        // 合并单元格：只有左上角主单元格带值；被合并的从属单元格读成空（exceljs 对从属格返回主值）。
+        if (cell.isMerged && cell.master && cell.master !== cell) {
+          mergedCells += 1;
+          vals.push('');
+        } else {
+          vals.push(cellValueToText(cell.value, stats));
+        }
+      }
       if (vals.every((v) => String(v).trim() === '')) continue;
       rawRows.push(vals);
     }
@@ -375,7 +297,14 @@ async function readTable(file, opts, warnings) {
     if (stats.noResultFormulas > 0) {
       warnings.push(`${name} 有 ${stats.noResultFormulas} 个公式单元格没有缓存结果，已留空（请在 Excel 中重算后另存再处理）`);
     }
+    if (mergedCells > 0) {
+      warnings.push(`${name} 检测到合并单元格：已按 Excel 语义只在左上角主单元格保留值，${mergedCells} 个被合并单元格读成空（不复制主值）`);
+    }
   } else {
+    // CSV/TSV 保持旧行为：skipRows 不生效（仅 xlsx 输入支持）；传入时明确提示，不静默忽略。
+    if (skipRows > 0) {
+      warnings.push(`${name}：skipRows 仅对 xlsx 输入生效，CSV/TSV 输入保持旧行为（未跳过前 ${skipRows} 行）`);
+    }
     let buf;
     try {
       buf = await fsp.readFile(file);
@@ -401,36 +330,58 @@ async function readTable(file, opts, warnings) {
   const padded = rawRows.map((r) => (
     r.length < width ? [...r, ...Array(width - r.length).fill('')] : r.slice(0, width)
   ));
-  const headers = normalizeHeaders(padded[0], width, name, warnings);
+  const headers = normalizeHeaders(padded[0], width, name, warnings, autoNamedHeaderCols);
   const rows = padded.slice(1).map((r) => r.map((v) => String(v)));
-  return { input: file, name, ext, encoding, sheetName, headers, rows };
+  // 合并分组表头（两行表头）：第一行有被合并的空格（自动命名为 列N），下一行又全是文字 → 疑似第二行表头，明确提示。
+  if (autoNamedHeaderCols.size > 0 && rows.length > 0) {
+    const first = rows[0].map((v) => String(v).trim());
+    const nonEmpty = first.filter((v) => v !== '');
+    const looksHeader = nonEmpty.length >= Math.max(2, Math.ceil(width / 2))
+      && nonEmpty.every((v) => !/^[+-]?[\d,.]+$/.test(v));
+    if (looksHeader) {
+      warnings.push(`${name}：表头有空列（合并表头常见），下一行疑似第二行表头、目前按数据行读入；请先把两行表头合并为一行（或核对列名与首行数据）再处理`);
+    }
+  }
+  return { input: file, name, ext, encoding, sheetName, headers, rows, autoNamedHeaderCols };
 }
 
-async function loadTables(fileList, opts, warnings) {
+async function loadTables(fileList, opts, warnings, skipRows = 0) {
   const report = makeProgress(opts);
   const tables = [];
   for (let i = 0; i < fileList.length; i += 1) {
     checkCancelled(opts);
     const input = fileList[i];
     report({ current: i + 1, total: fileList.length, file: input, stage: 'table-merge' });
-    tables.push(await readTable(input, opts, warnings));
+    tables.push(await readTable(input, opts, warnings, skipRows));
   }
   return tables;
 }
 
 // ---------------------------------------------------------------------------
-// 写出：不写公式；数字恢复为数值（95、88.5 可求和/平均），保护前导零与长号码为文本
+// 写出：不写公式；数字恢复为数值（95、88.5 可求和/平均），保护前导零、长号码与手机号为文本
 // ---------------------------------------------------------------------------
 
 const NUMERIC_TEXT_RE = /^-?(0|[1-9]\d*)(\.\d+)?$/;
-/** 纯数字且有效数字 ≤15 位 → number；前导零（0301）、>15 位号码、—、带单位等保持文本。 */
+const GROUPED_NUMBER_RE = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+/** 金额文本归一化：去 ¥/￥ 前缀（其后可带空格）与千分位逗号（仅合法分组）；不是金额格式时原样返回。 */
+function numericCandidateOf(raw) {
+  let t = raw.replace(/^([+-]?)\s*[¥￥]\s*/, '$1');
+  if (GROUPED_NUMBER_RE.test(t)) t = t.replace(/,/g, '');
+  return t;
+}
+/**
+ * 纯数字 / 金额（¥/￥ 前缀、千分位逗号）且有效数字 ≤9 位 → number（可直接求和，原样格式不保留）；
+ * 前导零（0301）、10 位及以上编号、11 位手机号、长号码、—、带单位等保持文本（原样返回）。
+ */
 function cellValueOf(raw) {
   if (raw === undefined || raw === null) return '';
   const s = String(raw);
-  if (s && NUMERIC_TEXT_RE.test(s)) {
-    const digits = s.replace(/^-/, '').replace('.', '').replace(/^0+/, '');
-    if (digits.length <= 10) {
-      const n = Number(s);
+  if (!s) return s;
+  const t = numericCandidateOf(s);
+  if (NUMERIC_TEXT_RE.test(t)) {
+    const digits = t.replace(/^-/, '').replace('.', '').replace(/^0+/, '');
+    if (digits.length <= 9) {
+      const n = Number(t);
       if (Number.isFinite(n)) return n;
     }
   }
@@ -496,13 +447,91 @@ function buildKeyMap(table, keyIdx) {
   return { map, dupCount, dupRows };
 }
 
+/** 按 key 分组（保留每个键的出现顺序与组内行顺序；重复键不再只留首行）。返回 { groups: Map<key, row[]>, dupCount, dupRows }。 */
+function groupRowsByKey(table, keyIdx) {
+  const groups = new Map();
+  const dupCount = new Map();
+  let dupRows = 0;
+  for (let ri = 0; ri < table.rows.length; ri += 1) {
+    const key = String(table.rows[ri][keyIdx] === undefined ? '' : table.rows[ri][keyIdx]).trim();
+    if (groups.has(key)) {
+      dupRows += 1;
+      dupCount.set(key, (dupCount.get(key) || 1) + 1);
+      groups.get(key).push(table.rows[ri]);
+    } else {
+      groups.set(key, [table.rows[ri]]);
+    }
+  }
+  return { groups, dupCount, dupRows };
+}
+
+/**
+ * 严格解析有限数字：去首尾空格、¥/￥ 前缀（后可带空格）与千分位逗号后为合法数字则返回 Number；
+ * 空串、非法千分位（如 1,2）、带单位等一律返回 null（绝不让空串变成 0）。
+ */
+function finiteNumberOf(s) {
+  let t = String(s === undefined || s === null ? '' : s).trim();
+  if (t === '') return null;
+  t = t.replace(/^([+-]?)\s*[¥￥]\s*/, '$1');
+  if (t === '') return null;
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(t)) t = t.replace(/,/g, '');
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 是否像带前导零的编号（如 0301、0101、007）：这类值必须按字符串比较，不能把 0301 与 301 当成同一个数。 */
+function isLeadingZeroCode(trimmed) {
+  let t = String(trimmed || '').trim();
+  if (t === '') return false;
+  t = t.replace(/^([+-]?)\s*[¥￥]\s*/, '$1');
+  if (/^[+-]?0\d/.test(t)) return true;
+  if (/^[+-]?\d{1,3}(?:,\d{3})+/.test(t)) t = t.replace(/,/g, '');
+  return /^[+-]?0\d/.test(t);
+}
+
+/** diff 的值等价：两边都能解析为有限数字且 Number 相等 → 一致（1000.00 == 1000.0、¥120.50 == 120.5、￥1,234.56 == 1,234.56）；带前导零的编号（0301 vs 301）按字符串比较；否则按 trim 后字符串比较。 */
+function valuesEquivalent(a, b) {
+  const ta = String(a === undefined || a === null ? '' : a).trim();
+  const tb = String(b === undefined || b === null ? '' : b).trim();
+  if (isLeadingZeroCode(ta) || isLeadingZeroCode(tb)) return ta === tb;
+  const na = finiteNumberOf(ta);
+  const nb = finiteNumberOf(tb);
+  if (na !== null && nb !== null) return na === nb;
+  return ta === tb;
+}
+
 // ---------------------------------------------------------------------------
 // append
 // ---------------------------------------------------------------------------
 
+/**
+ * 列名仅大小写不同（如 Name / name）时给出警告：不自动合并（保持各自列），提示用户统一列名。
+ * 表头已在 normalizeHeaders 里 trim 过，首尾空白不同的同名列已合为同一列，不会触发这里。
+ */
+function warnCaseVariantColumns(tables, warnings) {
+  const byLower = new Map();
+  for (const t of tables) {
+    for (const h of t.headers) {
+      const key = String(h).toLowerCase();
+      if (!byLower.has(key)) byLower.set(key, new Set());
+      byLower.get(key).add(String(h));
+    }
+  }
+  const groups = [];
+  for (const names of byLower.values()) {
+    if (names.size > 1) groups.push([...names]);
+  }
+  if (groups.length) {
+    const shown = groups.map((g) => g.map((n) => `「${n}」`).join(' / ')).join('；');
+    warnings.push(`列名仅大小写不同：${shown}；未自动合并（按各自列分别写入），请统一列名后再处理`);
+  }
+}
+
 async function doAppend(tables, opts, ctx) {
   const { outDir, blocked, warnings, notes } = ctx;
   const first = tables[0];
+  warnCaseVariantColumns(tables, warnings);
   const headers = [...first.headers];
   const used = new Set(headers);
   for (const t of tables.slice(1)) {
@@ -537,7 +566,7 @@ async function doAppend(tables, opts, ctx) {
   blocked.add(path.resolve(outPath));
 
   notes.push(`已把 ${tables.length} 张表纵向拼接：按列名对齐，列顺序为首表列顺序 + 后续表新出现的列；空单元格留空。`);
-  notes.push(`输出 ${rows.length} 行 × ${headers.length} 列；全部按字符串写入（保留 0301、长号码等文本），不写公式。`);
+  notes.push(`输出 ${rows.length} 行 × ${headers.length} 列；数字恢复为数值（无前导零、非科学计数、≤9 位有效数字，可直接求和；带 ¥/￥ 前缀或千分位逗号的金额按数值恢复、不保留原格式），前导零（如 0301）、长号码、手机号、带字母/单位的文本保持文本（numFmt @）；不写公式。`);
   return {
     ok: true,
     action: 'append',
@@ -565,6 +594,7 @@ async function doJoin(tables, opts, ctx) {
   for (const t of attached) {
     if (t.headers.indexOf(keyColumn) < 0) throw new UserError('KEY_COLUMN_NOT_FOUND', `附表「${t.name}」里找不到关键列「${keyColumn}」`);
   }
+  warnCaseVariantColumns(tables, warnings);
 
   const requested = parseList(opts.valueColumns);
   const outHeaders = [...main.headers];
@@ -681,7 +711,7 @@ async function doJoin(tables, opts, ctx) {
   lines.push('');
   lines.push('说明：');
   lines.push('- 主表每一行都保留；未匹配到附表的行，附表带来的列为空。');
-  lines.push('- 键按字符串 trim 后匹配；值按读入的字符串写入（保留 0301、长号码等文本）。');
+  lines.push('- 键按字符串 trim 后匹配；值中的纯数字或金额（带 ¥/￥ 前缀或千分位逗号，不保留原格式）恢复为数值（无前导零、非科学计数、≤9 位有效数字），前导零（如 0301）、长号码、手机号等保持文本。');
   lines.push('- 附表中同一个键出现多次时只取第一行，其余行忽略（见上方「重复键」）。');
   if (warnings.length) {
     lines.push('');
@@ -692,7 +722,7 @@ async function doJoin(tables, opts, ctx) {
   await fsp.writeFile(reportPath, lines.join('\n') + '\n', 'utf8');
   blocked.add(path.resolve(reportPath));
 
-  notes.push(`按关键列「${keyColumn}」合并：匹配 ${matched} 行、未匹配 ${unmatched} 行；输出 ${outRows.length} 行 × ${outHeaders.length} 列，全部按字符串写入。`);
+  notes.push(`按关键列「${keyColumn}」合并：匹配 ${matched} 行、未匹配 ${unmatched} 行；输出 ${outRows.length} 行 × ${outHeaders.length} 列；数字恢复为数值（无前导零、非科学计数、≤9 位有效数字；带 ¥/￥ 前缀或千分位逗号的金额按数值恢复），前导零、长号码、手机号等保持文本；不写公式。`);
   return {
     ok: true,
     action: 'join',
@@ -738,13 +768,13 @@ async function doDiff(tables, opts, ctx) {
   const otherKeyIdx = other.headers.indexOf(keyColumn);
   if (otherKeyIdx < 0) throw new UserError('KEY_COLUMN_NOT_FOUND', `附表「${other.name}」里找不到关键列「${keyColumn}」`);
 
-  const mainMapInfo = buildKeyMap(main, mainKeyIdx);
-  const otherMapInfo = buildKeyMap(other, otherKeyIdx);
-  if (mainMapInfo.dupRows > 0) {
-    warnings.push(`主表「${main.name}」有 ${mainMapInfo.dupRows} 行重复键（取每个键的首行）：${formatDupKeys(mainMapInfo.dupCount)}`);
+  const mainInfo = groupRowsByKey(main, mainKeyIdx);
+  const otherInfo = groupRowsByKey(other, otherKeyIdx);
+  if (mainInfo.dupRows > 0) {
+    warnings.push(`主表「${main.name}」有 ${mainInfo.dupRows} 行重复键（同键按出现顺序配对，配不上的多余行进「仅在主表/仅在附表」，不丢行）：${formatDupKeys(mainInfo.dupCount)}`);
   }
-  if (otherMapInfo.dupRows > 0) {
-    warnings.push(`附表「${other.name}」有 ${otherMapInfo.dupRows} 行重复键（取每个键的首行）：${formatDupKeys(otherMapInfo.dupCount)}`);
+  if (otherInfo.dupRows > 0) {
+    warnings.push(`附表「${other.name}」有 ${otherInfo.dupRows} 行重复键（同键按出现顺序配对，配不上的多余行进「仅在主表/仅在附表」，不丢行）：${formatDupKeys(otherInfo.dupCount)}`);
   }
 
   const requested = parseList(opts.valueColumns);
@@ -780,32 +810,47 @@ async function doDiff(tables, opts, ctx) {
 
   const onlyMainRows = [];
   const onlyOtherRows = [];
-  for (const [key, row] of mainMapInfo.map) {
-    if (!otherMapInfo.map.has(key)) onlyMainRows.push(row);
-  }
-  for (const [key, row] of otherMapInfo.map) {
-    if (!mainMapInfo.map.has(key)) onlyOtherRows.push(row);
-  }
   const mismatchRows = [];
   const mismatchKeys = new Set();
   let same = 0;
+  let paired = 0;
   let i = 0;
-  for (const [key, mainRow] of mainMapInfo.map) {
+  // 第一遍（按主表键出现顺序）：同键组内第 i 行 ↔ 第 i 行配对；主表多余行进「仅在主表」。
+  for (const [key, mainRows] of mainInfo.groups) {
     i += 1;
     if ((i & 511) === 0) checkCancelled(opts);
-    const otherRow = otherMapInfo.map.get(key);
-    if (!otherRow) continue;
-    let bad = false;
-    for (const c of compared) {
-      const mv = String(mainRow[c.a] === undefined || mainRow[c.a] === null ? '' : mainRow[c.a]).trim();
-      const ov = String(otherRow[c.b] === undefined || otherRow[c.b] === null ? '' : otherRow[c.b]).trim();
-      if (mv !== ov) {
-        mismatchRows.push([key, c.col, mv, ov]);
-        bad = true;
+    const otherRows = otherInfo.groups.get(key) || [];
+    const n = Math.min(mainRows.length, otherRows.length);
+    for (let k = 0; k < n; k += 1) {
+      paired += 1;
+      let bad = false;
+      for (const c of compared) {
+        const mv = String(mainRows[k][c.a] === undefined || mainRows[k][c.a] === null ? '' : mainRows[k][c.a]).trim();
+        const ov = String(otherRows[k][c.b] === undefined || otherRows[k][c.b] === null ? '' : otherRows[k][c.b]).trim();
+        if (!valuesEquivalent(mv, ov)) {
+          mismatchRows.push([key, c.col, mv, ov]);
+          bad = true;
+        }
       }
+      if (bad) mismatchKeys.add(key);
+      else same += 1;
     }
-    if (bad) mismatchKeys.add(key);
-    else same += 1;
+    for (let k = n; k < mainRows.length; k += 1) onlyMainRows.push(mainRows[k]);
+  }
+  // 第二遍（按附表键出现顺序）：附表在配对上多出来的行（含附表独有键的全部行）进「仅在附表」。
+  for (const [key, otherRows] of otherInfo.groups) {
+    const mainCount = mainInfo.groups.has(key) ? mainInfo.groups.get(key).length : 0;
+    for (let k = mainCount; k < otherRows.length; k += 1) onlyOtherRows.push(otherRows[k]);
+  }
+  let common = 0;
+  let onlyMainKeys = 0;
+  let onlyOtherKeys = 0;
+  for (const key of mainInfo.groups.keys()) {
+    if (otherInfo.groups.has(key)) common += 1;
+    else onlyMainKeys += 1;
+  }
+  for (const key of otherInfo.groups.keys()) {
+    if (!mainInfo.groups.has(key)) onlyOtherKeys += 1;
   }
 
   const stem = outputStemOf(opts);
@@ -820,8 +865,7 @@ async function doDiff(tables, opts, ctx) {
   await saveWorkbook(wb, outPath, main.name);
   blocked.add(path.resolve(outPath));
 
-  const union = mainMapInfo.map.size + onlyOtherRows.length;
-  const common = same + mismatchKeys.size;
+  const union = mainInfo.groups.size + onlyOtherKeys;
 
   const lines = [];
   lines.push('指间轻转 · 对账差异报告');
@@ -838,18 +882,19 @@ async function doDiff(tables, opts, ctx) {
   lines.push(`  仅在附表：${onlyOtherRows.length}`);
   lines.push(`  不一致：${mismatchRows.length}`);
   lines.push('');
-  lines.push(`汇总：主表 ${mainMapInfo.map.size} 个键（${main.rows.length} 行）、附表 ${otherMapInfo.map.size} 个键（${other.rows.length} 行）；`);
-  lines.push(`  仅在主表 ${onlyMainRows.length} 个、仅在附表 ${onlyOtherRows.length} 个、不一致 ${mismatchKeys.size} 个键（${mismatchRows.length} 个单元格）、一致 ${same} 个键。`);
-  lines.push(`  合计比较 ${union} 个键；一致的键不在差异表中列出。`);
+  lines.push(`汇总：主表 ${main.rows.length} 行（${mainInfo.groups.size} 个键）、附表 ${other.rows.length} 行（${otherInfo.groups.size} 个键）；`);
+  lines.push(`  键并集 ${union} 个、共同键 ${common} 个；配对 ${paired} 行（一致 ${same} 行、不一致 ${mismatchRows.length} 个单元格 / ${mismatchKeys.size} 个键）；`);
+  lines.push(`  仅在主表 ${onlyMainRows.length} 行、仅在附表 ${onlyOtherRows.length} 行。`);
+  lines.push('  一致的行不在差异表中列出。');
   lines.push('');
-  lines.push('重复键（同一个键取首个，其余行忽略）：');
-  lines.push(`  主表：${mainMapInfo.dupRows} 行${mainMapInfo.dupRows ? ` —— ${formatDupKeys(mainMapInfo.dupCount)}` : ''}`);
-  lines.push(`  附表：${otherMapInfo.dupRows} 行${otherMapInfo.dupRows ? ` —— ${formatDupKeys(otherMapInfo.dupCount)}` : ''}`);
+  lines.push('重复键处理规则：同键按出现顺序配对（第 i 行主表 ↔ 第 i 行附表）；配不上的多余行进「仅在主表」/「仅在附表」；所有行都保留，不丢行。');
+  lines.push(`  主表：${mainInfo.dupRows} 行重复键${mainInfo.dupRows ? ` —— ${formatDupKeys(mainInfo.dupCount)}` : ''}`);
+  lines.push(`  附表：${otherInfo.dupRows} 行重复键${otherInfo.dupRows ? ` —— ${formatDupKeys(otherInfo.dupCount)}` : ''}`);
   lines.push('');
   lines.push('说明：');
-  lines.push('- 只在主表 / 只在附表的键，列出该表的整行（保留原列）。');
+  lines.push('- 只在主表 / 只在附表的键，以及重复键配不上的多余行，列出该表的整行（保留原列）。');
   lines.push('- 「不一致」工作表列为：关键列、列、主表值、附表值；每个值不一致的单元格一行。');
-  lines.push('- 值按字符串去除首尾空白后比较（例如 "2.0" 与 "2" 不相等），不做浮点容差，也不做数字转换。');
+  lines.push('- 值比较规则：两边都能解析为有限数字时按数值是否相等比较（如 "1000.00" 与 "1000.0" 视为一致；去除首尾空格、¥/￥ 前缀与千分位逗号后再解析；不做浮点容差）；否则按去除首尾空白后的字符串比较。');
   lines.push('- 保留 0301、长号码等文本；未参与比较的列不检查。');
   if (warnings.length) {
     lines.push('');
@@ -865,7 +910,9 @@ async function doDiff(tables, opts, ctx) {
     { sheet: '仅在附表', rows: onlyOtherRows.length },
     { sheet: '不一致', rows: mismatchRows.length },
   ];
-  notes.push(`对账差异：仅在主表 ${onlyMainRows.length} 行、仅在附表 ${onlyOtherRows.length} 行、不一致 ${mismatchRows.length} 个单元格（${mismatchKeys.size} 个键）、一致 ${same} 个键。`);
+  notes.push(`对账差异：仅在主表 ${onlyMainRows.length} 行、仅在附表 ${onlyOtherRows.length} 行、不一致 ${mismatchRows.length} 个单元格（${mismatchKeys.size} 个键）、一致 ${same} 行（配对 ${paired} 行）。`);
+  notes.push(`重复键处理：同键按出现顺序配对，配不上的多余行进「仅在主表/仅在附表」，不丢行（主表重复键 ${mainInfo.dupRows} 行、附表 ${otherInfo.dupRows} 行）。`);
+  notes.push('值比较：两边都能解析为有限数字时按数值是否相等比较（如 1000.00 与 1000.0 一致；兼容 ¥/￥ 前缀与千分位逗号）；否则按 trim 后字符串比较；不做浮点容差。');
   return {
     ok: true,
     action: 'diff',
@@ -878,16 +925,24 @@ async function doDiff(tables, opts, ctx) {
     keys: {
       main: main.rows.length,
       other: other.rows.length,
+      mainKeys: mainInfo.groups.size,
+      otherKeys: otherInfo.groups.size,
       union,
       common,
       onlyMain: onlyMainRows.length,
       onlyOther: onlyOtherRows.length,
+      onlyMainKeys,
+      onlyOtherKeys,
       mismatch: mismatchKeys.size,
+      mismatchRows: mismatchRows.length,
       same,
+      paired,
+      dupMain: mainInfo.dupRows,
+      dupOther: otherInfo.dupRows,
     },
     files: [
-      { input: main.input, role: 'main', rows: main.rows.length, duplicateKeys: mainMapInfo.dupRows },
-      { input: other.input, role: 'attach', rows: other.rows.length, duplicateKeys: otherMapInfo.dupRows },
+      { input: main.input, role: 'main', rows: main.rows.length, duplicateKeys: mainInfo.dupRows },
+      { input: other.input, role: 'attach', rows: other.rows.length, duplicateKeys: otherInfo.dupRows },
     ],
     inputs: [main.input, other.input],
     warnings,
@@ -902,18 +957,34 @@ async function doDiff(tables, opts, ctx) {
 const RULE_LABELS = {
   phone: '手机号（前 3 后 4）',
   idcard: '身份证（前 6 后 4）',
+  bankcard: '银行卡号（前 4 后 4）',
   email: '邮箱（首字符+***@域名）',
   name: '姓名（首字+*）',
   address: '地址（前 6 个字符+***）',
   full: '全部 ***',
 };
 
-/** auto 模式的逐格规则识别（先看值，再看列名）。 */
+const BANKCARD_COLUMN_RE = /卡号|银行|账号|account|card/i;
+
+/** 银行卡号：去掉空格/连字符后为 13–19 位纯数字才返回数字串，否则 null。 */
+function bankcardDigits(s) {
+  const d = String(s).replace(/[\s-]/g, '');
+  return /^\d{13,19}$/.test(d) ? d : null;
+}
+
+/**
+ * auto 模式的逐格规则识别（先看手机号/身份证列名，再看银行卡，最后看列名语义）。
+ * 银行卡：① 列名含 卡号/银行/账号/account/card 且值 13–19 位数字（可含空格/连字符）；② 无关键词但值 16–19 位纯数字。
+ * 10–15 位编号（订单号等）不命中银行卡（避免误伤）；空串等不会到这里。
+ */
 function detectAutoRule(s, column) {
   if (/^1[3-9]\d{9}$/.test(s)) return 'phone';
+  const col = String(column || '').toLowerCase();
+  if (/身份证|idcard/.test(col) && /^\d{17}[\dXx]$/.test(s)) return 'idcard';
+  if (BANKCARD_COLUMN_RE.test(col) && bankcardDigits(s)) return 'bankcard';
+  if (/^\d{16,19}$/.test(s)) return 'bankcard';
   if (/^\d{17}[\dXx]$/.test(s)) return 'idcard';
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return 'email';
-  const col = String(column || '').toLowerCase();
   if (/姓名|名字/.test(col) || col.includes('name')) return 'name';
   if (/地址|住址/.test(col) || col.includes('address')) return 'address';
   return 'full';
@@ -929,6 +1000,11 @@ function applyMaskRule(s, rule) {
     case 'idcard':
       if (/^\d{17}[\dXx]$/.test(s)) return s.slice(0, 6) + '********' + s.slice(-4);
       return '***';
+    case 'bankcard': {
+      const d = bankcardDigits(s);
+      if (d) return d.slice(0, 4) + '****' + d.slice(-4);
+      return '***';
+    }
     case 'email': {
       const at = s.lastIndexOf('@');
       if (at > 0 && at < s.length - 1) return chars[0] + '***@' + s.slice(at + 1);
@@ -946,33 +1022,81 @@ function applyMaskRule(s, rule) {
   }
 }
 
-/** 对一张表按 maskColumns 脱敏：返回新 headers/rows 与每列的规则统计。 */
+/** 对一张表按 maskColumns 脱敏：返回新 headers/rows、每列规则统计、未命中/未脱敏的列。 */
 function maskTable(table, maskColumns, mode, warnings) {
   const headers = [...table.headers];
   const rows = table.rows.map((r) => [...r]);
   const maskedColumns = [];
   const missingColumns = [];
+  const autoNamed = table.autoNamedHeaderCols instanceof Set ? table.autoNamedHeaderCols : new Set();
+  const hasRows = rows.length > 0;
   for (const col of maskColumns) {
-    const idx = table.headers.indexOf(col);
+    // 表头已在 normalizeHeaders 里 trim：这里就是「去首尾空格精确匹配」。
+    let idx = table.headers.indexOf(col);
+    let matchedName = col;
+    if (idx < 0) {
+      // 仅大小写不同且唯一 → 按该列脱敏并 warning；匹配到多列 → 无法确定，按找不到处理（未脱敏）。
+      const lower = String(col).toLowerCase();
+      const cands = [];
+      for (let i = 0; i < table.headers.length; i += 1) {
+        if (String(table.headers[i]).toLowerCase() === lower) cands.push(i);
+      }
+      if (cands.length === 1) {
+        idx = cands[0];
+        matchedName = table.headers[idx];
+        warnings.push(`${table.name}：maskColumns 列「${col}」与表头「${matchedName}」仅大小写不同，已按唯一匹配的列「${matchedName}」脱敏`);
+      } else if (cands.length > 1) {
+        missingColumns.push(col);
+        warnings.push(`${table.name}：maskColumns 列「${col}」按大小写不敏感匹配到多列（${cands.map((i) => `「${table.headers[i]}」`).join('、')}），无法确定是哪一列，已跳过（该列未脱敏，数据保持原样）`);
+        continue;
+      }
+    }
     if (idx < 0) {
       missingColumns.push(col);
-      warnings.push(`${table.name}：maskColumns 指定的列「${col}」在表头里找不到，已跳过`);
+      warnings.push(`${table.name}：maskColumns 指定的列「${col}」在表头里找不到，已跳过（该列未脱敏，数据保持原样）`);
       continue;
     }
-    const rules = {};
-    let masked = 0;
-    for (let ri = 0; ri < rows.length; ri += 1) {
-      const raw = rows[ri][idx] === undefined || rows[ri][idx] === null ? '' : String(rows[ri][idx]);
-      const trimmed = raw.trim();
-      if (trimmed === '') continue; // 空单元格保持原样
-      const rule = mode === 'auto' ? detectAutoRule(trimmed, col) : mode;
-      rules[rule] = (rules[rule] || 0) + 1;
-      masked += 1;
-      rows[ri][idx] = applyMaskRule(trimmed, rule);
+    if (autoNamed.has(idx)) {
+      // 表头原本为空，只是自动命名为「列N」：不算真实列名，不能当作有效脱敏列。
+      missingColumns.push(col);
+      warnings.push(`${table.name}：maskColumns 指定的列「${col}」命中的是空表头列（第 ${idx + 1} 列，自动命名「${table.headers[idx]}」），已跳过（该列未脱敏，数据保持原样）`);
+      continue;
     }
-    maskedColumns.push({ column: col, mode, rules, masked });
+    if (!hasRows) {
+      // 只有表头没有数据行：没有可脱敏的数据（调用方会判该文件不输出「-脱敏.xlsx」）。
+      warnings.push(`${table.name}：数据表没有数据行，列「${col}」没有可脱敏的数据`);
+      continue;
+    }
+    // 重复同名列（normalizeHeaders 会改名为「手机号_2」「手机号_3」…）：一并脱敏，不能只脱第一列（RE-19）。
+    const targets = [{ idx, name: matchedName }];
+    for (let j = 0; j < table.headers.length; j += 1) {
+      if (j === idx) continue;
+      if (new RegExp(`^${String(matchedName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_\\d+$`).test(String(table.headers[j]))) {
+        targets.push({ idx: j, name: table.headers[j] });
+      }
+    }
+    if (targets.length > 1) {
+      warnings.push(`${table.name}：列「${matchedName}」有重复同名列（${targets.slice(1).map((t) => `「${t.name}」`).join('、')}），已一并脱敏`);
+    }
+    for (const target of targets) {
+      const rules = {};
+      let masked = 0;
+      for (let ri = 0; ri < rows.length; ri += 1) {
+        const raw = rows[ri][target.idx] === undefined || rows[ri][target.idx] === null ? '' : String(rows[ri][target.idx]);
+        const trimmed = raw.trim();
+        if (trimmed === '') continue; // 空单元格保持原样
+        const rule = mode === 'auto' ? detectAutoRule(trimmed, matchedName) : mode;
+        rules[rule] = (rules[rule] || 0) + 1;
+        masked += 1;
+        rows[ri][target.idx] = applyMaskRule(trimmed, rule);
+      }
+      if (masked === 0) warnings.push(`${table.name}：列「${target.name}」没有非空值可脱敏（输出中该列保持原样）`);
+      maskedColumns.push({ column: target.name, requested: col, mode, rules, masked });
+    }
   }
-  return { headers, rows, maskedColumns, missingColumns };
+  const maskedRequested = new Set(maskedColumns.map((m) => m.requested));
+  const unmaskedColumns = maskColumns.filter((col) => !maskedRequested.has(col));
+  return { headers, rows, maskedColumns, missingColumns, unmaskedColumns };
 }
 
 function buildMaskReport(filesInfo, maskMode, outDir) {
@@ -985,6 +1109,13 @@ function buildMaskReport(filesInfo, maskMode, outDir) {
   for (const f of filesInfo) {
     lines.push('');
     lines.push(`■ ${f.input}`);
+    if (f.ok === false) {
+      lines.push(`  未输出脱敏文件（${f.code}）：${f.error}`);
+      lines.push(`  数据 ${f.rows} 行；请求的列在本表中一个都命不中，未生成任何 -脱敏.xlsx（未脱敏数据不会以「脱敏」文件名交付）`);
+      if (f.missingColumns.length) lines.push(`  未找到的列：${f.missingColumns.map((c) => `「${c}」`).join('、')}（已跳过）`);
+      if (f.unmaskedColumns.length) lines.push(`  未脱敏的列（已跳过；未输出文件）：${f.unmaskedColumns.map((c) => `「${c}」`).join('、')}`);
+      continue;
+    }
     lines.push(`  输出：${f.output}（工作表：${f.sheet}；数据 ${f.rows} 行）`);
     if (f.maskedColumns.length === 0) lines.push('  列规则：无（没有选中可脱敏的列）');
     for (const info of f.maskedColumns) {
@@ -992,15 +1123,21 @@ function buildMaskReport(filesInfo, maskMode, outDir) {
       const modeText = info.mode === 'auto' ? 'auto（逐格识别）' : `强制 ${info.mode}`;
       lines.push(`  列「${info.column}」：${modeText} → ${parts || '无数据'}（共脱敏 ${info.masked} 行）`);
     }
-    if (f.missingColumns.length) lines.push(`  未找到的列：${f.missingColumns.map((c) => `「${c}」`).join('、')}（已跳过）`);
+    if (f.missingColumns.length) lines.push(`  未找到的列：${f.missingColumns.map((c) => `「${c}」`).join('、')}（已跳过；这些列未脱敏，输出中保持原样）`);
+    if (f.unmaskedColumns.length) lines.push(`  未脱敏的列（已跳过，输出中保持原样）：${f.unmaskedColumns.map((c) => `「${c}」`).join('、')}`);
   }
   lines.push('');
   lines.push('说明：');
   lines.push('- 每一份输入表单独输出为 <原名>-脱敏.xlsx；原文件不改动、不覆盖，重名自动追加 -2/-3。');
+  lines.push('- maskColumns 去首尾空格精确匹配表头；仅大小写不同且唯一的列名自动匹配并 warning。');
+  lines.push('- 一张表里请求的列一个都命不中（找不到 / 数据表 0 数据行 / 命中的都是空表头列）→ 该表不输出 -脱敏.xlsx，文件项标记 MASK_COLUMNS_NOT_FOUND；全部文件都如此时先写本报告再抛错。');
+  lines.push('- 部分列找不到时仍输出，但未脱敏的列会被跳过并在此与 warnings 中列明；这些列的数据在输出中保持原样（未脱敏）。');
   lines.push('- auto 逐格判断：11 位手机号留前 3 后 4；18 位身份证留前 6 后 4；邮箱留首字符+***@域名；');
+  lines.push('  银行卡：列名含 卡号/银行/账号/account/card 且值 13–19 位数字（可含空格/连字符），或无列名关键词但值 16–19 位纯数字 → 留前 4 后 4（如 6222****1234）；10–15 位编号不按银行卡；');
   lines.push('  列名含 姓名/名字/name 留首字+*（两字及以上；单字只留 *）；列名含 地址/住址/address 留前 6 个字符+***；');
   lines.push('  其他/无法识别一律 ***。');
-  lines.push('- 非 auto 模式：选中列按指定规则强制脱敏；不符合该规则形状的值一律 ***（不泄露）。');
+  lines.push('- 非 auto 模式（phone/name/address/email/idcard/bankcard/full）：选中列按指定规则强制脱敏；不符合该规则形状的值一律 ***（不泄露）。');
+  lines.push('  强制 bankcard：去掉空格/连字符后为 13–19 位纯数字 → 留前 4 后 4；其余一律 ***。');
   lines.push('- 空单元格保持不变；未选中的列保持原样。');
   return lines.join('\n') + '\n';
 }
@@ -1011,11 +1148,41 @@ async function doMask(tables, opts, ctx) {
   const outputs = [];
   const allColumns = [];
   const seenCols = new Set();
+  const addUnique = (arr, v) => {
+    if (!arr.includes(v)) arr.push(v);
+  };
+  const missingAll = [];
+  const unmaskedAll = [];
+  const failedInfos = [];
   for (let i = 0; i < tables.length; i += 1) {
     checkCancelled(opts);
     const t = tables[i];
     const res = maskTable(t, maskColumns, maskMode, warnings);
+    for (const c of res.missingColumns) addUnique(missingAll, c);
+    for (const c of res.unmaskedColumns) addUnique(unmaskedAll, c);
     const sheetName = t.ext === '.xlsx' ? sheetNameOf(t.sheetName || 'Sheet1', 'Sheet1') : 'Sheet1';
+    if (res.maskedColumns.length === 0 || res.missingColumns.length > 0) {
+      // 请求的列有任何一个未命中（或一个都用不上）→ 绝不输出名为「-脱敏.xlsx」却带未脱敏列的文件（R4C-04 / RE-02）。
+      const missing = res.missingColumns.length ? `找不到：${res.missingColumns.join('、')}` : '';
+      const why = res.rows.length === 0 ? '数据表没有数据行' : (!missing ? '请求的列均未命中有效表头（找不到 / 空表头 / 大小写匹配不唯一）' : '');
+      const error = `${t.name}：maskColumns 指定的列在本表中未全部命中（请求：${maskColumns.join('、')}${missing ? `；${missing}` : ''}${why ? `；${why}` : ''}），未输出脱敏文件（避免未脱敏的列以「脱敏」文件名交付）`;
+      warnings.push(`${t.name}：未输出脱敏文件（MASK_COLUMNS_NOT_FOUND）—— ${error}`);
+      const info = {
+        input: t.input,
+        ok: false,
+        code: 'MASK_COLUMNS_NOT_FOUND',
+        error,
+        rows: res.rows.length,
+        sheet: sheetName,
+        columns: res.headers,
+        maskedColumns: [],
+        missingColumns: res.missingColumns,
+        unmaskedColumns: res.unmaskedColumns,
+      };
+      filesInfo.push(info);
+      failedInfos.push(info);
+      continue;
+    }
     const wb = new ExcelJS.Workbook();
     wb.creator = '指间轻转';
     writeSheet(wb, sheetName, res.headers, res.rows);
@@ -1038,27 +1205,48 @@ async function doMask(tables, opts, ctx) {
       columns: res.headers,
       maskedColumns: res.maskedColumns,
       missingColumns: res.missingColumns,
+      unmaskedColumns: res.unmaskedColumns,
     });
   }
+
+  if (unmaskedAll.length) {
+    warnings.push(`以下列未脱敏（maskColumns 指定的列在部分表中找不到、为空表头或没有数据行，已跳过；这些列的数据在输出中保持原样）：${unmaskedAll.join('、')}`);
+  }
+  if (failedInfos.length) {
+    warnings.push(`有 ${failedInfos.length} 个文件未输出脱敏文件（共 ${filesInfo.length} 个）：${failedInfos.map((f) => `${path.basename(f.input)}（${f.code}）`).join('、')}；详见脱敏报告`);
+  }
+
   const reportPath = availablePath(outDir, '脱敏报告', '.txt', blocked);
   await fsp.writeFile(reportPath, buildMaskReport(filesInfo, maskMode, outDir), 'utf8');
   blocked.add(path.resolve(reportPath));
   outputs.push(reportPath);
 
+  if (failedInfos.length === filesInfo.length) {
+    // 全部文件都没有可脱敏的列：报告已写，抛 MASK_COLUMNS_NOT_FOUND（与其它动作「先写报告再抛」一致）。
+    const first = failedInfos[0];
+    throw new UserError('MASK_COLUMNS_NOT_FOUND', first.error);
+  }
+
   if (outputStemOf(opts)) {
     notes.push('mask 按输入表逐份输出 <原名>-脱敏.xlsx，outputName 未使用。');
   }
-  notes.push(`已脱敏 ${tables.length} 张表；每份输入表单独输出，原文件未改动；规则见脱敏报告.txt。`);
+  const okCount = filesInfo.length - failedInfos.length;
+  notes.push(failedInfos.length
+    ? `已脱敏 ${okCount} 张表；${failedInfos.length} 张表未输出脱敏文件（见 warnings 与脱敏报告）；每份输入表单独输出，原文件未改动；规则见脱敏报告.txt。`
+    : `已脱敏 ${okCount} 张表；每份输入表单独输出，原文件未改动；规则见脱敏报告.txt。`);
   return {
     ok: true,
     action: 'mask',
     output: outputs[0],
     outputs,
     report: reportPath,
-    totalRows: filesInfo.reduce((n, f) => n + f.rows, 0),
+    totalRows: filesInfo.reduce((n, f) => n + (f.rows || 0), 0),
     columns: allColumns,
     files: filesInfo,
     inputs: tables.map((t) => t.input),
+    failed: failedInfos.length,
+    missingColumns: missingAll,
+    unmaskedColumns: unmaskedAll,
     warnings,
     notes,
   };
@@ -1077,6 +1265,7 @@ export async function mergeTables(files, opts = {}) {
   const outDir = requireOutDir(opts);
   const action = pickEnum(opts.action, ACTIONS, 'append', 'INVALID_ACTION', '操作');
   const maskMode = pickEnum(opts.maskMode, MASK_MODES, 'auto', 'INVALID_MASK_MODE', '脱敏方式');
+  const skipRows = parseSkipRows(opts.skipRows);
   checkCancelled(opts);
 
   // 输入文件先统一校验（存在、类型、大小），再按 action 处理
@@ -1105,16 +1294,17 @@ export async function mergeTables(files, opts = {}) {
   const notes = [];
   const blocked = new Set(files.map((f) => path.resolve(f)));
   const ctx = { outDir, blocked, warnings, notes, keyColumn, maskColumns, maskMode };
+  if (skipRows > 0) notes.push(`已对 xlsx 输入跳过前 ${skipRows} 行（skipRows）后再取表头/数据；CSV/TSV 输入保持旧行为（不跳行）。`);
 
   if (action === 'diff') {
     if (files.length > 2) {
       warnings.push(`diff 只比较前两份表，其余 ${files.length - 2} 份已忽略：${files.slice(2).map((f) => path.basename(f)).join('、')}`);
     }
-    const tables = await loadTables(files.slice(0, 2), opts, warnings);
+    const tables = await loadTables(files.slice(0, 2), opts, warnings, skipRows);
     return doDiff(tables, opts, ctx);
   }
 
-  const tables = await loadTables(files, opts, warnings);
+  const tables = await loadTables(files, opts, warnings, skipRows);
   if (action === 'append') return doAppend(tables, opts, ctx);
   if (action === 'join') return doJoin(tables, opts, ctx);
   return doMask(tables, opts, ctx);

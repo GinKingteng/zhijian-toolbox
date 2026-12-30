@@ -6,14 +6,18 @@
 //
 // 抽取规则：
 // - 订单号 / 运单号：标签后 6 位以上连续字母数字；
-// - 金额：合计金额 / 价税合计 / 金额 / Total 等标签后（可带 ¥、￥、$、RMB、CNY、人民币）
-//   的金额，或文本中任意 ¥/￥ 后的金额；支持千分位与 1–2 位小数，输出去掉千分位逗号与币种符号；
-// - 发票号码：发票号码 / Invoice No 等标签后 8–20 位数字；
-// - 开票日期：开票日期 / Invoice Date 等标签后的日期（YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D日），
+// - 金额（口径固定：金额=优先价税合计（含税））：优先「价税合计」标签；其次「合计/总计」；
+//   再次「合计金额/金额/Total 等」标签；最后是无标签的 ¥/￥ 金额。同档按出现顺序取第一个；
+//   价税合计（小写）、价税合计（大写）…（小写）¥… 均可识别；支持千分位与 1–2 位小数，输出去掉千分位逗号与币种符号；
+// - 税额 / 价税合计：独立字段；税额取「税额 / 增值税税额 / Tax」等标签后的金额，价税合计取「价税合计 / 含税合计 / Grand Total」等；
+// - 发票号码：发票号码 / Invoice No 等标签后 8–20 位纯数字，或 8–30 位带字母的发票号（如 INV-2026-00123）；
+// - 开票日期：开票日期 / Invoice Date 等标签后的日期（YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D日 / 8 位紧凑 YYYYMMDD），
 //   校验为真实日期后统一输出 YYYY-MM-DD；
-// - 销售方 / 购买方：标签后 2–40 个字符，遇到空白或标点结束；
-// - 每个类型一个值：多个不同候选取文本中最先出现的那个，并在 item.warnings 与汇总表“说明”工作表注明；
-// - 抽不到留空。结果为启发式，请核对。
+// - 销售方 / 购买方：标签后 2–40 个字符，遇到空白或标点结束；支持「销售方：」「销售方名称：」「销售方信息 名称：」「销方：」、
+//   英文 Seller/Buyer；「信息」「名称」等字段名不会当公司名，匹配失败留空；
+// - OCR 字间空格：「发 票 号 码」这类中文标签按字间可空白匹配；
+// - 每个类型一个值：多个不同候选按上述优先级/出现顺序取第一个，并在 item.warnings 与汇总表“说明”工作表注明；
+// - 抽不到留空，并在 item.warnings 与“说明”工作表写明「未抽到（请核对）」。结果为启发式，请核对。
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +26,10 @@ import { UserError } from './errors.mjs';
 import { ensureDir, uniquePath } from './files.mjs';
 import { recognizeFiles } from './ocr-tools.mjs';
 
-export const FIELD_TYPES = ['订单号', '运单号', '金额', '发票号码', '开票日期', '销售方', '购买方'];
+export const FIELD_TYPES = ['订单号', '运单号', '金额', '税额', '价税合计', '发票号码', '开票日期', '销售方', '购买方'];
 const DEFAULT_TYPES = ['订单号', '运单号', '金额'];
 const HEURISTIC_NOTE = '启发式，请核对';
+const AMOUNT_NOTE = '金额=优先价税合计（含税）';
 
 // ---------------------------------------------------------------------------
 // 类型解析
@@ -55,22 +60,58 @@ function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** 标签正则：英文标签加词边界（不被其它英文单词包含），中文标签按原样匹配；长标签优先。 */
+const CJK_LABEL_CHAR_RE = /[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+/**
+ * 标签正则：英文标签加词边界（不被其它英文单词包含）；中文标签允许 OCR 产生的字间空白
+ *（「发 票 号 码」也能识别）；长标签优先（「销售方信息」先于「销售方」）。
+ */
 function buildLabelRegex(labels) {
   const ordered = [...new Set(labels)].sort((a, b) => b.length - a.length);
   const parts = ordered.map((label) => {
-    const esc = escapeRegExp(label);
     const pre = /^[A-Za-z]/.test(label) ? '(?<![A-Za-z])' : '';
     const post = /[A-Za-z]$/.test(label) ? '(?![A-Za-z])' : '';
-    return pre + esc + post;
+    if (CJK_LABEL_CHAR_RE.test(label)) {
+      const chars = [...label];
+      let body = '';
+      for (let i = 0; i < chars.length; i += 1) {
+        if (i > 0 && CJK_LABEL_CHAR_RE.test(chars[i]) && CJK_LABEL_CHAR_RE.test(chars[i - 1])) body += '[ \\t]*';
+        body += escapeRegExp(chars[i]);
+      }
+      // 「不含税合计」「不含税金额」不是含税口径：「不」后的标签不算。
+      return pre + '(?<![不])' + body + post;
+    }
+    return pre + escapeRegExp(label) + post;
   });
   return new RegExp(parts.join('|'), 'gi');
 }
 
-// 标签与内容之间：空白、冒号/等号/井号、点号、"No."、"编号/号码" 等可选分隔。
-const SEP_RE = /^[ \t]*(?:(?:[.．:：=#]|No\.?|编号|号码)[ \t]*)*/i;
+// 标签与内容之间：空白、冒号/等号/井号、点号、"No."、"编号/号码"，以及数电票的「（小写）/（大写）/（含税）」等注解。
+const SEP_RE = /^[ \t]*(?:(?:[.．:：=#]|No\.?|编号|号码|[(（]\s*(?:小写|大写|含税|不含税)\s*[)）])[ \t]*)*/i;
 
-const DATE_RE = /^((?:19|20)\d{2})\s*(?:[-/.]\s*|年\s*)(\d{1,2})\s*(?:[-/.]\s*|月\s*)(\d{1,2})(?:\s*日)?/;
+// 日期：YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D日，以及 8 位紧凑 YYYYMMDD（RE-17）。
+const DATE_RE = /^(?:((?:19|20)\d{2})\s*(?:[-/.]\s*|年\s*)(\d{1,2})\s*(?:[-/.]\s*|月\s*)(\d{1,2})(?:\s*日)?|((?:19|20)\d{2})(\d{2})(\d{2})(?!\d))/;
+
+// 金额口径（从高到低）：
+// 1 档 = 价税合计（含税）；2 档 = 合计/总计；3 档 = 合计金额/金额 等；无标签 ¥/￥ 金额为 4 档（见 findCandidates）。
+const AMOUNT_LABEL_RANKS = [
+  ['价税合计', '价税总计', '含税合计', '含税金额', 'Grand Total'],
+  ['合计', '总计'],
+  [
+    '合计金额', '应付金额', '实付金额', '订单金额', '总金额', '金额合计', '小计金额',
+    'Total Amount', 'Amount', 'Total', '实付', '应付', '金额', '小计',
+  ],
+];
+
+function labelKey(s) {
+  return String(s ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+const AMOUNT_RANK = new Map();
+AMOUNT_LABEL_RANKS.forEach((labels, i) => {
+  for (const label of labels) AMOUNT_RANK.set(labelKey(label), i + 1);
+});
+const AMOUNT_LABELS = AMOUNT_LABEL_RANKS.flat();
 
 const FIELD_DEFS = {
   订单号: {
@@ -89,11 +130,17 @@ const FIELD_DEFS = {
     kind: 'code',
   },
   金额: {
-    labels: [
-      '价税合计', '合计金额', '应付金额', '实付金额', '订单金额', '总金额', '金额合计', '小计金额',
-      'Total Amount', 'Grand Total', 'Amount', 'Total',
-      '合计', '总计', '实付', '应付', '金额', '小计',
-    ],
+    labels: AMOUNT_LABELS,
+    kind: 'amount',
+    currencyFallback: true,
+    rankOf: (label) => AMOUNT_RANK.get(labelKey(label)) ?? 9,
+  },
+  税额: {
+    labels: ['税额合计', '合计税额', '增值税税额', '税额', 'Tax Amount', 'Tax'],
+    kind: 'amount',
+  },
+  价税合计: {
+    labels: ['价税合计', '价税总计', '含税合计', '含税金额', 'Grand Total'],
     kind: 'amount',
   },
   发票号码: {
@@ -110,14 +157,14 @@ const FIELD_DEFS = {
   },
   销售方: {
     labels: [
-      '销售方名称', '销方名称', '销售单位', '销售方', '销方', '卖方', '开票方',
+      '销售方信息', '销售方名称', '销方信息', '销方名称', '销售单位', '销售方', '销方', '卖方', '开票方',
       'Seller Name', 'Sold By', 'Seller', 'Vendor', 'Issuer',
     ],
     kind: 'name',
   },
   购买方: {
     labels: [
-      '购买方名称', '购方名称', '购买单位', '购买方', '购方', '买方', '购货单位',
+      '购买方信息', '购买方名称', '购方信息', '购方名称', '购买单位', '购买方', '购方', '买方', '购货单位',
       'Buyer Name', 'Bill To', 'Buyer', 'Purchaser', 'Customer',
     ],
     kind: 'name',
@@ -129,9 +176,17 @@ for (const def of Object.values(FIELD_DEFS)) {
 }
 
 const CODE_RE = /^[A-Za-z0-9]{6,}/;
-const INVOICE_NO_RE = /^(\d{8,20})(?!\d)/;
+// 发票号候选：8–30 位字母数字/连字符；纯数字仍限定 8–20 位（见 isInvoiceNo），带字母的号（RE-17）须含数字。
+const INVOICE_NO_RE = /^([A-Za-z0-9][A-Za-z0-9-]{6,29})(?![A-Za-z0-9-])/;
 const AMOUNT_RE = /^(?:(?:[¥￥$]|RMB|CNY|USD|人民币)\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/i;
 const NAME_RE = /^([^\s:：,，。;；|]{2,40})/;
+// 英文公司名允许多词（Acme Corp Ltd）；遇中文/冒号/换行停，不吞下一个字段。
+const NAME_LATIN_RE = /^([A-Za-z0-9][A-Za-z0-9&.'()/+\-]*(?:[ \t]+[A-Za-z0-9&.'()/+\-]+)*)/;
+// 字段名/占位词，不得当公司名（RE-07：「销售方信息 名称：…」曾抽出「信息」）。
+const NAME_BLACKLIST = new Set([
+  '信息', '名称', '税号', '纳税人识别号', '统一社会信用代码', '地址', '电话', '开户行', '开户行及账号', '账号',
+  '销售方', '购买方', '销方', '购方', '卖方', '买方', '开票方', '销售方信息', '购买方信息',
+]);
 const CURRENCY_AMOUNT_RE = /[¥￥]\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/g;
 
 function pad2(n) {
@@ -149,7 +204,30 @@ function normalizeDate(y, m, d) {
   return `${String(year).padStart(4, '0')}-${pad2(month)}-${pad2(day)}`;
 }
 
-/** 按字段规则读取标签后的值；返回 { value, index, match } 或 null。 */
+/** 发票号合法性：纯数字 8–20 位；带字母的号须同时含字母与数字（长度下限由 INVOICE_NO_RE 保证）。 */
+function isInvoiceNo(value) {
+  if (/^\d+$/.test(value)) return value.length >= 8 && value.length <= 20;
+  return /[A-Za-z]/.test(value) && /\d/.test(value);
+}
+
+/** 金额读取：标签后可直接跟币种/数字；数电票「（大写）壹佰…（小写）¥113.00」则取（小写）后的数字。 */
+function amountValueOf(after) {
+  let m = AMOUNT_RE.exec(after);
+  if (!m) {
+    // 「（小写）」兜底只在标签同一行内找：不能跨到下一行去抓「价税合计（小写）¥…」，
+    // 否则表头里的「税额」标签会把价税合计当成税额（RE-08）。
+    const nl = after.indexOf('\n');
+    const head = nl >= 0 ? after.slice(0, nl) : after;
+    const low = /[（(]\s*小写\s*[)）]\s*/.exec(head);
+    if (low && low.index <= 40) m = AMOUNT_RE.exec(head.slice(low.index + low[0].length));
+  }
+  if (!m) return null;
+  const value = `${m[1].replace(/,/g, '')}${m[2] !== undefined ? '.' + m[2] : ''}`;
+  if (!/\d/.test(value)) return null;
+  return { value, consumed: m[0].length };
+}
+
+/** 按字段规则读取标签后的值；返回 { value, consumed } 或 null。 */
 function readValueAfter(after, kind) {
   if (kind === 'code') {
     const m = CODE_RE.exec(after);
@@ -157,30 +235,35 @@ function readValueAfter(after, kind) {
   }
   if (kind === 'invoiceNo') {
     const m = INVOICE_NO_RE.exec(after);
-    return m ? { value: m[1], consumed: m[0].length } : null;
+    if (!m || !isInvoiceNo(m[1])) return null;
+    return { value: m[1], consumed: m[0].length };
   }
   if (kind === 'amount') {
-    const m = AMOUNT_RE.exec(after);
-    if (!m) return null;
-    const value = `${m[1].replace(/,/g, '')}${m[2] !== undefined ? '.' + m[2] : ''}`;
-    if (!/\d/.test(value)) return null;
-    return { value, consumed: m[0].length };
+    return amountValueOf(after);
   }
   if (kind === 'date') {
     const m = DATE_RE.exec(after);
     if (!m) return null;
-    const value = normalizeDate(m[1], m[2], m[3]);
+    const value = m[1] !== undefined
+      ? normalizeDate(m[1], m[2], m[3])
+      : normalizeDate(m[4], m[5], m[6]);
     if (!value) return null;
     return { value, consumed: m[0].length };
   }
   if (kind === 'name') {
-    const m = NAME_RE.exec(after);
-    return m ? { value: m[1].trim(), consumed: m[0].length } : null;
+    // 「销售方信息 名称：XXX」「销售方信息\n名称：XXX」：标签后的「名称：」是字段名，不是公司名。
+    const s = after.replace(/^[ \t]*\n?[ \t]*(?:名称|Name)[ \t]*[:：][ \t]*/i, '');
+    const re = /^[A-Za-z]/.test(s) ? NAME_LATIN_RE : NAME_RE;
+    const m = re.exec(s);
+    if (!m) return null;
+    const value = m[1].trim();
+    if (value.length < 2 || NAME_BLACKLIST.has(value)) return null;
+    return { value, consumed: m[0].length };
   }
   return null;
 }
 
-/** 找出某类型在文本中的全部候选（按出现位置排序，值去重保序）。 */
+/** 找出某类型在文本中的全部候选（金额先按口径优先级、同档按出现位置；其它类型按出现位置；值去重保序）。 */
 function findCandidates(text, type) {
   const def = FIELD_DEFS[type];
   const found = [];
@@ -189,23 +272,71 @@ function findCandidates(text, type) {
   while ((m = labelRe.exec(text))) {
     const rest = text.slice(m.index + m[0].length).replace(SEP_RE, '');
     const got = readValueAfter(rest, def.kind);
-    if (got && got.value) found.push({ value: got.value, index: m.index });
+    if (got && got.value) {
+      const rank = def.rankOf ? def.rankOf(m[0]) : 0;
+      found.push({ value: got.value, index: m.index, rank });
+    }
     // 避免空匹配死循环；标签本身非空，安全推进。
     if (labelRe.lastIndex <= m.index) labelRe.lastIndex = m.index + m[0].length;
   }
-  if (def.kind === 'amount') {
+  if (def.currencyFallback) {
     const curRe = new RegExp(CURRENCY_AMOUNT_RE.source, CURRENCY_AMOUNT_RE.flags);
     let cm;
     while ((cm = curRe.exec(text))) {
       const value = `${cm[1].replace(/,/g, '')}${cm[2] !== undefined ? '.' + cm[2] : ''}`;
-      if (/\d/.test(value)) found.push({ value, index: cm.index });
+      if (/\d/.test(value)) found.push({ value, index: cm.index, rank: 4 });
       if (curRe.lastIndex <= cm.index) curRe.lastIndex = cm.index + cm[0].length;
     }
   }
-  found.sort((a, b) => a.index - b.index);
+  found.sort((a, b) => (a.rank - b.rank) || (a.index - b.index));
   const values = [];
   for (const c of found) if (!values.includes(c.value)) values.push(c.value);
   return values;
+}
+
+/** 税额兜底推断：标签缺失/表头标签后无值时，从「合计行」或「明细行」推断（发票常见版式）。 */
+function taxFallback(text) {
+  const lines = String(text || '').split('\n');
+  const moneyTokens = (line) => {
+    const out = [];
+    const re = /(?:[¥￥]\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/g;
+    let m;
+    while ((m = re.exec(line))) {
+      const head = line.slice(0, m.index);
+      // 跳过税率百分比（13%）与发票号等超长数字
+      if (/\d$/.test(head) || /^\s*%/.test(line.slice(re.lastIndex))) continue;
+      if (!m[2] && m[1].replace(/,/g, '').length > 9) continue;
+      out.push(`${m[2] !== undefined ? `${m[1].replace(/,/g, '')}.${m[2]}` : m[1].replace(/,/g, '')}`);
+    }
+    return out;
+  };
+  // A) 合计/总计行：至少两个金额 → 最后一个为税额（如「合 计 ¥300.00 ¥39.00」）
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const ln = lines[i];
+    if (/价税合计/.test(ln)) continue;
+    if (!/(合\s*计|总\s*计)/.test(ln)) continue;
+    const toks = moneyTokens(ln);
+    if (toks.length >= 2) return toks[toks.length - 1];
+  }
+  // B) 明细表：表头同时含「金额 / 税率(征收率) / 税额」，数据行取百分比之前的最后一个数（税额列在最后）
+  for (let i = 0; i < lines.length; i += 1) {
+    const head = lines[i];
+    if (!(/税额/.test(head) && /金额/.test(head) && /(税率|征收率)/.test(head))) continue;
+    let got = '';
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const ln = lines[j];
+      if (/(价税合计|（小写）|\(小写\)|^\s*合\s*计|^\s*总\s*计)/.test(ln)) break;
+      const pct = [...ln.matchAll(/(\d+(?:\.\d+)?)\s*%/g)];
+      if (!pct.length) continue;
+      const pctIdx = pct[pct.length - 1].index + pct[pct.length - 1][0].length;
+      const nums = [...ln.matchAll(/(?:[¥￥]\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/g)]
+        .filter((m) => m.index < pct[pct.length - 1].index || (m.index >= pctIdx))
+        .map((m) => `${m[2] !== undefined ? `${m[1].replace(/,/g, '')}.${m[2]}` : m[1].replace(/,/g, '')}`);
+      if (nums.length >= 2) got = nums[nums.length - 1];
+    }
+    if (got) return got;
+  }
+  return '';
 }
 
 function analyzeText(text, types) {
@@ -217,6 +348,14 @@ function analyzeText(text, types) {
     const values = findCandidates(src, type);
     candidates[type] = values;
     fields[type] = values[0] || '';
+    if (!fields[type] && type === '税额') {
+      const fb = taxFallback(src);
+      if (fb) {
+        fields[type] = fb;
+        candidates[type] = [fb];
+        warnings.push(`税额：按合计/明细行推断为 ${fb}，请核对与价税合计是否一致`);
+      }
+    }
     if (values.length > 1) {
       warnings.push(`${type}：发现 ${values.length} 个候选，已取第一个（${values[0]}）；其余候选：${values.slice(1).join('、')}`);
     }
@@ -280,16 +419,19 @@ async function writeSummary(outDir, types, rows, multiNotes) {
   }
   ws.views = [{ state: 'frozen', ySplit: 1 }];
 
-  // 说明工作表：启发式提示（固定）+ 多候选与其它说明
+  // 说明工作表：启发式提示（固定）+ 金额口径 + 空值含义 + 多候选/未抽到说明
   const noteWs = workbook.addWorksheet('说明');
   noteWs.addRow(['说明']);
   noteWs.getCell(1, 1).font = { bold: true };
   noteWs.addRow([HEURISTIC_NOTE]);
-  noteWs.addRow(['按中英文标签规则抽取（启发式）；同一字段有多个候选时取第一个，抽不到留空。']);
+  noteWs.addRow(['按中英文标签规则抽取（启发式）；同一字段有多个候选时按口径优先级/出现顺序取第一个，抽不到留空。']);
+  noteWs.addRow([`金额口径：${AMOUNT_NOTE}；其次取合计/合计金额/金额/¥ 金额（同一优先级按出现顺序取第一个）；若只有明细行金额，取第一个匹配。`]);
+  noteWs.addRow(['空值=未抽到该字段（OCR 文本无对应标签或内容为空），请核对原图。']);
   if (multiNotes.length) {
     noteWs.addRow([]);
     noteWs.addRow(['文件名', '字段', '说明']);
-    for (let c = 1; c <= 3; c += 1) noteWs.getCell(5, c).font = { bold: true };
+    const headerRow = noteWs.rowCount;
+    for (let c = 1; c <= 3; c += 1) noteWs.getCell(headerRow, c).font = { bold: true };
     for (const n of multiNotes) noteWs.addRow([path.basename(String(n.input || '')), n.type, n.note]);
   }
   noteWs.getColumn(1).width = 30;
@@ -334,7 +476,9 @@ export async function extractFields(files, opts = {}) {
 
     const items = [];
     const rows = [];
-    const multiNotes = [];
+    const fieldNotes = [];
+    let multiCount = 0;
+    let missingCount = 0;
     let failed = 0;
     let firstError = null;
 
@@ -356,14 +500,23 @@ export async function extractFields(files, opts = {}) {
         text = typeof r.text === 'string' ? r.text : '';
       }
       const analysis = analyzeText(text, types);
+      const warnings = [...analysis.warnings];
+      for (const type of types) {
+        if (!analysis.fields[type]) warnings.push(`${type}：未抽到（请核对）`);
+      }
       const item = { input: r.input, ok: true, fields: analysis.fields };
-      if (analysis.warnings.length) item.warnings = analysis.warnings;
+      if (warnings.length) item.warnings = warnings;
       items.push(item);
       rows.push({ input: r.input, fields: analysis.fields });
       for (const type of types) {
         if ((analysis.candidates[type] || []).length > 1) {
+          multiCount += 1;
           const note = analysis.warnings.find((w) => w.startsWith(`${type}：`)) || '';
-          multiNotes.push({ input: r.input, type, note });
+          fieldNotes.push({ input: r.input, type, note });
+        }
+        if (!analysis.fields[type]) {
+          missingCount += 1;
+          fieldNotes.push({ input: r.input, type, note: '未抽到（请核对）' });
         }
       }
     }
@@ -373,10 +526,14 @@ export async function extractFields(files, opts = {}) {
       throw firstError || new UserError('OCR_FAILED', '所有文件文字识别都失败了');
     }
 
-    const output = await writeSummary(outDir, types, rows, multiNotes);
+    const output = await writeSummary(outDir, types, rows, fieldNotes);
     const notes = [HEURISTIC_NOTE];
-    if (multiNotes.length) {
-      notes.push(`共 ${multiNotes.length} 处字段存在多个候选，已取第一个，详见“说明”工作表`);
+    if (types.includes('金额')) notes.push(AMOUNT_NOTE);
+    if (multiCount) {
+      notes.push(`共 ${multiCount} 处字段存在多个候选，已取第一个，详见“说明”工作表`);
+    }
+    if (missingCount) {
+      notes.push(`共 ${missingCount} 处字段未抽到（已留空，请核对），详见“说明”工作表`);
     }
     return {
       ok: true,
