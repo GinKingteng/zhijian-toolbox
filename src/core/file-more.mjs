@@ -841,6 +841,11 @@ export async function findDuplicates(files, opts = {}) {
     if (!moveDir) throw new UserError('MOVE_DIR_REQUIRED', '移动重复文件前请先选择目标文件夹');
   }
   const match = pickEnum(opts.match, ['exact', 'similar'], 'exact', 'INVALID_MATCH', '查重方式');
+  if (match === 'similar' && action === 'move') {
+    // 安全：dHash 只看版式轮廓，同版式不同内容的页面（如不同学生的答题卡）会被误判为相似。
+    // 近似查重因此只允许出报告，绝不允许自动移动文件（避免搬走真实页面）。
+    throw new UserError('SIMILAR_MOVE_NOT_ALLOWED', '近似图片查重只提供报告，不能自动移动文件：版式相同但内容不同的页面（如不同学生的答题卡）可能被误判为相似。请查看报告后人工处理。');
+  }
   let threshold = 8;
   if (opts.threshold !== undefined && opts.threshold !== null
     && !(typeof opts.threshold === 'string' && opts.threshold.trim() === '')) {

@@ -195,7 +195,7 @@ export const TOOLS = [
       sel('layout', '排版', 'Layout', [['single', '只输出单张', 'Single photo only'], ['photo6', '6 寸相纸排版（4×6 英寸）', '6-inch paper (4×6 in)'], ['photo5', '5 寸相纸排版（3.5×5 英寸）', '5-inch paper (3.5×5 in)']], 'single'),
       sel('layoutMode', '排版方式', 'Sheet arrangement', [['per-file', '每张照片各出一版（原行为）', 'One sheet per photo (original behaviour)'], ['group', '多张照片合排一版', 'Group photos on one sheet']], 'per-file'),
       num('perSheet', '每版张数（0=排满自动网格）', 'Photos per sheet (0 = auto grid)', 0, '张', 0, 50),
-      area('roster', '名单匹配（每行：匹配文本,工号,姓名；匹配到→按 工号_姓名 命名；未在名单的照片不输出）', 'Roster (one per line: match text, ID, name; matched photos are named ID_Name; photos not on the list are skipped)', '', '张伟,WH2026001,张伟', 'Zhang Wei,WH2026001,Zhang Wei'),
+      area('roster', '名单匹配（每行：匹配文本,工号,姓名；匹配到→按 工号_姓名 命名；未匹配的沿用原名并在结果里汇总）', 'Roster (one per line: match text, ID, name; matched photos are named ID_Name; unmatched keep their original names and are listed in the result)', '', '张伟,WH2026001,张伟', 'Zhang Wei,WH2026001,Zhang Wei'),
       sw('dedupe', '重复照片只保留第一张', 'Keep only the first of identical photos', false),
       sw('mirror', '自拍水平翻转', 'Mirror selfies horizontally', false),
       sw('autoOrient', '横拍照片自动转正（宽>高 时顺时针 90°）', 'Auto-rotate landscape photos (clockwise 90° when wider than tall)', false),
@@ -583,7 +583,7 @@ export const TOOLS = [
     ],
   }),
   C('file-duplicates', 'file', 'F05', '重复文件查找', 'Find duplicate files', 'any', true, {
-    d: '找重复文件：默认按文件大小分组后再流式计算 SHA-256（完全相同）；可选「近似图片（dHash）」按汉明距离分组，并可同时标出低清晰度图片。只报告或把多余副本移到指定文件夹，不删除；「每组保留哪一份」可选 输入顺序第一个 / 最新修改 / 最早修改。', ed: 'Find duplicate files: by default group by size then stream SHA-256 (exact copies); optionally group similar images by dHash Hamming distance and flag blurry images. Report only or move extra copies to a folder, never delete; choose which copy to keep: first in input order / newest / oldest.',
+    d: '找重复文件：默认按文件大小分组后再流式计算 SHA-256（完全相同）；可选「近似图片（dHash）」按汉明距离分组（近似模式只出报告、不移动——版式相同但内容不同的页面可能被误判），并可同时标出低清晰度图片。只报告或把多余副本移到指定文件夹，不删除；「每组保留哪一份」可选 输入顺序第一个 / 最新修改 / 最早修改。', ed: 'Find duplicate files: by default group by size then stream SHA-256 (exact copies); optionally group similar images by dHash Hamming distance (similar mode is report-only and never moves files — same-layout pages with different content can be false positives) and flag blurry images. Report only or move extra copies to a folder, never delete; choose which copy to keep: first in input order / newest / oldest.',
     options: [
       sel('action', '操作', 'Action', [['report', '只生成报告', 'Report only'], ['move', '把多余副本移到文件夹', 'Move extra copies']], 'report'),
       txt('moveDir', '移动目标文件夹（移动时必填）', 'Destination folder (required when moving)', '', '', ''),

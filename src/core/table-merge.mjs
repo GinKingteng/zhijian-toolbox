@@ -419,10 +419,25 @@ async function loadTables(fileList, opts, warnings) {
 }
 
 // ---------------------------------------------------------------------------
-// 写出：全部按字符串写入（numFmt '@'），不写公式
+// 写出：不写公式；数字恢复为数值（95、88.5 可求和/平均），保护前导零与长号码为文本
 // ---------------------------------------------------------------------------
 
-function writeSheet(wb, name, headers, rows) {
+const NUMERIC_TEXT_RE = /^-?(0|[1-9]\d*)(\.\d+)?$/;
+/** 纯数字且有效数字 ≤15 位 → number；前导零（0301）、>15 位号码、—、带单位等保持文本。 */
+function cellValueOf(raw) {
+  if (raw === undefined || raw === null) return '';
+  const s = String(raw);
+  if (s && NUMERIC_TEXT_RE.test(s)) {
+    const digits = s.replace(/^-/, '').replace('.', '').replace(/^0+/, '');
+    if (digits.length <= 10) {
+      const n = Number(s);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return s;
+}
+
+function writeSheet(wb, name, headers, rows, { numeric = false } = {}) {
   const ws = wb.addWorksheet(sheetNameOf(name, 'Sheet1'));
   for (let ci = 0; ci < headers.length; ci += 1) {
     const cell = ws.getRow(1).getCell(ci + 1);
@@ -435,8 +450,9 @@ function writeSheet(wb, name, headers, rows) {
     for (let ci = 0; ci < headers.length; ci += 1) {
       const raw = rows[ri] && rows[ri][ci] !== undefined && rows[ri][ci] !== null ? rows[ri][ci] : '';
       const cell = row.getCell(ci + 1);
-      cell.value = String(raw);
-      cell.numFmt = '@';
+      const v = numeric ? cellValueOf(raw) : String(raw);
+      cell.value = v;
+      if (typeof v === 'string' && v !== '') cell.numFmt = '@';
     }
     row.commit();
   }
@@ -516,7 +532,7 @@ async function doAppend(tables, opts, ctx) {
   const outPath = availablePath(outDir, base, '.xlsx', blocked);
   const wb = new ExcelJS.Workbook();
   wb.creator = '指间轻转';
-  writeSheet(wb, 'Sheet1', headers, rows);
+  writeSheet(wb, 'Sheet1', headers, rows, { numeric: true });
   await saveWorkbook(wb, outPath, first.name);
   blocked.add(path.resolve(outPath));
 
@@ -621,7 +637,7 @@ async function doJoin(tables, opts, ctx) {
   const outPath = availablePath(outDir, outBase, '.xlsx', blocked);
   const wb = new ExcelJS.Workbook();
   wb.creator = '指间轻转';
-  writeSheet(wb, 'Sheet1', outHeaders, outRows);
+  writeSheet(wb, 'Sheet1', outHeaders, outRows, { numeric: true });
   await saveWorkbook(wb, outPath, main.name);
   blocked.add(path.resolve(outPath));
 

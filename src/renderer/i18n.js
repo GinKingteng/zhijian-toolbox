@@ -1363,6 +1363,7 @@ export const STRINGS = {
   'err.NEED_TWO_TABLES': ['对账（diff）至少需要两张表。', 'Diff needs at least two tables.'],
   'err.NO_MASK_COLUMNS': ['脱敏必须填写「要脱敏的列」（逗号分隔）。', 'Mask requires at least one column in "Columns to mask" (comma separated).'],
   'err.INVALID_MASK_MODE': ['脱敏方式不支持（可选：自动识别 / 手机号 / 姓名 / 地址 / 邮箱 / 身份证 / 全部）。', 'Unsupported mask mode (auto, phone, name, address, email, ID, all).'],
+  'err.SIMILAR_MOVE_NOT_ALLOWED': ['近似图片查重只提供报告，不能自动移动文件：版式相同但内容不同的页面（如不同学生的答题卡）可能被误判为相似；请查看报告后人工处理。', 'Similar-image matching is report-only and cannot move files: pages with the same layout but different content (e.g. different students answer sheets) can be false positives; review the report and handle them manually.'],
   'err.INVALID_MATCH': ['查重方式不支持（可选：完全相同 / 近似图片）。', 'Unsupported match mode (exact / similar).'],
   'err.INVALID_KEEP_BY': ['「每组保留哪一份」取值不支持（可选：输入顺序第一个 / 最新修改 / 最早修改）。', 'Unsupported keep setting (first / newest / oldest).'],
   'err.INVALID_TYPES': ['抽取字段名不支持。可选：订单号、运单号、金额、发票号码、开票日期、销售方、购买方。', 'Unsupported field name. Available: order/tracking no., amount, invoice no., issue date, seller, buyer (use the Chinese field names listed in the option label).'],

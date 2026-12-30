@@ -186,9 +186,9 @@ test('join：按学号带出姓名/班级，重复键取首并 warning，未匹�
 
   const { rows } = await readSheet(r.output);
   assert.deepEqual(rows[0], ['学号', '姓名', '数学', '姓名_2', '班级']);
-  assert.deepEqual(rows[1], ['0301', '张三', '90', '张三丰', '1班']);
-  assert.deepEqual(rows[2], ['0302', '李四', '80', '李四', '1班']);
-  assert.deepEqual(rows[3], ['0305', '王五', '70', '', '']);
+  assert.deepEqual(rows[1], ['0301', '张三', 90, '张三丰', '1班']);
+  assert.deepEqual(rows[2], ['0302', '李四', 80, '李四', '1班']);
+  assert.deepEqual(rows[3], ['0305', '王五', 70, '', '']);
 
   const report = await fsp.readFile(r.report, 'utf8');
   for (const kw of ['匹配', '未匹配', '重复键', '缺列', '学号', '0305', '0309', 'join-attach.csv']) {
@@ -200,7 +200,7 @@ test('join：按学号带出姓名/班级，重复键取首并 warning，未匹�
   assert.deepEqual(r2.columns, ['学号', '姓名', '数学', '班级']);
   assert.ok(r2.warnings.some((w) => w.includes('缺少列') && w.includes('不存在的列')), `应警告缺列：${r2.warnings.join(' | ')}`);
   const rows2 = (await readSheet(r2.output)).rows;
-  assert.deepEqual(rows2[1], ['0301', '张三', '90', '1班']);
+  assert.deepEqual(rows2[1], ['0301', '张三', 90, '1班']);
   const report2 = await fsp.readFile(r2.report, 'utf8');
   assert.ok(report2.includes('缺列') && report2.includes('不存在的列'));
 
@@ -212,9 +212,9 @@ test('join：按学号带出姓名/班级，重复键取首并 warning，未匹�
   const r3 = await mergeTables([main, attach, attach2], { outDir: newOut(), action: 'join', keyColumn: '学号' });
   assert.deepEqual(r3.columns, ['学号', '姓名', '数学', '姓名_2', '班级', '电话']);
   const rows3 = (await readSheet(r3.output)).rows;
-  assert.deepEqual(rows3[1], ['0301', '张三', '90', '张三丰', '1班', '13812341234']);
-  assert.deepEqual(rows3[2], ['0302', '李四', '80', '李四', '1班', '']);
-  assert.deepEqual(rows3[3], ['0305', '王五', '70', '', '', '13800001111']);
+  assert.deepEqual(rows3[1], ['0301', '张三', 90, '张三丰', '1班', '13812341234']);
+  assert.deepEqual(rows3[2], ['0302', '李四', 80, '李四', '1班', '']);
+  assert.deepEqual(rows3[3], ['0305', '王五', 70, '', '', '13800001111']);
   assert.equal(r3.matched, 3);
   assert.equal(r3.unmatched, 0);
 });

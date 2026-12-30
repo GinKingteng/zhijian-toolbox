@@ -281,7 +281,7 @@ test('findDuplicates similar：dHash 近似图成组（默认阈值 8）、不�
   assert.deepEqual(r.moved, []);
 });
 
-test('findDuplicates similar + move：移走非保留件、保留件在原位，报告与 outputs 沿用', async () => {
+test('findDuplicates similar + move：只报告、绝不自动移动（防止同版式不同内容被误判后移走）', async () => {
   const base = tmp('dup-similar-move');
   const src = path.join(base, 'src');
   const outDir = path.join(base, 'out');
@@ -290,23 +290,18 @@ test('findDuplicates similar + move：移走非保留件、保留件在原位，
   const b = await makeJpeg(path.join(src, 'b.jpg'), 'a', { quality: 25 });
   const c = await makeJpeg(path.join(src, 'c.jpg'), 'b');
   const bBytes = fs.readFileSync(b);
-  const r = await findDuplicates([a, b, c], { outDir, action: 'move', moveDir, match: 'similar' });
-  assert.equal(r.ok, true);
+  await assert.rejects(
+    () => findDuplicates([a, b, c], { outDir, action: 'move', moveDir, match: 'similar' }),
+    (e) => e.code === 'SIMILAR_MOVE_NOT_ALLOWED',
+  );
+  // 任何文件都不应被移动/删除
+  assert.ok(fs.existsSync(a) && fs.existsSync(b) && fs.existsSync(c), '三个文件都应保持原位');
+  assert.deepEqual(fs.readFileSync(b), bBytes, '文件内容不变');
+  // 只报告模式仍可用
+  const r = await findDuplicates([a, b, c], { outDir, match: 'similar' });
+  assert.equal(r.action, 'report');
   assert.equal(r.groups.length, 1);
-  assert.equal(r.groups[0].keep, a);
-  assert.equal(r.movedCount, 1);
-  assert.ok(fs.existsSync(a), '保留件在原位');
-  assert.ok(!fs.existsSync(b), '非保留近似件已移走');
-  const to = r.moved[0].to;
-  assert.equal(to, path.join(moveDir, 'b.jpg'));
-  assert.deepEqual(fs.readFileSync(to), bBytes, '移动后字节不变');
-  assert.ok(fs.existsSync(c), '不近似图片不移动');
-  assert.equal(path.basename(r.report), '重复文件报告.txt');
-  assert.ok(r.outputs.includes(r.report));
-  assert.ok(r.outputs.includes(to));
-  const text = fs.readFileSync(r.report, 'utf8');
-  assert.ok(text.includes('已移动至'), '报告标明移动去向');
-  assert.ok(text.includes(to));
+  assert.equal(r.movedCount, 0);
 });
 
 // ===========================================================================
