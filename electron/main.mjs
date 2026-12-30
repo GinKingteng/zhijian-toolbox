@@ -15,6 +15,10 @@ import * as mediaExtra from '../src/core/media-extra.mjs';
 import * as pdfExtra from '../src/core/pdf-extra.mjs';
 import * as officeExtra from '../src/core/office-extra.mjs';
 import * as ocrTools from '../src/core/ocr-tools.mjs';
+import * as fileTools from '../src/core/file-tools.mjs';
+import * as tableTools from '../src/core/table-tools.mjs';
+import * as pdfInspect from '../src/core/pdf-inspect.mjs';
+import * as photoId from '../src/core/photo-id.mjs';
 import { baseOf, extOf } from '../src/core/files.mjs';
 import { toUserError, errorCodeOf, UserError } from '../src/core/errors.mjs';
 import { expandInputs, numOr, OUTPUT_FOLDERS, MAX_FILES } from '../src/core/inputs.mjs';
@@ -245,6 +249,8 @@ const KIND_SPECS = {
   'images-pdf': { wantImages: true, wantPdfs: true },
   any: { wantAll: true },
   html: { html: true },
+  tables: { officeExts: ['.xlsx', '.csv', '.tsv'] },
+  texts: { officeExts: ['.txt', '.md', '.csv', '.tsv', '.json', '.log', '.markdown'] },
 };
 const KIND_KEYS = Object.keys(KIND_SPECS);
 function kindOf(kind) { return KIND_KEYS.includes(kind) ? kind : 'images'; }
@@ -261,6 +267,8 @@ function filtersFor(kind) {
     case 'office-legacy': return [{ name: '旧版 Office 文档', extensions: ['doc', 'xls', 'ppt'] }];
     case 'images-pdf': return [{ name: '图片与 PDF', extensions: [...IMG, 'pdf'] }];
     case 'html': return [{ name: '网页与压缩包', extensions: ['html', 'htm', 'zip'] }];
+    case 'tables': return [{ name: '表格', extensions: ['xlsx', 'csv', 'tsv'] }];
+    case 'texts': return [{ name: '文本', extensions: ['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'log'] }];
     case 'any': return [{ name: '所有文件', extensions: ['*'] }];
     default: return [{ name: '图片', extensions: IMG }];
   }
@@ -275,6 +283,8 @@ function pickTitleFor(kind) {
     case 'office-legacy': return '选择旧版 Office 文档';
     case 'images-pdf': return '选择图片或 PDF 文件';
     case 'html': return '选择网页文件或压缩包';
+    case 'tables': return '选择表格文件';
+    case 'texts': return '选择文本文件';
     case 'any': return '选择文件';
     default: return '选择图片';
   }
@@ -310,6 +320,8 @@ function testPickFor(kind) {
   if (kind === 'images-pdf') return arr('images', 'pdfs');
   if (kind === 'office') return arr('office', 'docx', 'pptx', 'xlsx', 'office-legacy', 'doc', 'ppt', 'xls');
   if (kind === 'office-legacy') return arr('office-legacy', 'legacy');
+  if (kind === 'tables') return arr('tables', 'xlsx', 'csv', 'tsv');
+  if (kind === 'texts') return arr('texts', 'txt', 'md', 'csv', 'tsv', 'json', 'log');
   if (kind === 'any') return arr('any', 'files');
   return [];
 }
@@ -391,7 +403,7 @@ async function callCore(toolId, files, o, ctx) {
       return need(mediaExtra, 'annotateImages', '标注打码')(files, { ...base, shapes: o.shapes, ...pick('format', 'quality') });
     case 'image-stitch':
       return need(mediaExtra, 'stitchImages', '拼接图片')(files, {
-        ...base, ...pick('direction', 'gap', 'background', 'filename', 'format', 'quality'),
+        ...base, ...pick('direction', 'gap', 'background', 'filename', 'format', 'quality', 'mode', 'cols', 'rows', 'bg'),
       });
     case 'image-gif': {
       const pos = (v) => (Number(v) > 0 ? Number(v) : undefined);
@@ -545,6 +557,28 @@ async function callCore(toolId, files, o, ctx) {
       };
       return need(mediaExtra, 'batchRenameFiles', '批量重命名')(files, opts);
     }
+
+    // ── 1.2.0 新增工具（A1/A6/A2/A5/A4） ──
+    case 'file-checksum':
+      return need(fileTools, 'verifyFiles', '文件校验')(files, {
+        ...base, ...pick('algo', 'expected', 'report'),
+      });
+    case 'table-convert':
+      return need(tableTools, 'convertTables', '表格转换')(files, {
+        ...base, ...pick('to', 'sheet', 'sep', 'bom', 'safe'),
+      });
+    case 'pdf-inspect':
+      return need(pdfInspect, 'inspectPdfs', 'PDF 体检')(files, {
+        ...base, ...pick('report', 'password'),
+      });
+    case 'image-idphoto':
+      return need(photoId, 'makeIdPhotos', '证件照排版')(files, {
+        ...base, ...pick('spec', 'dpi', 'custom', 'fit', 'pad', 'layout'),
+      });
+    case 'text-tidy':
+      return need(fileTools, 'tidyTexts', '文本整理')(files, {
+        ...base, ...pick('trim', 'dropEmpty', 'dedupe', 'sort', 'case', 'eol', 'mdTable', 'bom', 'stats'),
+      });
     default:
       throw new UserError('BAD_TOOL', '未知的工具');
   }
