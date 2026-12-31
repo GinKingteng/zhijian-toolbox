@@ -743,8 +743,6 @@ html[data-theme="dark"] .toast { background: #e7f3f0; color: #102422; }
  * 编辑网页（全屏专注工作区）—— 全部以 .he- 为前缀
  * ============================================================ */
 #htmlEditor { position: fixed; inset: 0; z-index: 120; background: var(--bg); color: var(--text); }
-body.is-mac .he-top { padding-left: 86px; }
-body.is-win .he-top { padding-right: 148px; }
 #modalRoot { position: fixed; inset: 0; z-index: 200; pointer-events: none; }
 #modalRoot .modal-backdrop { pointer-events: auto; }
 .he-back-btn { width: auto !important; flex: 0 0 auto; padding: 0 10px !important; gap: 4px; }
@@ -752,17 +750,26 @@ body.is-win .he-top { padding-right: 148px; }
 #htmlEditor[hidden] { display: none !important; }
 .he-shell { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; font-family: var(--font); font-size: 13px; line-height: 1.5; background: var(--bg); color: var(--text); }
 .he-shell button, .he-shell input, .he-shell select, .he-shell textarea { font-family: inherit; font-size: inherit; }
-.he-top { display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 6px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto; -webkit-app-region: drag; }
+/* 顶栏分两层：标题行单独常驻（应用名 · 文件名 + 自动保存），工具行在其下；
+   Mac 红黄绿按钮 / Windows 窗口按钮的留白只加在标题行，窄窗口只让工具行换行。 */
+.he-top { display: flex; flex-direction: column; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto; -webkit-app-region: drag; }
 .he-top button, .he-top input, .he-top select, .he-top a { -webkit-app-region: no-drag; }
-.he-top-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.he-titlebar { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 16px; -webkit-app-region: drag; }
+body.is-mac .he-titlebar { min-height: 52px; padding-left: 86px; }
+body.is-win .he-titlebar { min-height: 53px; padding-right: 148px; }
+.he-title-group { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.he-app-name { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .3px; white-space: nowrap; }
+.he-title-sep { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.he-toolsbar { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; padding: 5px 14px; border-top: 1px solid var(--line); background: var(--panel); flex: 0 0 auto; -webkit-app-region: drag; }
+.he-top-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 0 auto; }
 .he-top-left > .he-btn, .he-top-right > .he-btn { flex: 0 0 auto; }
-@media (max-width: 1400px) { .he-top { flex-wrap: wrap; row-gap: 6px; } .he-top-left { flex: 1 1 100%; } .he-top-right { flex-wrap: wrap; } }
-.he-top-right { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.he-top-right { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; flex-wrap: wrap; }
+.he-tools-gap { flex: 1 1 0; min-width: 0; }
 .he-devices { display: flex; gap: 3px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 3px; flex: 0 0 auto; }
 .he-devices .he-dev { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; font-size: 12px; color: var(--text-2); }
 .he-devices .he-dev.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-.he-file-name { flex: 0 1 auto; min-width: 48px; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
-.he-autosave { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.he-file-name { flex: 0 1 auto; min-width: 0; font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.he-autosave { flex: 0 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .he-autosave[data-failed="1"] { color: var(--danger); cursor: pointer; }
 .he-mm-btn { display: none; }
 .he-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 30px; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); cursor: pointer; font-size: 12.5px; transition: background .12s, border-color .12s; white-space: nowrap; }
@@ -1000,6 +1007,30 @@ body.is-win .he-top { padding-right: 148px; }
 .he-shell.he-previewing .he-floats .he-ctx { display: none; }
 .he-shell.he-previewing .he-stage { padding-top: 12px; }
 .he-shell.he-previewing .he-sheet-mask { z-index: 90; }
+/* 互动浏览（运行网页原脚本，点开隐藏画面后再进入编辑） */
+.he-iabar { flex: 0 0 auto; padding: 8px 12px 6px; background: var(--info-soft, #edf5ff); border-bottom: 1px solid var(--line); font-size: 12.5px; display: flex; flex-direction: column; gap: 5px; }
+.he-iabar[hidden] { display: none; }
+.he-ia-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.he-ia-title { font-weight: 600; color: var(--text); }
+.he-ia-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.he-ia-path { font-size: 12px; color: var(--muted); max-width: 560px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.he-ia-entries { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 96px; overflow: auto; padding-top: 2px; }
+.he-ia-entries-label { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
+.he-ia-chip { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.he-ia-empty { font-size: 12px; color: var(--muted); }
+.he-shell.he-interacting .he-left,
+.he-shell.he-interacting .he-right,
+.he-shell.he-interacting .he-toolbar,
+.he-shell.he-interacting .he-statusbar,
+.he-shell.he-interacting .he-floats .he-selbar,
+.he-shell.he-interacting .he-floats .he-textbar,
+.he-shell.he-interacting .he-floats .he-ctx { display: none; }
+.he-shell.he-interacting .he-toolsbar { display: none; }
+.he-shell.he-interacting .he-stage { padding-top: 0; }
+.he-shell.he-interacting .he-stage-inner { width: 100% !important; left: 0 !important; transform: none !important; top: 0; box-shadow: none; }
+.he-shell.he-interacting .he-stage-spacer { display: none; }
+.he-shell.he-interacting .he-overlay { pointer-events: none; visibility: hidden; }
+
 @media (max-width: 1180px) {
   .he-left { width: 210px; flex-basis: 210px; }
   .he-right { width: 292px; flex-basis: 292px; }
@@ -1010,20 +1041,15 @@ body.is-win .he-top { padding-right: 148px; }
   .he-shell { font-size: 12.5px; }
   .he-right { width: 276px; flex-basis: 276px; }
   .he-tree-tools { flex-wrap: wrap; }
-  .he-file-name { max-width: 140px; }
   .he-top-right .he-btn { padding: 4px 7px; }
-  .he-autosave { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .he-spin { animation: none; }
 }
 
-/* 编辑网页：顶部栏在窄窗口下可换行，保证 960 宽也点得到 */
-.he-top { flex-wrap: wrap; height: auto; min-height: 54px; padding: 6px 14px; row-gap: 6px; }
-.he-top-left { flex-wrap: wrap; overflow: visible; }
+/* 编辑网页：标题行始终常驻；窄窗口只让工具行换行，保证 960 宽也点得到 */
 @media (max-width: 1180px) {
   .he-top-right { flex-wrap: wrap; }
-  .he-devices { order: 3; }
 }
 
 /* 组件安装进度 */

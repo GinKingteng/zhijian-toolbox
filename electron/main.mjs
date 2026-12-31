@@ -35,7 +35,7 @@ import { MAX_HTML_BYTES, MAX_HTML_SAVE_BYTES, MAX_HTML_IMAGE_BYTES, isHtmlFile, 
 import {
   readTable, defaultExportPath, ensureExportExtension, assertExportTarget,
   exportHtmlFile, exportFolder, exportZip, exportPng, exportPdf,
-  openUrlHtml, createHtmlTemplate, loadHtmlEntry, EXPORT_FORMATS,
+  openUrlHtml, createHtmlTemplate, loadHtmlEntry, inlineHtmlLocalAssets, EXPORT_FORMATS,
 } from './html-export.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1082,6 +1082,23 @@ ipcMain.on('zhijian:request-paste', (event) => {
     }
   }
 
+// 互动浏览文档写入系统临时目录，用 file:// 地址加载：srcdoc 会继承编辑器页面的 CSP（script-src 'self'），
+// 导致原网页脚本被拦；独立文档不受它约束，只受本次注入的沙箱策略约束。
+const iaTempFiles = new Set();
+function writeInteractiveDoc(html, key) {
+  const safe = String(key || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `t${Date.now().toString(36)}`;
+  const file = path.join(app.getPath('temp'), `zj-html-interactive-${process.pid}-${safe}.html`);
+  fs.writeFileSync(file, String(html), 'utf8');
+  iaTempFiles.add(file);
+  return file;
+}
+function cleanupInteractiveDocs(keep) {
+  for (const f of Array.from(iaTempFiles)) {
+    if (keep && f === keep) continue;
+    try { fs.rmSync(f, { force: true }); iaTempFiles.delete(f); } catch { /* ignore */ }
+  }
+}
+
 ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
   try {
     const p = payload && typeof payload === 'object' ? payload : {};
@@ -1266,6 +1283,28 @@ ipcMain.handle('zhijian:invoke', async (event, action, payload) => {
       if (!target) throw new UserError('BAD_HTML', '请选择网页文件、文件夹或压缩包');
       const data = await loadHtmlEntry(target, { tempRoot: app.getPath('temp') });
       return { ok: true, data };
+    }
+    if (action === 'html-interactive-open') {
+      const html = typeof p.html === 'string' ? p.html : '';
+      if (!html) throw new UserError('BAD_HTML', '没有可预览的网页内容');
+      if (html.length > 128 * 1024 * 1024) throw new UserError('TOO_LARGE', '网页内容过大，暂时无法互动浏览');
+      const file = writeInteractiveDoc(html, p.key);
+      cleanupInteractiveDocs(file);
+      return { ok: true, data: { url: pathToFileURL(file).href } };
+    }
+    if (action === 'html-inline-assets') {
+      // 互动浏览前把本地图片/样式/脚本内联，使隔离沙箱里的页面（不联网）也能正常运行/显示。
+      const html = typeof p.html === 'string' ? p.html : '';
+      const source = typeof p.sourcePath === 'string' ? p.sourcePath : '';
+      if (!html || !source) return { ok: true, data: { html, inlined: false } };
+      try {
+        const inlined = await inlineHtmlLocalAssets(html, source, documentsDir());
+        // 防超大内联结果拖垮渲染层内存：超过 64 MB 退回原文（外部相对资源将由 CSP 拦下并提示）。
+        if (inlined.length > 64 * 1024 * 1024) return { ok: true, data: { html, inlined: false, reason: 'TOO_LARGE' } };
+        return { ok: true, data: { html: inlined, inlined: inlined !== html } };
+      } catch {
+        return { ok: true, data: { html, inlined: false } };
+      }
     }
     if (action === 'html-render-dynamic') {
       const html = typeof p.html === 'string' ? p.html : '';
@@ -1745,6 +1784,7 @@ app.on('before-quit', (event) => {
   usage.shutdown({ reason: 'quit', timeoutMs: 1500 }).catch(() => {}).finally(finish);
 });
 
+app.on('will-quit', () => { cleanupInteractiveDocs(''); });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

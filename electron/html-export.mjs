@@ -1154,6 +1154,9 @@ async function extractZipHtml(zipPath, st, tempRoot) {
 export async function loadHtmlEntry(target, options = {}) {
   const p = typeof target === 'string' ? target.trim() : '';
   if (!p) throw new UserError('BAD_HTML', '请选择 .html 或 .htm 文件');
+  if (extOf(p) === '.rp') {
+    throw new UserError('BAD_HTML', '这是 Axure 工程文件（.rp），不能当作网页直接编辑。请先在 Axure 里「发布到本地」导出网页（.html 或文件夹），再用「编辑网页」打开。');
+  }
   let st;
   try { st = await fsp.stat(p); } catch { throw new UserError('OPEN_FAILED', '文件不存在或已被移动'); }
   let entryPath = '';

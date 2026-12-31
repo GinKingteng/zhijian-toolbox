@@ -1,6 +1,7 @@
 // 指间轻转 · 编辑网页（全屏专注的静态快照编辑器）
 // 导出模块：mount(root, opts) / drafts() / draftInfo() / clearDrafts()
 // 所有页面状态通过覆盖层实现；不改写/不注入脚本到导出的 HTML（保留原网页互动时原脚本照旧）。
+import { buildInteractiveDoc, sanitizeInteractiveCapture, IA_KEY } from './html-interactive.js';
 
 const MAX_STACK = 120;
 const MAX_LOG = 200;
@@ -39,9 +40,9 @@ function pad2(n) { return String(n).padStart(2, '0'); }
 /* ---------- 草稿存储（localStorage） ---------- */
 function readIndex() { return LS.get(DRAFT_INDEX, {}) || {}; }
 function readDraft(path) { return LS.get(DRAFT_PREFIX + path, null); }
-function storeDraft(path, name, html) {
+function storeDraft(path, name, html, captured) {
   const t = Date.now();
-  if (!LS.set(DRAFT_PREFIX + path, { path, name, html, savedAt: t })) return 0;
+  if (!LS.set(DRAFT_PREFIX + path, { path, name, html, savedAt: t, captured: !!captured })) return 0;
   const idx = readIndex();
   idx[path] = { path, name, savedAt: t, size: String(html || '').length };
   if (!LS.set(DRAFT_INDEX, idx)) return 0;
@@ -127,6 +128,12 @@ export function mount(root, opts) {
   const savedExportPrefs = readExportPrefs();
   const S = {
     path: cfg.path || '', sourcePath: cfg.path || '', entryPath: '', name: '', dir: '', scriptHeavy: false,
+    // 原始载入文本（进入互动浏览时运行它；有编辑时用当前编辑快照 serialize('edit')）。
+    sourceHtml: '',
+    // 互动浏览：在隔离 iframe 里运行原网页脚本，点开隐藏页面/弹窗后再抓取当前画面进入编辑。
+    interactive: false, iaToken: '', iaEntries: [], iaPath: [], iaReady: false, iaAllowExternal: false,
+    iaEditBefore: '', iaCaptureWait: null, iaTimer: 0, iaCapturing: false,
+    interactiveCaptured: false,
     baseUrl: cfg.baseUrl || '',
     // 从网址打开 / 新建网页时，页面内容由主进程直接给出，不落盘，也不走 html-load。
     pendingHtml: typeof cfg.html === 'string' ? cfg.html : '',
@@ -161,28 +168,40 @@ export function mount(root, opts) {
   shell.id = 'htmlEditorShell';
   shell.innerHTML = [
     '<header class="he-top" id="heTop">',
-    '  <div class="he-top-left">',
+    // 第一层：标题行常驻（应用名 · 文件名 + 自动保存状态）。Mac 红黄绿按钮 / Windows 窗口按钮只占这一行。
+    '  <div class="he-titlebar" id="heTitlebar">',
     '    <button type="button" class="he-btn he-icon-btn he-back-btn" id="heBack" data-testid="he-back" title="' + esc(t('he.backWorkbench')) + '" aria-label="' + esc(t('he.backWorkbench')) + '">←<span class="he-back-label">' + esc(t('he.backWorkbench')) + '</span></button>',
-    '    <span class="he-file-name" id="heFileName" data-testid="he-file-name"></span>',
+    '    <div class="he-title-group">',
+    '      <span class="he-app-name">' + esc(t('app.name')) + '</span>',
+    '      <span class="he-title-sep" aria-hidden="true">·</span>',
+    '      <span class="he-file-name" id="heFileName" data-testid="he-file-name"></span>',
+    '    </div>',
     '    <span class="he-autosave" id="heAutoSave" data-testid="he-autosave" role="status"></span>',
-    '    <button type="button" class="he-btn" id="heOpenBtn" data-testid="he-open-btn" title="' + esc(t('he.openFile')) + '">' + esc(t('he.openFile')) + '</button>',
-    '    <button type="button" class="he-btn" id="heSaveDraft" data-testid="he-save-draft" title="' + esc(t('he.saveDraft')) + '">' + esc(t('he.saveDraft')) + '</button>',
-    '    <button type="button" class="he-btn he-mm-btn" id="heMM" data-testid="he-menu-main" title="' + esc(t('menu.label')) + '" aria-label="' + esc(t('menu.label')) + '">☰</button>',
     '  </div>',
-    '  <div class="he-devices" role="group" aria-label="' + esc(t('he.deviceLabel')) + '">',
-    '    <button type="button" class="he-btn he-dev" data-device="desktop" id="heDevDesktop" data-testid="he-device-desktop">' + esc(t('he.device.desktop')) + '</button>',
-    '    <button type="button" class="he-btn he-dev" data-device="tablet" id="heDevTablet" data-testid="he-device-tablet">' + esc(t('he.device.tablet')) + '</button>',
-    '    <button type="button" class="he-btn he-dev" data-device="mobile" id="heDevMobile" data-testid="he-device-mobile">' + esc(t('he.device.mobile')) + '</button>',
-    '  </div>',
-    '  <div class="he-top-right">',
-    '    <button type="button" class="he-btn he-icon-btn" id="heUndo" data-testid="he-undo" title="' + esc(t('he.undo')) + '" aria-label="' + esc(t('he.undo')) + '">↶</button>',
-    '    <button type="button" class="he-btn he-icon-btn" id="heRedo" data-testid="he-redo" title="' + esc(t('he.redo')) + '" aria-label="' + esc(t('he.redo')) + '">↷</button>',
-    '    <button type="button" class="he-btn" id="heFindBtn" data-testid="he-find-btn">' + esc(t('he.find')) + '</button>',
-    '    <button type="button" class="he-btn" id="heCheckBtn" data-testid="he-check-btn">' + esc(t('he.checkTitle')) + ' <span class="he-badge" id="heCheckBadge" data-testid="he-check-badge" hidden></span></button>',
-    '    <button type="button" class="he-btn" id="heLogBtn" data-testid="he-log-btn">' + esc(t('he.logTitle')) + '</button>',
-    '    <button type="button" class="he-btn" id="heRestoreBtn" data-testid="he-restore-btn" title="' + esc(t('he.resetElem')) + '">' + esc(t('he.resetElem')) + '</button>',
-    '    <button type="button" class="he-btn he-icon-btn" id="heHelpBtn" data-testid="he-help-btn" title="' + esc(t('he.shortcuts')) + '" aria-label="' + esc(t('he.shortcuts')) + '">?</button>',
-    '    <button type="button" class="he-btn he-primary" id="heExportBtn" data-testid="he-export-btn">' + esc(t('he.exportTitle')) + '…</button>',
+    // 第二层：工具行；窗口窄时只在这一层内换行，标题行始终完整。
+    '  <div class="he-toolsbar" id="heToolsbar">',
+    '    <div class="he-top-left">',
+    '      <button type="button" class="he-btn" id="heOpenBtn" data-testid="he-open-btn" title="' + esc(t('he.openFile')) + '">' + esc(t('he.openFile')) + '</button>',
+    '      <button type="button" class="he-btn" id="heSaveDraft" data-testid="he-save-draft" title="' + esc(t('he.saveDraft')) + '">' + esc(t('he.saveDraft')) + '</button>',
+    '      <button type="button" class="he-btn he-mm-btn" id="heMM" data-testid="he-menu-main" title="' + esc(t('menu.label')) + '" aria-label="' + esc(t('menu.label')) + '">☰</button>',
+    '    </div>',
+    '    <div class="he-devices" role="group" aria-label="' + esc(t('he.deviceLabel')) + '">',
+    '      <button type="button" class="he-btn he-dev" data-device="desktop" id="heDevDesktop" data-testid="he-device-desktop">' + esc(t('he.device.desktop')) + '</button>',
+    '      <button type="button" class="he-btn he-dev" data-device="tablet" id="heDevTablet" data-testid="he-device-tablet">' + esc(t('he.device.tablet')) + '</button>',
+    '      <button type="button" class="he-btn he-dev" data-device="mobile" id="heDevMobile" data-testid="he-device-mobile">' + esc(t('he.device.mobile')) + '</button>',
+    '    </div>',
+    '    <span class="he-tools-gap"></span>',
+    '    <div class="he-top-right">',
+    '      <button type="button" class="he-btn he-icon-btn" id="heUndo" data-testid="he-undo" title="' + esc(t('he.undo')) + '" aria-label="' + esc(t('he.undo')) + '">↶</button>',
+    '      <button type="button" class="he-btn he-icon-btn" id="heRedo" data-testid="he-redo" title="' + esc(t('he.redo')) + '" aria-label="' + esc(t('he.redo')) + '">↷</button>',
+    '      <button type="button" class="he-btn" id="heFindBtn" data-testid="he-find-btn">' + esc(t('he.find')) + '</button>',
+    '      <button type="button" class="he-btn" id="heCheckBtn" data-testid="he-check-btn">' + esc(t('he.checkTitle')) + ' <span class="he-badge" id="heCheckBadge" data-testid="he-check-badge" hidden></span></button>',
+    '      <button type="button" class="he-btn" id="heLogBtn" data-testid="he-log-btn">' + esc(t('he.logTitle')) + '</button>',
+    '      <button type="button" class="he-btn" id="heRestoreBtn" data-testid="he-restore-btn" title="' + esc(t('he.resetElem')) + '">' + esc(t('he.resetElem')) + '</button>',
+    '      <button type="button" class="he-btn he-icon-btn" id="heHelpBtn" data-testid="he-help-btn" title="' + esc(t('he.shortcuts')) + '" aria-label="' + esc(t('he.shortcuts')) + '">?</button>',
+    '      <button type="button" class="he-btn" id="heInteractBtn" data-testid="he-interact-btn" aria-pressed="false">' + esc(t('he.interactive')) + '</button>',
+    '      <button type="button" class="he-btn he-primary" id="heExportBtn" data-testid="he-export-btn">' + esc(t('he.exportTitle')) + '…</button>',
+    '    </div>',
     '  </div>',
     '</header>',
     '<div class="he-banner" id="heBanner" hidden></div>',
@@ -206,6 +225,15 @@ export function mount(root, opts) {
     '    </div>',
     '    <div class="he-banner he-resp-banner" id="heRespBanner" hidden></div>',
     '    <div class="he-banner he-preview-banner" id="hePreviewBanner" hidden>' + esc(t('he.previewHint')) + '</div>',
+    '    <div class="he-iabar" id="heIABar" data-testid="he-iabar" hidden>',
+    '      <div class="he-ia-row"><span class="he-ia-title">' + esc(t('he.iaTitle')) + '</span><span class="he-ia-path" id="heIAPath" data-testid="he-ia-path"></span><span class="he-grow"></span>',
+    '        <label class="he-inline-check"><input type="checkbox" id="heIAExternal" data-testid="he-ia-external"> ' + esc(t('he.iaAllowExternal')) + '</label>',
+    '        <button type="button" class="he-btn" id="heIAReset" data-testid="he-ia-reset">' + esc(t('he.iaReset')) + '</button>',
+    '        <button type="button" class="he-btn" id="heIAExit" data-testid="he-ia-exit">' + esc(t('he.iaExit')) + '</button>',
+    '        <button type="button" class="he-btn he-primary" id="heIACapture" data-testid="he-ia-capture">' + esc(t('he.iaCapture')) + '</button></div>',
+    '      <div class="he-ia-hint">' + esc(t('he.iaHint')) + '</div>',
+    '      <div class="he-ia-entries" id="heIAEntries" data-testid="he-ia-entries"></div>',
+    '    </div>',
     '    <div class="he-canvas" id="heCanvas">',
     '    <div class="he-stage" id="heStage">',
     '      <div class="he-stage-empty" id="heStageEmpty" hidden>' + esc(t('he.canvasEmpty')) + '</div>',
@@ -244,6 +272,8 @@ export function mount(root, opts) {
     undo: $('#heUndo'), redo: $('#heRedo'), checkBadge: $('#heCheckBadge'), checkBtn: $('#heCheckBtn'),
     zoomSel: $('#heZoomSel'), respBtn: $('#heRespBtn'), respReset: $('#heRespResetBtn'), gridChk: $('#heGridChk'), snapChk: $('#heSnapChk'),
     previewBtn: $('#hePreviewBtn'), tabTree: null, tabPages: null, dropHint: $('#heDropHint'),
+    interactBtn: $('#heInteractBtn'), iaBar: $('#heIABar'), iaPath: $('#heIAPath'), iaEntries: $('#heIAEntries'),
+    iaReset: $('#heIAReset'), iaCapture: $('#heIACapture'), iaExit: $('#heIAExit'), iaExternal: $('#heIAExternal'),
     mm: $('#heMM'), saveDraft: $('#heSaveDraft'), openBtn: $('#heOpenBtn'),
   };
 
@@ -597,6 +627,9 @@ export function mount(root, opts) {
       S.doc = E.frame.contentDocument;
     } catch (err) { S.doc = null; }
     if (!S.doc || !S.doc.body) { toast(t('he.loading')); return; }
+    // 本次加载的标记用后即删：不让它进入撤销栈 / 导出。
+    const _loadMark = S.doc.querySelector('meta[name="zj-he-load-token"]');
+    if (_loadMark) _loadMark.remove();
     ensureMeta(S.doc, false);
     if (!S.doc.getElementById('zj-he-resp')) {
       const st = S.doc.createElement('style'); st.id = 'zj-he-resp'; st.setAttribute('data-zj-internal', '1'); S.doc.head.appendChild(st);
@@ -629,6 +662,7 @@ export function mount(root, opts) {
     updateStageEmpty();
   }
   function updateStageEmpty() {
+    if (S.interactive) { E.stageEmpty.hidden = true; return; }
     if (!S.doc || !S.doc.body) { E.stageEmpty.hidden = false; return; }
     const has = Array.from(S.doc.body.children).some((n) => !TREE_SKIP.has(n.tagName) && n.getAttribute('data-zj-id'));
     E.stageEmpty.hidden = has || !!S.preview;
@@ -642,7 +676,7 @@ export function mount(root, opts) {
     } catch { /* ignore */ }
   }
   function applyScale() {
-    if (!S.doc) return;
+    if (S.interactive || !S.doc) return;
     let w = BASE_W[S.device];
     let z;
     const stageW = E.stage.clientWidth || 800;
@@ -837,7 +871,7 @@ export function mount(root, opts) {
     let html = '';
     try { html = serialize('edit'); } catch { html = ''; }
     if (!html) return false;
-    const ts = storeDraft(draftKey(), S.name, html);
+    const ts = storeDraft(draftKey(), S.name, html, S.interactiveCaptured);
     if (!ts) {
       E.autosave.textContent = t('he.autosave.failed');
       E.autosave.setAttribute('data-failed', '1');
@@ -879,16 +913,38 @@ export function mount(root, opts) {
   function loadFrameFromHtml(html) {
     return new Promise((resolve) => {
       let done = false;
+      const token = 'zjld' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       const finish = () => {
         if (done) return; done = true;
         try { E.frame.removeEventListener('load', onLoad); } catch { /* ignore */ }
         try { afterFrameLoad(); } catch (err) { console.error('[html-editor] frame load', err); }
         resolve();
       };
-      const onLoad = () => finish();
+      const onLoad = () => {
+        // 切换沙箱属性 / 移除地址会触发旧文档的加载，旧 load 可能晚到；确认是本次文档才接管，
+        // 否则新文档会错过事件、失去选中与双击编辑能力（捕获后尤其容易遇到）。
+        try {
+          const d = E.frame.contentDocument;
+          const mk = d && d.head ? d.head.querySelector('meta[name="zj-he-load-token"]') : null;
+          if (!mk || mk.getAttribute('content') !== token) return;
+        } catch { return; }
+        finish();
+      };
       E.frame.addEventListener('load', onLoad);
-      try { E.frame.srcdoc = buildEditDoc(html); } catch { finish(); return; }
-      setTimeout(finish, 3500);
+      try {
+        let doc = buildEditDoc(html);
+        doc = doc.replace(/<head(\s[^>]*)?>/i, (m) => m + '<meta name="zj-he-load-token" content="' + token + '">');
+        E.frame.removeAttribute('src');
+        E.frame.srcdoc = doc;
+      } catch { finish(); return; }
+      setTimeout(() => {
+        try {
+          const d = E.frame.contentDocument;
+          const mk = d && d.head ? d.head.querySelector('meta[name="zj-he-load-token"]') : null;
+          if (mk && mk.getAttribute('content') === token) finish();
+        } catch { /* ignore */ }
+      }, 3500);
+      setTimeout(finish, 9000);
     });
   }
 
@@ -913,6 +969,7 @@ export function mount(root, opts) {
   }
   function currentEl() { const els = selElements(); return els.length === 1 ? els[0] : (els[0] || null); }
   function refreshOverlay() {
+    if (S.interactive) { E.overlay.innerHTML = ''; E.selBar.hidden = true; E.textBar.hidden = true; E.ctx.hidden = true; return; }
     if (!S.doc || S.preview) { E.overlay.innerHTML = ''; E.selBar.hidden = true; E.textBar.hidden = true; E.ctx.hidden = true; return; }
     const z = S.scale;
     const els = selElements();
@@ -952,6 +1009,7 @@ export function mount(root, opts) {
     return { x: sr.left + E.inner.offsetLeft - E.stage.scrollLeft, y: sr.top + E.inner.offsetTop - E.stage.scrollTop, w: E.stage.clientWidth, h: E.stage.clientHeight };
   }
   function positionFloats(els) {
+    if (S.interactive) return;
     const z = S.scale;
     const cr = E.canvas.getBoundingClientRect();
     const o = stageOrigin();
@@ -2462,7 +2520,7 @@ export function mount(root, opts) {
     if (tg.getAttribute('data-he-textsize')) { applyTextSize(tg.value); return; }
     const f = tg.getAttribute('data-he-find');
     if (f === 'cs' || f === 'whole') { S.find.cs = !!(E.findBar.querySelector('[data-he-find="cs"]') || {}).checked; S.find.whole = !!(E.findBar.querySelector('[data-he-find="whole"]') || {}).checked; doFind(); }
-    if (tg.name === 'heExportMode') { S.exportMode = (tg.value === 'freeze' || S.dynamicRendered) ? 'freeze' : 'keep'; }
+    if (tg.name === 'heExportMode') { const keepAllowed = !S.dynamicRendered || S.interactiveCaptured === true; S.exportMode = (tg.value === 'freeze' || !keepAllowed) ? 'freeze' : 'keep'; }
     if (tg.name === 'heExportFmt') {
       const v = tg.value;
       if (!exportFormatOk(v)) return;
@@ -2470,7 +2528,7 @@ export function mount(root, opts) {
       const interactive = exportFormatIsInteractive(v);
       const block = E.sheetBody.querySelector('[data-export-scriptblock]');
       if (block) block.classList.toggle('is-disabled', !interactive);
-      const keepAllowed = !S.dynamicRendered;
+      const keepAllowed = !S.dynamicRendered || S.interactiveCaptured === true;
       E.sheetBody.querySelectorAll('input[name="heExportMode"]').forEach((r) => {
         r.disabled = !interactive || (r.value === 'keep' && !keepAllowed);
         // 固定格式（PDF/图片）或动态渲染页面总是勾选“固定为现在的样子”；否则恢复用户之前的选择。
@@ -2513,6 +2571,7 @@ export function mount(root, opts) {
     S.bannerTimer = setTimeout(() => { E.banner.hidden = true; E.banner.innerHTML = ''; }, 6000);
   }
   function togglePreview() {
+    if (S.interactive) return;
     S.preview = !S.preview;
     E.shell.classList.toggle('he-previewing', S.preview);
     E.previewBtn.classList.toggle('on', S.preview);
@@ -2522,6 +2581,159 @@ export function mount(root, opts) {
     if (S.preview) { if (S.editing) finishEdit(true); closeCtx(); }
     refreshOverlay();
     updateStageEmpty();
+  }
+  /* ============================================================
+   * 互动浏览：在隔离 iframe 里运行原网页脚本，点开菜单/弹窗/隐藏页面后再抓取当前画面编辑
+   * ============================================================ */
+  function interactiveSourceHtml() {
+    try { if (S.interactiveCaptured || S.dirty) return serialize('edit'); } catch { /* ignore */ }
+    if (S.sourceHtml) return S.sourceHtml;
+    try { return serialize('edit'); } catch { return ''; }
+  }
+  function postInteractive(msg) {
+    if (!S.interactive || !S.iaToken) return;
+    try { E.frame.contentWindow.postMessage(Object.assign({ [IA_KEY]: S.iaToken }, msg), '*'); } catch { /* ignore */ }
+  }
+  function renderInteractiveBar() {
+    if (!E.iaBar) return;
+    if (E.iaPath) E.iaPath.textContent = S.iaPath.length ? t('he.iaPath') + S.iaPath.join(' › ') : t('he.iaPath') + t('he.iaStart');
+    if (E.iaEntries) {
+      const list = Array.isArray(S.iaEntries) ? S.iaEntries : [];
+      const label = '<span class="he-ia-entries-label">' + esc(t('he.iaEntries')) + '</span>';
+      E.iaEntries.innerHTML = list.length
+        ? label + list.map((e, i) => '<button type="button" class="he-btn he-ia-chip" data-ia-entry="' + i + '" data-testid="he-ia-entry">' + esc(String((e && e.label) || '')) + '</button>').join('')
+        : label + '<span class="he-ia-empty">' + esc(t('he.iaNoEntries')) + '</span>';
+    }
+    if (E.iaExternal) E.iaExternal.checked = !!S.iaAllowExternal;
+  }
+  function onInteractiveMessage(ev) {
+    if (!S.interactive || !ev || !ev.data || ev.data[IA_KEY] !== S.iaToken) return;
+    try { if (ev.source !== E.frame.contentWindow) return; } catch { /* ignore */ }
+    const d = ev.data;
+    if (d.type === 'ready') {
+      S.iaReady = true;
+      postInteractive({ type: 'rescan' });
+    } else if (d.type === 'entries' && Array.isArray(d.entries)) {
+      S.iaEntries = d.entries.filter((e) => e && typeof e === 'object').map((e) => ({ label: String(e.label || ''), tag: String(e.tag || '') }));
+      renderInteractiveBar();
+    } else if (d.type === 'step') {
+      const label = String(d.label == null ? '' : d.label).trim();
+      if (label) {
+        S.iaPath.push(label);
+        if (S.iaPath.length > 20) S.iaPath = S.iaPath.slice(-20);
+        renderInteractiveBar();
+      }
+    } else if (d.type === 'notice') {
+      toast(String(d.message || ''));
+    } else if (d.type === 'captured' && typeof d.html === 'string') {
+      const w = S.iaCaptureWait; S.iaCaptureWait = null;
+      if (w) w(d.html);
+    }
+  }
+  function iaFrameHeight() { return Math.max(560, Math.min(900, Math.round((window.innerHeight || 900) * 0.72))); }
+  async function loadInteractiveFrame() {
+    if (!S.interactive) return;
+    if (S.iaTimer) { clearTimeout(S.iaTimer); S.iaTimer = 0; }
+    S.iaReady = false; S.iaCaptureWait = null; S.iaEntries = [];
+    renderInteractiveBar();
+    let src = interactiveSourceHtml();
+    if (S.entryPath || S.path) {
+      try {
+        const res = await put('html-inline-assets', { html: src, sourcePath: S.entryPath || S.path });
+        if (res && res.ok && res.data && typeof res.data.html === 'string' && res.data.inlined) src = res.data.html;
+      } catch { /* 退回原文本：本地外链资源可能在沙箱里不加载 */ }
+    }
+    if (!S.interactive) return;
+    let doc = '';
+    try { doc = buildInteractiveDoc(src, { token: S.iaToken, allowExternal: S.iaAllowExternal }); } catch { toast(t('he.iaLoadFailed')); return; }
+    let url = '';
+    try {
+      const r = await put('html-interactive-open', { html: doc, key: S.iaToken });
+      if (r && r.ok && r.data && typeof r.data.url === 'string') url = r.data.url;
+    } catch { /* ignore */ }
+    if (!S.interactive) return;
+    if (!url) { toast(t('he.iaLoadFailed')); return; }
+    E.overlay.innerHTML = '';
+    E.selBar.hidden = true; E.textBar.hidden = true; E.ctx.hidden = true;
+    E.frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+    E.frame.style.height = iaFrameHeight() + 'px';
+    E.frame.removeAttribute('srcdoc');
+    E.frame.setAttribute('src', url + (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + Date.now());
+    S.iaTimer = setTimeout(() => { if (S.interactive && !S.iaReady) toast(t('he.iaNotReady')); }, 6000);
+  }
+  async function enterInteractive() {
+    if (S.busy || S.interactive) return;
+    if (S.editing) finishEdit(true);
+    if (S.preview) togglePreview();
+    S.iaEditBefore = '';
+    try { S.iaEditBefore = serialize('edit'); } catch { S.iaEditBefore = ''; }
+    S.iaToken = 'ia' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    S.iaEntries = []; S.iaPath = []; S.iaReady = false;
+    S.interactive = true;
+    E.shell.classList.add('he-interacting');
+    if (E.interactBtn) { E.interactBtn.classList.add('on'); E.interactBtn.setAttribute('aria-pressed', 'true'); E.interactBtn.textContent = t('he.interactiveOn'); }
+    if (E.iaBar) E.iaBar.hidden = false;
+    renderInteractiveBar();
+    await loadInteractiveFrame();
+  }
+  function resetInteractiveUi() {
+    if (S.iaTimer) { clearTimeout(S.iaTimer); S.iaTimer = 0; }
+    S.interactive = false; S.iaReady = false; S.iaCaptureWait = null; S.iaEntries = [];
+    E.shell.classList.remove('he-interacting');
+    if (E.iaBar) E.iaBar.hidden = true;
+    if (E.interactBtn) { E.interactBtn.classList.remove('on'); E.interactBtn.setAttribute('aria-pressed', 'false'); E.interactBtn.textContent = t('he.interactive'); }
+    E.frame.setAttribute('sandbox', 'allow-same-origin');
+    E.frame.removeAttribute('src');
+    E.frame.style.height = '';
+  }
+  function exitInteractive(restore) {
+    if (!S.interactive) return;
+    const back = S.iaEditBefore || '';
+    resetInteractiveUi();
+    if (restore && back) {
+      // 退出互动浏览：回到进入前的编辑快照，未导出的修改不丢。
+      S.sel = [];
+      loadFrameFromHtml(back).then(() => { refreshOverlay(); updateStageEmpty(); updateUndoButtons(); });
+    }
+  }
+  async function restartInteractive() {
+    if (!S.interactive) return;
+    S.iaPath = []; S.iaReady = false; S.iaEntries = [];
+    renderInteractiveBar();
+    await loadInteractiveFrame();
+  }
+  async function captureInteractiveToEdit() {
+    if (!S.interactive || S.iaCapturing) return;
+    if (!S.iaReady) { toast(t('he.iaNotReady')); return; }
+    S.iaCapturing = true;
+    try {
+    const raw = await new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => { if (!done) { done = true; S.iaCaptureWait = null; resolve(''); } }, 6000);
+      S.iaCaptureWait = (html) => { if (!done) { done = true; clearTimeout(timer); resolve(html); } };
+      postInteractive({ type: 'capture' });
+    });
+    if (!raw) { toast(t('he.iaCaptureFailed')); return; }
+    let clean = '';
+    try { clean = sanitizeInteractiveCapture(raw); } catch { clean = raw; }
+    if (!clean) { toast(t('he.iaCaptureFailed')); return; }
+    resetInteractiveUi();
+    S.sel = []; S.baselineMs = 0; S.orig = new Map();
+    await loadFrameFromHtml(clean);
+    S.dynamicRendered = true;
+    S.interactiveCaptured = true;
+    S.exportMode = 'freeze';
+    try { initStack(serialize('edit')); } catch { /* ignore */ }
+    S.dirty = true;
+    S.savedAt = 0; E.autosave.textContent = '';
+    updateUndoButtons(); updateStageEmpty(); runChecks();
+    scheduleSave();
+    showBanner(tl('he.iaCaptured', '已按你点开的画面进入编辑：可以继续改文字、换图、调样式；导出可选「固定为现在的样子」或「保留原网页互动」。'));
+    } finally { S.iaCapturing = false; }
+  }
+  function toggleInteractive() {
+    if (!S.interactive) { enterInteractive(); return; }
+    exitInteractive(true);
   }
   function openAddSheet() {
     const cat = (titleKey, keys) => '<div class="he-add-cat"><div class="he-sub">' + esc(t(titleKey)) + '</div><div class="he-addgrid">' +
@@ -3090,7 +3302,7 @@ export function mount(root, opts) {
   function exportSheetHtml() {
     const fmt = exportFormatOk(S.exportFormat) ? S.exportFormat : 'folder';
     const interactive = exportFormatIsInteractive(fmt);
-    const keepAllowed = !S.dynamicRendered;
+    const keepAllowed = !S.dynamicRendered || S.interactiveCaptured === true;
     const keep = interactive && keepAllowed && S.exportMode !== 'freeze';
     const keepOn = interactive && keepAllowed;
     let h = '<div class="he-sheet-pad">';
@@ -3111,12 +3323,14 @@ export function mount(root, opts) {
     h += '<label class="he-fmt' + (keepOn ? '' : ' off') + '"><input type="radio" name="heExportMode" value="freeze"' + (!keep ? ' checked' : '') + (keepOn ? '' : ' disabled') + '><span class="he-fmt-name">' + esc(t('he.exportFreeze')) + '</span><span class="he-fmt-desc">' + esc(t('he.exportFreezeDesc')) + '</span></label>';
     h += '</div></div>';
     h += '<p class="he-hint" data-export-fixednote' + (interactive ? ' hidden' : '') + '>' + esc(t('he.exportScriptsFixed')) + '</p>';
-    if (S.dynamicRendered) h += '<p class="he-hint" data-testid="he-export-dyn-note">' + esc(tl('he.exportDynFixed', '已按网页运行后的画面载入：导出固定为现在的样子，原文件不会被改动。')) + '</p>';
+    if (S.interactiveCaptured) h += '<p class="he-hint" data-testid="he-export-dyn-note">' + esc(tl('he.iaKeepNote', '已按你点开的画面编辑：保留互动会从这个画面继续运行原网页，运行时重新生成的内容可能被原脚本刷新覆盖；要固定内容请选择「固定为现在的样子」。')) + '</p>';
+    else if (S.dynamicRendered) h += '<p class="he-hint" data-testid="he-export-dyn-note">' + esc(tl('he.exportDynFixed', '已按网页运行后的画面载入：导出固定为现在的样子，原文件不会被改动。')) + '</p>';
     h += '<p class="he-hint">' + esc(t('he.exportStaticNote')) + '</p>';
     h += '<div class="he-sheet-actions"><button type="button" class="he-btn" data-sheet-cancel>' + esc(t('he.exportCancel')) + '</button><button type="button" class="he-btn he-primary" data-export="go" data-testid="he-export-go">' + esc(t('he.exportGo')) + '</button></div></div>';
     return h;
   }
   function openExportSheet() {
+    if (S.interactive) { toast(t('he.interactiveOn')); return; }
     if (!exportFormatOk(S.exportFormat)) S.exportFormat = 'folder';
     if (!S.exportMode) S.exportMode = 'keep';
     openSheet(t('he.exportTitle'), exportSheetHtml(), null, true, 'export');
@@ -3171,8 +3385,9 @@ export function mount(root, opts) {
       const ok = await confirmBox(t('he.checkTitle'), t('he.checkIssues', { n: actionable.length }) + ' ' + t('he.checkFooter'), t('he.exportGo'));
       if (!ok) { openCheckSheet(); return; }
     }
-    // PDF / 图片固定为现在的样子，不带原网页的互动。
-    const mode = (interactive && !S.dynamicRendered && S.exportMode !== 'freeze') ? 'exportKeep' : 'exportFreeze';
+    // PDF / 图片固定为现在的样子，不带原网页的互动；已按互动画面捕捉的动态页面允许“从当前画面继续互动”。
+    const keepAllowed = !S.dynamicRendered || S.interactiveCaptured === true;
+    const mode = (interactive && keepAllowed && S.exportMode !== 'freeze') ? 'exportKeep' : 'exportFreeze';
     let html = '';
     try { html = serialize(mode, { keepRelative: format === 'folder' || format === 'zip' || format === 'html' }); } catch (err) { console.error(err); html = ''; }
     if (!html || html.length < 20) { toast(t('he.exportNothing')); return; }
@@ -3270,6 +3485,12 @@ export function mount(root, opts) {
       if (ok) { respResetAll(); toast(tl('he.respResetDone', '已恢复默认')); }
     });
     on('hePreviewBtn', 'click', togglePreview);
+    on('heInteractBtn', 'click', toggleInteractive);
+    on('heIACapture', 'click', captureInteractiveToEdit);
+    on('heIAExit', 'click', () => exitInteractive(true));
+    on('heIAReset', 'click', () => restartInteractive());
+    on('heIAExternal', 'change', (e) => { S.iaAllowExternal = !!(e && e.target && e.target.checked); if (S.interactive) loadInteractiveFrame(); });
+    if (E.iaEntries) E.iaEntries.addEventListener('click', (e) => { const b = e.target && e.target.closest ? e.target.closest('[data-ia-entry]') : null; if (!b || !S.interactive) return; postInteractive({ type: 'click', index: Number(b.getAttribute('data-ia-entry')) }); });
     on('heSheetClose', 'click', closeSheet);
     on('heMM', 'click', openMainMenu);
     on('heOpenBtn', 'click', openAnother);
@@ -3299,6 +3520,7 @@ export function mount(root, opts) {
     root.addEventListener('change', onRootChange);
     root.addEventListener('input', onRootInput);
     root.addEventListener('keydown', onRootKeyDown);
+    window.addEventListener('message', onInteractiveMessage);
 
     if (E.tree) {
       E.tree.addEventListener('click', onTreeClick);
@@ -3324,6 +3546,7 @@ export function mount(root, opts) {
   }
 
   function onRootKeyDown(e) {
+    if (S.interactive) { if (e.key === 'Escape') { e.preventDefault(); exitInteractive(true); } return; }
     if (!E.sheetMask.hidden) {
       if (e.key === 'Tab') { trapFocus(e); return; }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(); }
@@ -3428,10 +3651,10 @@ export function mount(root, opts) {
   }
 
   /* ---------- 窗口事件 / 返回 / 清理 ---------- */
-  const onWinResize = () => { if (S.destroyed || !S.doc) return; syncTopMetrics(); applyScale(); refreshOverlay(); positionFloats(selElements()); };
+  const onWinResize = () => { if (S.destroyed) return; if (S.interactive) { E.frame.style.height = iaFrameHeight() + 'px'; return; } if (!S.doc) return; syncTopMetrics(); applyScale(); refreshOverlay(); positionFloats(selElements()); };
   const onBeforeUnload = () => {
     if (S.destroyed || !S.dirty) return;
-    try { if (S.doc) storeDraft(draftKey(), S.name, serialize('edit')); } catch { /* ignore */ }
+    try { if (S.doc) storeDraft(draftKey(), S.name, serialize('edit'), S.interactiveCaptured); } catch { /* ignore */ }
   };
 
   let leaving = false;
@@ -3461,6 +3684,7 @@ export function mount(root, opts) {
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('pagehide', onBeforeUnload);
       window.removeEventListener('resize', onWinResize);
+      window.removeEventListener('message', onInteractiveMessage);
     } catch { /* ignore */ }
     S.doc = null; S.win = null;
   }
@@ -3504,6 +3728,10 @@ export function mount(root, opts) {
     S.sourcePath = data.sourcePath || data.path || (fromPending ? '' : S.path) || '';
     S.entryPath = data.path || '';
     S.scriptHeavy = !!data.scriptHeavy;
+    S.interactive = false; S.interactiveCaptured = false; S.iaCaptureWait = null; S.iaReady = false; S.iaEntries = []; S.iaPath = [];
+    if (E.shell) E.shell.classList.remove('he-interacting');
+    if (E.iaBar) E.iaBar.hidden = true;
+    if (E.interactBtn) { E.interactBtn.classList.remove('on'); E.interactBtn.setAttribute('aria-pressed', 'false'); E.interactBtn.textContent = t('he.interactive'); }
     if (!Array.isArray(S.log)) S.log = [];
     E.name.textContent = S.name;
     E.name.title = S.sourcePath || data.path || S.path || S.baseUrl || S.name;
@@ -3515,15 +3743,19 @@ export function mount(root, opts) {
     S.savedAt = 0;
     // 新建 / 从网址打开：每次都以主进程给的内容为准，不恢复同名旧草稿。
     const saved = fromPending ? null : readDraft(draftKey());
-    if (saved && typeof saved.html === 'string' && saved.html && saved.html !== html) {
+    const usingDraft = !!(saved && typeof saved.html === 'string' && saved.html && saved.html !== html);
+    if (usingDraft) {
       html = saved.html;
       S.dirty = true;
       S.savedAt = saved.savedAt || Date.now();
+      // 草稿来自「编辑当前画面」捕获：重开后可继续选择“保留原网页互动”。
+      if (saved.captured === true) S.interactiveCaptured = true;
     } else if (saved && saved.html === html) {
       S.savedAt = saved.savedAt || 0;
     }
     // 首次打开且页面带脚本：先运行一次脚本抓取渲染后的 DOM，避免动态页面在编辑器里显示为空白容器。
-    const usingDraft = !!(saved && typeof saved.html === 'string' && saved.html && saved.html !== html);
+    // 进入互动浏览时运行这份文本（已编辑/草稿则用 serialize('edit')）；不能拿运行后的快照再跑脚本。
+    S.sourceHtml = html;
     if (!usingDraft && /<script[\s>]/i.test(html)) {
       const rendered = await renderDynamicOnce(html);
       if (rendered && rendered.length > html.length * 0.2) {
@@ -3715,7 +3947,7 @@ export function mount(root, opts) {
     window.addEventListener('beforeunload', onBeforeUnload);
     window.addEventListener('pagehide', onBeforeUnload);
     window.addEventListener('resize', onWinResize);
-    S.timer = setInterval(() => { if (S.dirty && S.doc && !S.busy) saveDraftNow(false); }, 60000);
+    S.timer = setInterval(() => { if (S.dirty && S.doc && !S.busy && !S.interactive) saveDraftNow(false); }, 60000);
     await loadCurrent();
   }
 
